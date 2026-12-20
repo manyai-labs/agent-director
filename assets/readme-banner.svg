@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
+<title id="title">Chief of Staff</title>
+<desc id="desc">Self-evolving autonomous AI team OS. Three teammate avatars, blue, orange and green, on a warm white background.</desc>
+<rect width="1280" height="360" rx="24" fill="#F8F7F4"/>
+<g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+<rect x="56" y="53" width="8" height="8" rx="4" fill="#14C16F"/>
+<text x="77" y="64" font-size="14" font-weight="600" letter-spacing="2" fill="#686661">SELF-HOSTED · MIT</text>
+<text x="54" y="145" font-size="65" font-weight="700" letter-spacing="-3" fill="#1C1C1C">Chief of Staff</text>
+<text x="57" y="199" font-size="27" fill="#55534F">Self-evolving autonomous AI team OS.</text>
+<text x="57" y="285" font-size="15" fill="#77746F">POWERED BY</text>
+<text x="175" y="285" font-size="16" font-weight="600" fill="#363430">Node 22  /  Multi-Provider  /  Docker CDP  /  Ali Memory</text>
+</g>
+<path d="M728 64V296" stroke="#E4E1DB"/>
+
+<svg x="752" y="92" width="180" height="180" viewBox="4 4 92 92"><path d="M10 50a40 40 0 1 0 80 0a40 40 0 1 0 -80 0Z" fill="#F8F7F4" stroke="#F8F7F4" stroke-width="6" stroke-linejoin="round"/><path d="M10 50a40 40 0 1 0 80 0a40 40 0 1 0 -80 0Z" fill="#1E86FC"/><ellipse cx="40" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="46.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="46" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="48" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="46.5" r="1.4" fill="#FFFFFF"/></svg>
+<svg x="935" y="62" width="168" height="168" viewBox="4 4 92 92"><path d="M12 32Q12 12 32 12L68 12Q88 12 88 32L88 68Q88 88 68 88L32 88Q12 88 12 68Z" fill="#F8F7F4" stroke="#F8F7F4" stroke-width="6" stroke-linejoin="round"/><path d="M12 32Q12 12 32 12L68 12Q88 12 88 32L88 68Q88 88 68 88L32 88Q12 88 12 68Z" fill="#FD690F"/><ellipse cx="40" cy="47" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="49" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="47.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="47" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="49" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="47.5" r="1.4" fill="#FFFFFF"/></svg>
+<svg x="960" y="180" width="156" height="156" viewBox="4 4 92 92"><path d="M47.5 28.35a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM60 50a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM47.5 71.65a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM22.5 71.65a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM10 50a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM22.5 28.35a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM25 50a25 25 0 1 0 50 0a25 25 0 1 0 -50 0Z" fill="#F8F7F4" stroke="#F8F7F4" stroke-width="6" stroke-linejoin="round"/><path d="M47.5 28.35a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM60 50a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM47.5 71.65a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM22.5 71.65a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM10 50a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM22.5 28.35a15 15 0 1 0 30 0a15 15 0 1 0 -30 0ZM25 50a25 25 0 1 0 50 0a25 25 0 1 0 -50 0Z" fill="#14C16F"/><ellipse cx="40" cy="48" rx="7" ry="9" fill="#FFFFFF"/><circle cx="41.1" cy="50" r="4" fill="#1C1C1C"/><circle cx="42.5" cy="48.5" r="1.4" fill="#FFFFFF"/><ellipse cx="60" cy="48" rx="7" ry="9" fill="#FFFFFF"/><circle cx="61.1" cy="50" r="4" fill="#1C1C1C"/><circle cx="62.5" cy="48.5" r="1.4" fill="#FFFFFF"/></svg>
+</svg>

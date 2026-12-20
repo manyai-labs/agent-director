@@ -1,0 +1,16 @@
+{
+  "name": "chief-of-staff",
+  "private": true,
+  "description": "Chief of Staff: a self-evolving autonomous AI team OS with multi-provider runtimes, Ali Memory, 3-tier sandboxed compute, voice standups, and human-in-the-loop approvals.",
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w web",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "test": "node scripts/run-tests.mjs",
+    "backup": "node --env-file-if-exists=.env scripts/backup-bothq.mjs",
+    "preflight": "node --env-file-if-exists=.env scripts/deploy-preflight.mjs"
+  },
+  "engines": { "node": ">=22" }
+}

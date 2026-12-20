@@ -1,0 +1,22 @@
+[Unit]
+Description=Chief of Staff Control Plane & UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bothq
+Group=bothq
+UMask=0077
+WorkingDirectory=/opt/chief-of-staff/server
+ExecStart=/usr/bin/node --env-file-if-exists=../.env dist/index.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/chief-of-staff/data
+
+[Install]
+WantedBy=multi-user.target

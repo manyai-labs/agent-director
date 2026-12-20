@@ -1,0 +1,19 @@
+Chief of Staff — Third-Party Attribution Notice
+===============================================
+
+Chief of Staff is built on a bespoke Hybrid Own-UI Workbench and Node 22 Control Plane.
+Selected UX and design patterns were cleanly adapted from open-source projects under permissive licenses:
+
+1. Rakazo (https://github.com/elie222/rakazo) — Apache License 2.0
+   Calm monochrome semantic token architecture, step-based subscription onboarding,
+   and draft/approval card ergonomics.
+
+2. CopilotKit / OpenBot (https://github.com/CopilotKit/OpenBot) — MIT License
+   Inline decision/approval card hotkey ergonomics, resizable Artifact Preview / Source / Diff
+   workbench pattern, and lightweight CDP screencast viewer ergonomics.
+
+3. OpenMausBot / t3code (https://github.com/milind-soni/OpenMausBot) — Apache License 2.0 / MIT
+   Scoped [data-skin] light/dark contrast discipline, ordered backup-provider fallback chains,
+   VNC clipboard paste forwarding, and CDP stream canvas ergonomics.
+
+Zero source code was copied from any noncommercial-licensed repository.

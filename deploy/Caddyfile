@@ -1,0 +1,22 @@
+# Example Caddy reverse proxy config for public Chief of Staff deployment with automatic HTTPS.
+# Replace `chief-of-staff.example.com` with your domain and point DNS A/AAAA records to this host.
+
+chief-of-staff.example.com {
+    encode zstd gzip
+
+    # Cap total request size (matches /api/voice/stt 25 MB upload limit + overhead).
+    request_body {
+        max_size 26MB
+    }
+
+    # Block external access to local-only MCP endpoints even if misrouted.
+    @mcp path /mcp /mcp/*
+    respond @mcp 403
+
+    # Must match PORT in .env (default 8787).
+    # Long-lived SSE (/api/events) and WebSocket (/api/bots/*/cdp, /api/bots/*/screen) streams work automatically in Caddy.
+    reverse_proxy 127.0.0.1:8787 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+}
