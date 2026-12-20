@@ -900,6 +900,60 @@ routines:
     await page.waitForSelector('.app-settings', { state: 'detached', timeout: 5000 });
   });
 
+  await test('Phase 4 (100x) UI: Directory 1-click hire, External MCP Servers, Per-Bot Governance, Dry-Run Routines & Fleet Health', async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('main.chat', { timeout: 6000 });
+
+    // 1. CreateBotModal -> Directory tab -> search & 1-click Hire starter bot
+    await page.getByRole('button', { name: 'New Bot' }).click();
+    await page.waitForSelector('.create-modal', { timeout: 5000 });
+    await page.locator('.create-modal').getByRole('tab', { name: 'Directory' }).click();
+    await page.locator('.create-modal').getByText('Inbox Triage Chief').waitFor({ timeout: 5000 });
+    await page.locator('.create-modal input[aria-label="Search bot directory"]').fill('PR & Release');
+    await page.locator('.create-modal').getByText('PR & Release Scout').waitFor({ timeout: 5000 });
+    await page.locator('.create-modal').getByRole('button', { name: 'Hire' }).first().click();
+    await page.locator('.create-modal').getByText('Blueprint Imported').waitFor({ timeout: 5000 });
+    await page.locator('.create-modal').getByText(/Dry-run required:/i).waitFor({ timeout: 3000 });
+    await page.locator('.create-modal').getByRole('button', { name: 'Done / Open Bot' }).click();
+    await page.waitForSelector('.create-modal', { state: 'detached', timeout: 5000 });
+
+    // 2. Hired bot -> Bot Settings -> Routines shows Dry-Run Required badge & Run Dry-Run button; Permissions shows Per-Bot Governance
+    await page.locator('.chat__pill').click();
+    await page.getByRole('menuitem', { name: 'Bot settings' }).click();
+    const botModal = page.locator('.bot-settings');
+    await botModal.waitFor({ timeout: 5000 });
+    const nav = botModal.locator('.cfg-nav');
+    await nav.getByRole('button', { name: /^Routines/i }).click();
+    await botModal.getByText('Dry-Run Required').first().waitFor({ timeout: 5000 });
+    await botModal.getByRole('button', { name: 'Run Dry-Run' }).first().waitFor({ timeout: 3000 });
+
+    await nav.getByRole('button', { name: /^Permissions/i }).click();
+    await botModal.locator('#cfg-bot-daily-cap').fill('3.50');
+    await botModal.locator('#cfg-bot-toolkits').fill('github, slack');
+    await botModal.locator('#cfg-bot-egress').fill('api.github.com');
+    await botModal.getByRole('button', { name: 'Save governance' }).click();
+    await botModal.getByText(/Saved per-bot budget/i).waitFor({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await botModal.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 3. App Settings -> Connected apps -> External MCP Servers section
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.waitForSelector('.app-settings', { timeout: 5000 });
+    await page.locator('.app-settings__nav').getByRole('button', { name: 'Connected apps' }).click();
+    await page.locator('.app-settings').getByText(/External MCP Servers/i).waitFor({ timeout: 5000 });
+    await page.locator('.app-settings').getByRole('button', { name: /\+ Add BotDirectory MCP/i }).waitFor({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.app-settings', { state: 'detached', timeout: 5000 });
+
+    // 4. Tasks & Attention -> Fleet tab renders live scorecards and delegations with zero console errors
+    await page.goto(`${BASE}/#/attention`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.tasks-view', { timeout: 5000 });
+    await page.locator('.tasks-view').getByRole('tab', { name: /^Fleet/i }).click();
+    await page.locator('.tasks-view').getByText('Teammate Reliability Scorecards (7d)').waitFor({ timeout: 5000 });
+    await page.locator('.tasks-view').getByText(/Structured Delegations/i).first().waitFor({ timeout: 3000 });
+  });
+
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors:\n${pageErrors.join('\n')}`);
   }

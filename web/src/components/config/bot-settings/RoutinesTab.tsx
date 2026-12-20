@@ -203,18 +203,97 @@ function RoutineEditor({ botId, routine, onDone }: { botId: string; routine?: Ro
 
 function RoutineItem({ r, onEdit, onFlash }: { r: Routine; onEdit: () => void; onFlash: (t: string) => void }) {
   const [enabled, setEnabled] = useState(r.enabled);
+  const [busy, setBusy] = useState<string | null>(null);
   useEffect(() => setEnabled(r.enabled), [r.enabled]);
+
+  const lifecycle = r.lifecycleState ?? (enabled ? 'active' : 'paused');
+  const isDryRunPending = lifecycle === 'dry_run_pending';
+  const isBroken = lifecycle === 'circuit_broken';
+
   const toggle = async (v: boolean) => {
     setEnabled(v);
-    try { await configApi.setRoutine(r.id, v); onFlash(v ? 'Resumed' : 'Paused'); } catch { setEnabled(!v); }
+    try {
+      await configApi.setRoutine(r.id, v);
+      onFlash(v ? 'Resumed' : 'Paused');
+    } catch (e) {
+      setEnabled(!v);
+      onFlash((e as Error).message);
+    }
   };
+
+  const runDry = async () => {
+    setBusy('dry');
+    try {
+      await configApi.dryRunRoutine(r.id);
+      onFlash('Supervised dry-run started (check chat)');
+    } catch (e) {
+      onFlash((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const activate = async () => {
+    setBusy('activate');
+    try {
+      await configApi.activateRoutine(r.id, false);
+      setEnabled(true);
+      await useStore.getState().loadRoutines(r.botId).catch(() => {});
+      onFlash('Routine activated');
+    } catch (e) {
+      onFlash((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const selfHeal = async () => {
+    setBusy('heal');
+    try {
+      await configApi.selfHealRoutine(r.id);
+      onFlash('Director Self-Heal dispatched');
+    } catch (e) {
+      onFlash((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="cfg-item cfg-item--routine">
       <span className="cfg-item__icon"><Icon name="clock" size={14} /></span>
       <div className="cfg-item__text">
-        <div className="cfg-item__title">{r.name}</div>
-        <div className="cfg-item__sub">{enabled ? [r.description || r.schedule, nextRunLabel(r.nextRunAt, r.timezone)].filter(Boolean).join(' · ') : 'Paused'}</div>
+        <div className="cfg-item__title flex items-center gap-1.5 flex-wrap">
+          <span>{r.name}</span>
+          {isDryRunPending && <span className="wb-pill wb-pill--warn">Dry-Run Required</span>}
+          {isBroken && <span className="wb-pill wb-pill--warn">Circuit Broken ({r.consecutiveFailures ?? 3} fails)</span>}
+          {!isDryRunPending && !isBroken && enabled && <span className="wb-pill wb-pill--ok">Active</span>}
+        </div>
+        <div className="cfg-item__sub">
+          {enabled
+            ? [r.description || r.schedule, nextRunLabel(r.nextRunAt, r.timezone)].filter(Boolean).join(' · ')
+            : isDryRunPending
+              ? `Paused until dry-run verified · ${r.description || r.schedule}`
+              : isBroken
+                ? `Auto-paused after failures · ${r.lastError || 'inspect error'}`
+                : 'Paused'}
+        </div>
         <div className="cfg-item__prompt">{r.prompt}</div>
+        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+          <button type="button" className="cfg-btn cfg-btn--secondary text-[11px]" disabled={busy !== null} onClick={runDry}>
+            {busy === 'dry' ? 'Running…' : 'Run Dry-Run'}
+          </button>
+          {(isDryRunPending || isBroken) && (
+            <button type="button" className="cfg-btn cfg-btn--primary text-[11px]" disabled={busy !== null} onClick={activate}>
+              {busy === 'activate' ? 'Activating…' : 'Activate'}
+            </button>
+          )}
+          {isBroken && (
+            <button type="button" className="cfg-btn cfg-btn--secondary text-[11px]" disabled={busy !== null} onClick={selfHeal}>
+              {busy === 'heal' ? 'Healing…' : 'Self-Heal with Director'}
+            </button>
+          )}
+        </div>
       </div>
       <div className="cfg-item__actions">
         <button type="button" className="cfg-icon-btn" title="Edit" aria-label={`Edit ${r.name}`} onClick={onEdit}>

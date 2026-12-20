@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { DelegationRecord } from '@shared/types';
 import { api, type AttentionPayload } from '../../lib/api';
+import { configApi, type FleetHealthResponse } from '../../lib/configApi';
 import { useConfigUI, useVersion } from '../../configStore';
 import { useStore } from '../../store';
 import { Glyph } from './glyphs';
@@ -8,7 +10,7 @@ import { StandupPanel } from './StandupPanel';
 import { sortTasks, TaskRow } from './TasksWidgets';
 import './ui';
 
-type ViewTab = 'attention' | 'tasks';
+type ViewTab = 'attention' | 'tasks' | 'fleet';
 type Filter = 'all' | 'open' | 'done';
 
 /**
@@ -32,9 +34,13 @@ export function TasksView() {
   const [briefSection, setBriefSection] = useState<'overview' | 'decisions' | 'active_work'>('decisions');
   const [briefStatement, setBriefStatement] = useState('');
   const [briefNotice, setBriefNotice] = useState<string | null>(null);
+  const [fleet, setFleet] = useState<FleetHealthResponse | null>(null);
+  const [delegations, setDelegations] = useState<DelegationRecord[]>([]);
 
   const loadAttention = useCallback(() => {
     api.attention().then(setAttention).catch((e) => setError((e as Error).message));
+    configApi.fleetHealth(7).then(setFleet).catch(() => {});
+    configApi.delegations().then((r) => setDelegations(r.delegations ?? [])).catch(() => {});
   }, []);
 
   useEffect(() => { loadAttention(); }, [loadAttention, v]);
@@ -166,6 +172,9 @@ export function TasksView() {
             </button>
             <button type="button" role="tab" aria-selected={tab === 'tasks'} className={tab === 'tasks' ? 'is-active' : ''} onClick={() => setTab('tasks')}>
               Tasks{counts.open ? ` ${counts.open}` : ''}
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'fleet'} className={tab === 'fleet' ? 'is-active' : ''} onClick={() => setTab('fleet')}>
+              Fleet{fleet?.summary.circuitBrokenRoutines ? ` · ${fleet.summary.circuitBrokenRoutines}!` : ''}
             </button>
           </div>
         </div>
@@ -511,6 +520,93 @@ export function TasksView() {
                   )}
                 </section>
               </>
+            )
+          ) : tab === 'fleet' ? (
+            !fleet ? (
+              <div className="cfg-empty">Loading fleet health…</div>
+            ) : (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3">
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">Active Teammates</div>
+                    <div className="text-lg font-semibold text-[var(--wb-ink)]">{fleet.summary.totalBots}</div>
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">{fleet.summary.verifiedBots} verified</div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3">
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">Today’s Spend</div>
+                    <div className="text-lg font-semibold text-[var(--wb-ink)]">${fleet.summary.totalTodayUsd.toFixed(2)}</div>
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">across all bots</div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3">
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">Circuit-Broken Routines</div>
+                    <div className="text-lg font-semibold text-[var(--wb-ink)]">{fleet.summary.circuitBrokenRoutines}</div>
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">{fleet.summary.degradedBots} degraded bot(s)</div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3">
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">Active Delegations</div>
+                    <div className="text-lg font-semibold text-[var(--wb-ink)]">{fleet.summary.activeDelegations}</div>
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">{delegations.length} recent total</div>
+                  </div>
+                </div>
+
+                <section className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-[var(--wb-ink-subtle)]">
+                    Teammate Reliability Scorecards (7d)
+                  </div>
+                  <div className="space-y-2">
+                    {fleet.scorecards.map((sc) => (
+                      <div key={sc.botId} className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm font-semibold text-[var(--wb-ink)] flex items-center gap-2 flex-wrap">
+                            <span>{sc.botName}</span>
+                            {sc.role && <span className="text-xs font-normal text-[var(--wb-ink-subtle)]">{sc.role}</span>}
+                            <span className={`wb-pill ${sc.healthTier === 'verified' || sc.healthTier === 'healthy' ? 'wb-pill--ok' : sc.healthTier === 'degraded' ? 'wb-pill--warn' : ''}`}>
+                              {sc.healthTier}
+                            </span>
+                            {sc.circuitBrokenRoutines > 0 && (
+                              <span className="wb-pill wb-pill--warn">{sc.circuitBrokenRoutines} circuit-broken</span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[var(--wb-ink-subtle)]">
+                            Runs: <strong>{sc.completedRuns}/{sc.totalRuns}</strong> ({sc.passRate}%) · Median: <strong>${sc.medianCostUsd.toFixed(4)}</strong> · Today: <strong>${sc.todayCostUsd.toFixed(2)}</strong>
+                            {sc.maxDailySpendUsd != null ? ` / $${sc.maxDailySpendUsd.toFixed(2)} cap` : ''} · Draft edits: {sc.draftEditRate}%
+                          </div>
+                        </div>
+                        <button type="button" className="cfg-btn cfg-btn--secondary text-xs" onClick={() => jumpToBot(sc.botId)}>
+                          Open Bot
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-[var(--wb-ink-subtle)]">
+                    Structured Delegations ({delegations.length})
+                  </div>
+                  {delegations.length === 0 ? (
+                    <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] px-4 py-3 text-xs text-[var(--wb-ink-subtle)]">
+                      No structured delegations yet. Bots use <code>delegate_task</code> to fan out parallel specialist work.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {delegations.slice(0, 15).map((d) => (
+                        <div key={d.id} className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-semibold text-[var(--wb-ink)]">
+                              {d.parentBotName ?? d.parentBotId} → {d.childBotName ?? d.childBotId}
+                            </span>
+                            <span className={`wb-pill ${d.status === 'completed' ? 'wb-pill--ok' : d.status === 'failed' || d.status === 'timed_out' ? 'wb-pill--warn' : ''}`}>
+                              {d.status}
+                            </span>
+                          </div>
+                          <div className="text-[var(--wb-ink-subtle)]">{d.objective}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
             )
           ) : tasks === null ? (
             <div className="cfg-empty">Loading…</div>

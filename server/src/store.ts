@@ -13,7 +13,21 @@ export function toBot(r: any): Bot {
   if (last) {
     const b = JSON.parse(last.body) as RowBody;
     lastPreview =
-      b.type === 'message' ? b.text : b.type === 'card' ? (b.card === 'approval' ? `Waiting for you: ${b.title}` : b.card === 'question' ? b.question : b.card === 'connect' ? `Connect ${b.toolkitName}` : 'Draft') : b.type === 'event' ? b.text : null;
+      b.type === 'message'
+        ? b.text
+        : b.type === 'card'
+          ? (b.card === 'approval'
+              ? `Waiting for you: ${b.title}`
+              : b.card === 'question'
+                ? b.question
+                : b.card === 'connect'
+                  ? `Connect ${b.toolkitName}`
+                  : b.card === 'dry_run'
+                    ? `Dry-run: ${b.routineName ?? 'Routine'} (${b.simulatedActions.length} simulated)`
+                    : 'Draft')
+          : b.type === 'event'
+            ? b.text
+            : null;
   }
   return {
     id: r.id,
@@ -36,6 +50,18 @@ export function toBot(r: any): Bot {
     fallbackProviderId: r.fallback_provider_id ?? null,
     fallbackModelId: r.fallback_model_id ?? null,
     computeTier: (r.compute_tier ?? 'headless') as Bot['computeTier'],
+    allowedToolkits: (() => {
+      if (!r.allowed_toolkits_json) return null;
+      try { const p = JSON.parse(r.allowed_toolkits_json); return Array.isArray(p) ? p : null; } catch { return null; }
+    })(),
+    maxDailySpendUsd: typeof r.max_daily_spend_usd === 'number' ? r.max_daily_spend_usd : null,
+    maxMonthlySpendUsd: typeof r.max_monthly_spend_usd === 'number' ? r.max_monthly_spend_usd : null,
+    egressAllowlist: (() => {
+      if (!r.egress_allowlist_json) return null;
+      try { const p = JSON.parse(r.egress_allowlist_json); return Array.isArray(p) ? p : null; } catch { return null; }
+    })(),
+    sourceCatalogSlug: r.source_catalog_slug ?? null,
+    sourceCatalogVersion: r.source_catalog_version ?? null,
     contextUsedTokens: typeof r.context_used_tokens === 'number' ? r.context_used_tokens : 0,
     contextWindow: typeof r.context_window === 'number' ? r.context_window : 0,
     generation: r.generation,
@@ -243,9 +269,14 @@ export function toRoutine(r: any): Routine {
   try {
     nextRunAt = r.enabled ? new Cron(r.schedule, { timezone: r.timezone, paused: true }).nextRun()?.getTime() ?? null : null;
   } catch { /* invalid cron */ }
+  const lifecycleState = (r.lifecycle_state || (r.enabled ? 'active' : 'paused')) as Routine['lifecycleState'];
   return {
     id: r.id, botId: r.bot_id, name: r.name, prompt: r.prompt, schedule: r.schedule, timezone: r.timezone,
     enabled: !!r.enabled, nextRunAt, lastRunAt: r.last_run_at, description: r.schedule.startsWith('event:') ? describeEventSlug(r.schedule) : describeCron(r.schedule),
+    lifecycleState,
+    dryRunVerifiedAt: typeof r.dry_run_verified_at === 'number' ? r.dry_run_verified_at : null,
+    consecutiveFailures: Number(r.consecutive_failures ?? 0) || 0,
+    lastError: r.last_error ?? null,
   };
 }
 

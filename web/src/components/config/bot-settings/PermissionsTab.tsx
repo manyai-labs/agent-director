@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { Bot } from '@shared/types';
+import type { Bot, McpServerSummary } from '@shared/types';
 import { useConfigUI } from '../../../configStore';
 import { configApi, type PolicyEntry } from '../../../lib/configApi';
 import { humanizeTool, policyModeLabel, policyModeOf, TAINT_LABELS } from '../../../lib/format';
+import { useStore } from '../../../store';
 import { ConfirmButton } from '../ui';
 
 export function PermissionsTab({ bot }: { bot: Bot }) {
@@ -15,11 +16,79 @@ export function PermissionsTab({ bot }: { bot: Bot }) {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Per-bot governance: daily/monthly spend caps, allowed toolkits, assigned MCP servers, egress domain allowlist
+  const [dailyCap, setDailyCap] = useState(bot.maxDailySpendUsd != null ? String(bot.maxDailySpendUsd) : '');
+  const [monthlyCap, setMonthlyCap] = useState(bot.maxMonthlySpendUsd != null ? String(bot.maxMonthlySpendUsd) : '');
+  const [toolkitsCsv, setToolkitsCsv] = useState(bot.allowedToolkits ? bot.allowedToolkits.join(', ') : '');
+  const [egressCsv, setEgressCsv] = useState(bot.egressAllowlist ? bot.egressAllowlist.join(', ') : '');
+  const [allMcpServers, setAllMcpServers] = useState<McpServerSummary[]>([]);
+  const [assignedMcpIds, setAssignedMcpIds] = useState<string[]>([]);
+  const [govBusy, setGovBusy] = useState(false);
+  const [govNote, setGovNote] = useState<string | null>(null);
+
   const load = useCallback(() => {
     configApi.policies(bot.id)
       .then((r) => setPolicies(r.policies))
       .catch((e) => { setPolicies([]); setError((e as Error).message); });
+    configApi.botMcpServers(bot.id)
+      .then((r) => {
+        setAllMcpServers(r.servers ?? []);
+        setAssignedMcpIds(r.serverIds ?? []);
+      })
+      .catch(() => {});
   }, [bot.id]);
+
+  useEffect(() => {
+    setDailyCap(bot.maxDailySpendUsd != null ? String(bot.maxDailySpendUsd) : '');
+    setMonthlyCap(bot.maxMonthlySpendUsd != null ? String(bot.maxMonthlySpendUsd) : '');
+    setToolkitsCsv(bot.allowedToolkits ? bot.allowedToolkits.join(', ') : '');
+    setEgressCsv(bot.egressAllowlist ? bot.egressAllowlist.join(', ') : '');
+  }, [bot.id, bot.maxDailySpendUsd, bot.maxMonthlySpendUsd, bot.allowedToolkits, bot.egressAllowlist]);
+
+  useEffect(() => {
+    setGovNote(null);
+  }, [bot.id]);
+
+  const toggleMcpAssign = (serverId: string) => {
+    setAssignedMcpIds((prev) => (prev.includes(serverId) ? prev.filter((id) => id !== serverId) : [...prev, serverId]));
+  };
+
+  const saveGovernance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (govBusy) return;
+    setGovBusy(true);
+    setError(null);
+    setGovNote(null);
+    try {
+      const parseNum = (v: string): number | null => {
+        const t = v.trim();
+        if (!t) return null;
+        const n = Number(t);
+        if (!Number.isFinite(n) || n <= 0) throw new Error('Spend caps must be positive numbers or blank.');
+        return n;
+      };
+      const parseCsv = (v: string): string[] | null => {
+        const list = v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        return list.length ? [...new Set(list)] : null;
+      };
+      const [{ bot: updated }] = await Promise.all([
+        configApi.updateBot(bot.id, {
+          maxDailySpendUsd: parseNum(dailyCap),
+          maxMonthlySpendUsd: parseNum(monthlyCap),
+          allowedToolkits: parseCsv(toolkitsCsv),
+          egressAllowlist: parseCsv(egressCsv),
+        }),
+        configApi.setBotMcpServers(bot.id, assignedMcpIds),
+      ]);
+      const st = useStore.getState();
+      st.set({ bots: st.bots.map((b) => (b.id === updated.id ? updated : b)) });
+      setGovNote('Saved per-bot budget, tool scope, MCP servers, and egress allowlist.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setGovBusy(false);
+    }
+  };
 
   useEffect(() => { load(); }, [load]);
 
@@ -93,6 +162,89 @@ export function PermissionsTab({ bot }: { bot: Bot }) {
           <div className="cfg-page__sub">Tool policies and taint ceilings for {bot.name}. Bot-scoped rules override inherited global rules (except block, which always wins).</div>
         </div>
       </div>
+
+      <section className="cfg-section">
+        <div className="cfg-section__label">Budget, Tool Scope, MCP Servers &amp; Egress Allowlist</div>
+        <form onSubmit={saveGovernance} className="cfg-card p-4 space-y-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <label className="block text-[11px] text-[var(--wb-ink-subtle)] mb-1" htmlFor="cfg-bot-daily-cap">Daily spend cap (USD, blank = global)</label>
+              <input
+                id="cfg-bot-daily-cap"
+                className="text-input w-full font-mono"
+                placeholder="e.g. 2.00"
+                value={dailyCap}
+                onChange={(e) => setDailyCap(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-[var(--wb-ink-subtle)] mb-1" htmlFor="cfg-bot-monthly-cap">Monthly spend cap (USD, blank = global)</label>
+              <input
+                id="cfg-bot-monthly-cap"
+                className="text-input w-full font-mono"
+                placeholder="e.g. 25.00"
+                value={monthlyCap}
+                onChange={(e) => setMonthlyCap(e.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[11px] text-[var(--wb-ink-subtle)] mb-1" htmlFor="cfg-bot-toolkits">Allowed Composio toolkits (comma-separated, blank = all connected apps)</label>
+            <input
+              id="cfg-bot-toolkits"
+              className="text-input w-full font-mono"
+              placeholder="e.g. github, slack, gmail"
+              value={toolkitsCsv}
+              onChange={(e) => setToolkitsCsv(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[var(--wb-ink-subtle)] mb-1" htmlFor="cfg-bot-egress">Sandbox egress domain allowlist (blank = all public hosts minus private/IMDS)</label>
+            <input
+              id="cfg-bot-egress"
+              className="text-input w-full font-mono"
+              placeholder="e.g. api.github.com, *.docs.rs"
+              value={egressCsv}
+              onChange={(e) => setEgressCsv(e.target.value)}
+            />
+          </div>
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="text-[11px] text-[var(--wb-ink-subtle)]">Assigned External MCP Servers</span>
+              <button
+                type="button"
+                className="link-btn link-btn--small"
+                onClick={() => useConfigUI.getState().openAppSettings('apps')}
+              >
+                Manage MCP servers →
+              </button>
+            </div>
+            {allMcpServers.length === 0 ? (
+              <div className="text-xs text-[var(--wb-ink-subtle)]">No external MCP servers added yet.</div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {allMcpServers.map((s) => (
+                  <label key={s.id} className="flex items-center gap-1.5 rounded-lg border border-[var(--wb-border)] px-2.5 py-1 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={assignedMcpIds.includes(s.id)}
+                      onChange={() => toggleMcpAssign(s.id)}
+                    />
+                    <span>{s.name}</span>
+                    <span className="text-[10px] text-[var(--wb-ink-subtle)]">({s.toolCount})</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-xs text-[var(--wb-ink-subtle)]">{govNote ?? 'Applies immediately on the next run.'}</span>
+            <button type="submit" className="cfg-btn cfg-btn--primary" disabled={govBusy}>
+              {govBusy ? 'Saving…' : 'Save governance'}
+            </button>
+          </div>
+        </form>
+      </section>
 
       <section className="cfg-section">
         <div className="cfg-section__label">{editingId ? `Edit rule for ${bot.name}` : `Add rule for ${bot.name}`}</div>

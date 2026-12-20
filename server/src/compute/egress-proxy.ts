@@ -18,7 +18,33 @@ import { isBlockedIp } from '../lib/vault.js';
 
 const ALLOWED_PROXY_PORTS = new Set([80, 443, 8080, 8443]);
 
-export async function resolveVerifiedEgressHost(hostname: string, port?: number): Promise<{ address: string; family: 4 | 6 }> {
+export function normalizeDomainAllowlist(raw?: string[] | null): string[] | null {
+  if (!raw || !Array.isArray(raw)) return null;
+  const cleaned = raw
+    .map((h) => String(h).trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0])
+    .filter(Boolean);
+  return cleaned.length ? [...new Set(cleaned)] : null;
+}
+
+export function isHostAllowedByList(hostname: string, allowlist?: string[] | null): boolean {
+  const list = normalizeDomainAllowlist(allowlist);
+  if (!list || !list.length) return true;
+  const host = hostname.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  for (const pattern of list) {
+    if (pattern === host) return true;
+    if (pattern.startsWith('*.')) {
+      const suffix = pattern.slice(2);
+      if (suffix && (host === suffix || host.endsWith(`.${suffix}`))) return true;
+    }
+  }
+  return false;
+}
+
+export async function resolveVerifiedEgressHost(
+  hostname: string,
+  port?: number,
+  allowlist?: string[] | null,
+): Promise<{ address: string; family: 4 | 6 }> {
   if (port !== undefined && !ALLOWED_PROXY_PORTS.has(port)) {
     throw new Error(`Forbidden proxy port: ${port}`);
   }
@@ -26,6 +52,9 @@ export async function resolveVerifiedEgressHost(hostname: string, port?: number)
   if (!clean) throw new Error('Empty proxy target host');
   if (clean === 'localhost' || clean.endsWith('.localhost') || clean.endsWith('.internal')) {
     throw new Error(`Blocked private hostname: ${clean}`);
+  }
+  if (!isHostAllowedByList(clean, allowlist)) {
+    throw new Error(`Blocked by bot egress domain allowlist: ${clean}`);
   }
   const literalFamily = net.isIP(clean);
   if (literalFamily === 4 || literalFamily === 6) {
@@ -47,14 +76,26 @@ export async function resolveVerifiedEgressHost(hostname: string, port?: number)
 
 export interface EgressProxyHandle {
   socketPath: string;
+  setAllowlist(allowlist: string[] | null): void;
   close(): Promise<void>;
 }
 
 const activeProxies = new Map<string, EgressProxyHandle>();
 
-export async function ensureEgressProxy(botId: string, socketPath: string): Promise<EgressProxyHandle> {
+export function updateEgressProxyAllowlist(botId: string, allowlist: string[] | null): void {
+  const existing = activeProxies.get(botId);
+  if (existing) existing.setAllowlist(normalizeDomainAllowlist(allowlist));
+}
+
+export async function ensureEgressProxy(
+  botId: string,
+  socketPath: string,
+  allowlist?: string[] | null,
+): Promise<EgressProxyHandle> {
+  let currentAllowlist = normalizeDomainAllowlist(allowlist);
   const existing = activeProxies.get(botId);
   if (existing && existing.socketPath === socketPath && fs.existsSync(socketPath)) {
+    existing.setAllowlist(currentAllowlist);
     return existing;
   }
   if (existing) {
@@ -82,7 +123,7 @@ export async function ensureEgressProxy(botId: string, socketPath: string): Prom
         res.end('Forbidden port');
         return;
       }
-      const target = await resolveVerifiedEgressHost(targetUrl.hostname, port);
+      const target = await resolveVerifiedEgressHost(targetUrl.hostname, port, currentAllowlist);
       const headers = { ...req.headers };
       delete headers['proxy-connection'];
       delete headers['proxy-authorization'];
@@ -136,7 +177,7 @@ export async function ensureEgressProxy(botId: string, socketPath: string): Prom
         clientSocket.destroy();
         return;
       }
-      const target = await resolveVerifiedEgressHost(host, port);
+      const target = await resolveVerifiedEgressHost(host, port, currentAllowlist);
       const upstream = net.createConnection({ host: target.address, port, family: target.family }, () => {
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head && head.length) upstream.write(head);
@@ -166,6 +207,9 @@ export async function ensureEgressProxy(botId: string, socketPath: string): Prom
 
   const handle: EgressProxyHandle = {
     socketPath,
+    setAllowlist: (next) => {
+      currentAllowlist = normalizeDomainAllowlist(next);
+    },
     close: () =>
       new Promise<void>((resolve) => {
         activeProxies.delete(botId);

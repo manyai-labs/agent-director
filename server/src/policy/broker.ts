@@ -18,7 +18,7 @@ import type { TaintLevel } from '../runtime/types.js';
  */
 
 export type PolicyMode = 'allow' | 'ask' | 'block';
-export type ApprovalCategory = 'composio' | 'shell' | 'browser' | 'routine' | 'memory' | 'skill_evolution' | 'draft' | 'team';
+export type ApprovalCategory = 'composio' | 'mcp' | 'shell' | 'browser' | 'routine' | 'memory' | 'skill_evolution' | 'draft' | 'team';
 
 export const TAINT_UNTRAINED = 0 as const;
 export const TAINT_UNTAINTED: TaintLevel = 0;
@@ -63,6 +63,10 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'memory_search',
   'memory_propose_save',
   'list_skills',
+  'read_skill',
+  'search_directory',
+  'inspect_fleet_health',
+  'list_delegations',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
@@ -70,7 +74,10 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'save_file',
   'send_to_bot',
   'post_to_group',
+  'delegate_task',
   'create_bot',
+  'hire_directory_bot',
+  'configure_bot_tools',
   'create_skill',
   'update_skill',
   'create_routine',
@@ -86,10 +93,13 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
 /** Tools whose outputs introduce untrusted external data (taint level 3). */
 export function outputTaintForTool(toolName: string): TaintLevel {
   const lower = toolName.toLowerCase();
+  if (lower.startsWith('mcp__')) {
+    return TAINT_EXTERNAL_UNTRUSTED;
+  }
   if (lower === 'x_search' || lower.startsWith('browser_') || lower === 'sandbox_exec' || lower === 'memory_search') {
     return TAINT_EXTERNAL_UNTRUSTED;
   }
-  if (lower === 'send_to_bot' || lower === 'post_to_group') {
+  if (lower === 'send_to_bot' || lower === 'post_to_group' || lower === 'delegate_task') {
     return TAINT_INTERNAL_TEAM;
   }
   const upper = toolName.toUpperCase();
@@ -103,7 +113,20 @@ export function outputTaintForTool(toolName: string): TaintLevel {
 /** True when a tool has irreversible external side effects (must NOT be blindly re-executed after crash). */
 export function isNonIdempotentTool(toolName: string): boolean {
   const lower = toolName.toLowerCase();
-  if (lower === 'sandbox_exec' || lower === 'browser_action' || lower === 'create_routine' || lower === 'create_event_routine' || lower === 'create_bot' || lower === 'create_skill' || lower === 'update_skill') return true;
+  if (lower.startsWith('mcp__')) return true;
+  if (
+    lower === 'sandbox_exec' ||
+    lower === 'browser_action' ||
+    lower === 'create_routine' ||
+    lower === 'create_event_routine' ||
+    lower === 'create_bot' ||
+    lower === 'hire_directory_bot' ||
+    lower === 'configure_bot_tools' ||
+    lower === 'create_skill' ||
+    lower === 'update_skill'
+  ) {
+    return true;
+  }
   const upper = toolName.toUpperCase();
   if (LOOKUP_META_TOOLS.has(upper) || SAFE_READ_ONLY_TOOLS.has(lower)) return false;
   return true;
@@ -112,6 +135,7 @@ export function isNonIdempotentTool(toolName: string): boolean {
 export function normalizeToolKey(toolName: string): string {
   const trimmed = toolName.trim();
   const lower = trimmed.toLowerCase();
+  if (lower.startsWith('mcp__')) return lower;
   if (SAFE_READ_ONLY_TOOLS.has(lower) || SIDE_EFFECT_OWN_TOOLS.has(lower)) return lower;
   return trimmed.toUpperCase();
 }
@@ -246,10 +270,23 @@ export interface BrokerDecision {
 
 function categoryForTool(toolKey: string): ApprovalCategory {
   const lower = toolKey.toLowerCase();
+  if (lower.startsWith('mcp__')) return 'mcp';
   if (lower === 'sandbox_exec' || lower === 'save_file') return 'shell';
   if (lower.startsWith('browser_')) return 'browser';
-  if (lower === 'create_bot' || lower === 'send_to_bot' || lower === 'post_to_group') return 'team';
-  if (lower === 'create_skill' || lower === 'update_skill' || lower === 'list_skills') return 'skill_evolution';
+  if (
+    lower === 'create_bot' ||
+    lower === 'hire_directory_bot' ||
+    lower === 'configure_bot_tools' ||
+    lower === 'send_to_bot' ||
+    lower === 'post_to_group' ||
+    lower === 'delegate_task' ||
+    lower === 'list_delegations' ||
+    lower === 'search_directory' ||
+    lower === 'inspect_fleet_health'
+  ) {
+    return 'team';
+  }
+  if (lower === 'create_skill' || lower === 'update_skill' || lower === 'list_skills' || lower === 'read_skill') return 'skill_evolution';
   if (lower === 'create_routine' || lower === 'update_routine' || lower === 'delete_routine' || lower === 'create_event_routine') return 'routine';
   if (lower.startsWith('memory_')) return 'memory';
   return 'composio';
@@ -258,8 +295,9 @@ function categoryForTool(toolKey: string): ApprovalCategory {
 export function defaultModeForTool(toolKey: string): PolicyMode {
   const lower = toolKey.toLowerCase();
   if (SAFE_READ_ONLY_TOOLS.has(lower)) return 'allow';
-  if (lower === 'save_file' || lower === 'send_to_bot' || lower === 'post_to_group' || lower === 'browser_screenshot') return 'allow';
+  if (lower === 'save_file' || lower === 'send_to_bot' || lower === 'post_to_group' || lower === 'delegate_task' || lower === 'browser_screenshot') return 'allow';
   if (SIDE_EFFECT_OWN_TOOLS.has(lower)) return 'ask';
+  if (lower.startsWith('mcp__')) return 'ask';
   const upper = toolKey.toUpperCase();
   if (LOOKUP_META_TOOLS.has(upper)) return 'allow';
   return 'ask';
@@ -337,14 +375,17 @@ export function evaluatePolicy(opts: {
     };
   }
 
-  // Own gated / side-effecting tools (save_file, create_bot, create_routine, update_routine, delete_routine, create_event_routine, sandbox_exec, browser_action, memory_save)
+  // Own gated / side-effecting tools
   if (SIDE_EFFECT_OWN_TOOLS.has(lower)) {
     const resolved = resolveRuleForSlug(rows, lower, botId, taintLevel, true);
     const titleMap: Record<string, string> = {
       save_file: 'save a file to its workspace',
       send_to_bot: 'message another teammate bot',
       post_to_group: 'post a message to a group chat',
+      delegate_task: 'delegate a structured task to another teammate bot',
       create_bot: 'create a new teammate bot',
+      hire_directory_bot: 'hire a teammate from the bot directory',
+      configure_bot_tools: 'update a teammate’s tool scope, MCP servers, or budget',
       create_skill: 'create a new reusable skill',
       update_skill: 'evolve an existing skill',
       create_routine: 'create a recurring routine',
@@ -361,6 +402,24 @@ export function evaluatePolicy(opts: {
       key: lower,
       category: categoryForTool(lower),
       title: titleMap[lower] ?? lower,
+      asks: resolved.mode === 'ask' ? [lower] : [],
+      taintEscalated: resolved.taintEscalated,
+      reason: resolved.taintEscalated ? 'Escalated to approval because this run read untrusted external data.' : undefined,
+    };
+  }
+
+  // External outbound MCP server tools (`mcp__<serverSlug>__<toolName>`)
+  if (lower.startsWith('mcp__')) {
+    const parts = lower.slice(5).split('__');
+    const serverSlug = parts[0] || 'mcp';
+    const toolLabel = parts.slice(1).join('_').replace(/_/g, ' ') || 'tool';
+    const resolved = resolveRuleForSlug(rows, lower, botId, taintLevel, true);
+    return {
+      decision: resolved.mode,
+      key: lower,
+      category: 'mcp',
+      toolkit: serverSlug,
+      title: `MCP (${serverSlug}): ${toolLabel}`,
       asks: resolved.mode === 'ask' ? [lower] : [],
       taintEscalated: resolved.taintEscalated,
       reason: resolved.taintEscalated ? 'Escalated to approval because this run read untrusted external data.' : undefined,
@@ -817,8 +876,36 @@ export function dailySpendUsd(userId: string, excludeRunId?: string): number {
   return Number(row?.total ?? 0);
 }
 
+export function botDailySpendUsd(botId: string, excludeRunId?: string): number {
+  const startOfDay = new Date();
+  startOfDay.setUTCHours(0, 0, 0, 0);
+  const row = excludeRunId
+    ? (db
+        .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM runs WHERE bot_id=? AND started_at >= ? AND id<>?')
+        .get(botId, startOfDay.getTime(), excludeRunId) as any)
+    : (db
+        .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM runs WHERE bot_id=? AND started_at >= ?')
+        .get(botId, startOfDay.getTime()) as any);
+  return Number(row?.total ?? 0);
+}
+
+export function botMonthlySpendUsd(botId: string, excludeRunId?: string): number {
+  const startOfMonth = new Date();
+  startOfMonth.setUTCDate(1);
+  startOfMonth.setUTCHours(0, 0, 0, 0);
+  const row = excludeRunId
+    ? (db
+        .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM runs WHERE bot_id=? AND started_at >= ? AND id<>?')
+        .get(botId, startOfMonth.getTime(), excludeRunId) as any)
+    : (db
+        .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM runs WHERE bot_id=? AND started_at >= ?')
+        .get(botId, startOfMonth.getTime()) as any);
+  return Number(row?.total ?? 0);
+}
+
 export function checkSpendBudget(opts: {
   userId: string;
+  botId?: string;
   runId?: string;
   step: number;
   runCostUsd: number;
@@ -831,6 +918,29 @@ export function checkSpendBudget(opts: {
   }
   if (opts.runCostUsd >= limits.maxUsdPerRun) {
     return { allowed: false, reason: `Per-run spend cap reached ($${opts.runCostUsd.toFixed(2)} / $${limits.maxUsdPerRun.toFixed(2)}).` };
+  }
+  if (opts.botId) {
+    const bot = db
+      .prepare('SELECT name, max_daily_spend_usd, max_monthly_spend_usd FROM bots WHERE id=?')
+      .get(opts.botId) as { name?: string; max_daily_spend_usd?: number | null; max_monthly_spend_usd?: number | null } | undefined;
+    if (typeof bot?.max_daily_spend_usd === 'number' && bot.max_daily_spend_usd > 0) {
+      const botToday = botDailySpendUsd(opts.botId, opts.runId) + opts.runCostUsd;
+      if (botToday >= bot.max_daily_spend_usd) {
+        return {
+          allowed: false,
+          reason: `Bot daily spend cap reached for ${bot.name || opts.botId} ($${botToday.toFixed(2)} / $${bot.max_daily_spend_usd.toFixed(2)}).`,
+        };
+      }
+    }
+    if (typeof bot?.max_monthly_spend_usd === 'number' && bot.max_monthly_spend_usd > 0) {
+      const botMonth = botMonthlySpendUsd(opts.botId, opts.runId) + opts.runCostUsd;
+      if (botMonth >= bot.max_monthly_spend_usd) {
+        return {
+          allowed: false,
+          reason: `Bot monthly spend cap reached for ${bot.name || opts.botId} ($${botMonth.toFixed(2)} / $${bot.max_monthly_spend_usd.toFixed(2)}).`,
+        };
+      }
+    }
   }
   const today = dailySpendUsd(opts.userId, opts.runId) + opts.runCostUsd;
   if (today >= limits.maxUsdPerDay) {

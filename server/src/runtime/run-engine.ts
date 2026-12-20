@@ -38,6 +38,14 @@ import { formatQuarantinedSummary, runQuarantinedReaderPrePass } from './quarant
 import { runRetentionSweepWith } from './retention.js';
 import { recoverIndeterminateRunWith, recoverStaleRuns, type RecoverIndeterminateResult } from './recovery.js';
 import {
+  recordRoutineDryRun,
+  recordRoutineReliabilityOutcome,
+  shouldSimulateInDryRun,
+  simulateDryRunToolCall,
+  type SimulatedAction,
+} from './dry-run.js';
+import { settleDelegation, sweepTimedOutDelegations } from './delegations.js';
+import {
   buildConversationMessages,
   buildUnifiedTools,
   clipOutput,
@@ -65,7 +73,7 @@ export { configureRuntimes, formatQuarantinedSummary, recoverStaleRuns, runQuara
  */
 
 export type RunTrigger =
-  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room'; quarantinedReader?: boolean }
+  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room'; quarantinedReader?: boolean; dryRun?: boolean }
   | {
       type: 'routine';
       routineId: string;
@@ -76,8 +84,9 @@ export type RunTrigger =
       triggerPayload?: unknown;
       quarantinedReader?: boolean;
       quarantinedSummary?: QuarantinedSummary;
+      dryRun?: boolean;
     }
-  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; sourceTaint?: TaintLevel; quarantinedReader?: boolean }
+  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; sourceTaint?: TaintLevel; quarantinedReader?: boolean; delegationId?: string }
   | { type: 'system'; text: string; sourceTaint?: TaintLevel; depth?: number; triggerKind?: 'room' | 'routine'; quarantinedReader?: boolean };
 
 interface PendingCallRecord {
@@ -120,6 +129,11 @@ interface ActiveRunState {
   cliSessionId?: string;
   cliCheckpointCommitted?: boolean;
   routineRunId?: string | null;
+  routineId?: string | null;
+  routineName?: string | null;
+  isDryRun?: boolean;
+  simulatedActions?: SimulatedAction[];
+  delegationId?: string | null;
 }
 
 const DEFAULT_APPROVAL_TTL_MS = 24 * 3600_000;
@@ -678,6 +692,7 @@ export async function dispatchMcpToolCall(
   if (active || runRow) {
     const budget = checkSpendBudget({
       userId,
+      botId,
       runId: runIdForLedger ?? undefined,
       step: active ? active.stepCounter : Number(runRow?.steps ?? 0),
       runCostUsd: active ? active.costUsd : Number(runRow?.cost_usd ?? 0),
@@ -823,12 +838,17 @@ export async function dispatchMcpToolCall(
   const ctx: ToolCtx = {
     userId,
     botId,
+    runId: runIdForLedger ?? undefined,
+    delegationBatchId: `delb_${runIdForLedger ?? newId('mcp')}_${active?.stepCounter ?? 0}`,
     enqueueBotMessage: (fromId, toId, txt, d) => {
       const from = getBotRow(fromId);
       appendRow(toId, 'message', { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } });
       void enqueueRun(toId, { type: 'bot', fromBotId: fromId, fromName: from.name, text: txt, depth: d, sourceTaint: taintLevel });
     },
     enqueueRoomTrigger: (toId, trig) => {
+      void enqueueRun(toId, trig);
+    },
+    enqueueDelegation: (toId, trig) => {
       void enqueueRun(toId, trig);
     },
     depth: active?.depth ?? 0,
@@ -1007,6 +1027,11 @@ export async function resolveApprovalCas(
         enqueueRoomTrigger: (toId, trig) => {
           void enqueueRun(toId, trig);
         },
+        enqueueDelegation: (toId, trig) => {
+          void enqueueRun(toId, trig);
+        },
+        runId: ap.run_id ?? undefined,
+        delegationBatchId: `delb_${ap.run_id ?? ap.id}`,
         depth: 0,
         taintLevel: apTaint,
       };
@@ -1232,7 +1257,11 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
     lastRun && (lastRun.status === 'failed' || lastRun.status === 'indeterminate')
       ? `[Self-evolution note: Your previous run ended with status "${lastRun.status}"${lastRun.error ? ` (${String(lastRun.error).slice(0, 140)})` : ''}. If you resolve a recurring issue or learn a durable procedure on this turn, propose creating or evolving a skill with create_skill or update_skill.]`
       : '';
-  const dynamicContext = [routedMem.dynamic || '', evolutionHint].filter(Boolean).join('\n\n');
+  const isDryRun = (effectiveTrigger.type === 'routine' || effectiveTrigger.type === 'user') && Boolean(effectiveTrigger.dryRun);
+  const dryRunNote = isDryRun
+    ? '[SUPERVISED DRY-RUN MODE: Read-only tools execute normally. All side-effecting writes (emails, Slack posts, shell/browser mutations, MCP writes) are automatically intercepted and simulated without executing. Complete your full workflow and clearly summarize the exact actions you would take.]'
+    : '';
+  const dynamicContext = [routedMem.dynamic || '', evolutionHint, dryRunNote].filter(Boolean).join('\n\n');
   const messages = isRoutine
     ? [{ role: 'user' as const, content: triggerText }]
     : buildConversationMessages(botId, bot.generation, triggerText);
@@ -1268,10 +1297,37 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
     messages,
     pendingCalls: [],
     routineRunId,
+    routineId: effectiveTrigger.type === 'routine' ? effectiveTrigger.routineId : null,
+    routineName: effectiveTrigger.type === 'routine' ? effectiveTrigger.name : null,
+    isDryRun,
+    simulatedActions: [],
+    delegationId: effectiveTrigger.type === 'bot' ? (effectiveTrigger.delegationId ?? null) : null,
   };
 
   await driveRunSegment(state, bot, route, systemPrefix, dynamicContext, { isRoutine, trigger: effectiveTrigger });
   return runId;
+}
+
+/** Enqueue a supervised dry-run for a routine (executes read-only tools; simulates all external writes). */
+export function enqueueRoutineDryRun(userId: string, routineId: string): Promise<string | null> {
+  const r = db
+    .prepare('SELECT r.* FROM routines r JOIN bots b ON b.id=r.bot_id WHERE r.id=? AND b.user_id=?')
+    .get(routineId, userId) as any;
+  if (!r) return Promise.resolve(null);
+  return enqueueRun(r.bot_id, {
+    type: 'routine',
+    routineId: r.id,
+    name: r.name,
+    prompt: r.prompt,
+    dryRun: true,
+  });
+}
+
+/** Sweep overdue delegations and wake parent batches cleanly. */
+export function sweepOverdueDelegations(): number {
+  return sweepTimedOutDelegations((botId, trig) => {
+    void enqueueRun(botId, trig);
+  });
 }
 
 /**
@@ -1485,16 +1541,43 @@ async function driveRunSegment(
         checkBudget: (step) =>
           checkSpendBudget({
             userId,
+            botId,
             runId,
             step: Math.max(step, state.stepCounter),
             runCostUsd: state.costUsd,
             runTokens: state.inputTokens + state.outputTokens,
             costEstimated: state.costEstimated,
           }),
-        executeTool: async ({ callId, name, args }) => {
+        executeTool: async ({ callId, name, args, step }) => {
           const seq = ++state.stepCounter;
           const stepId = newId('stp');
           const rowSeq = toolRowByCallId.get(callId) ?? null;
+
+          // Structural Supervised Dry-Run interception: ZERO external/persistent mutations ever fire!
+          if (state.isDryRun && shouldSimulateInDryRun(name)) {
+            const sim = simulateDryRunToolCall({
+              userId,
+              botId,
+              toolName: name,
+              args,
+              taintLevel: state.taintLevel,
+            });
+            state.simulatedActions = state.simulatedActions ?? [];
+            state.simulatedActions.push(sim.action);
+            db.prepare(
+              `INSERT INTO run_steps(id,run_id,seq,call_id,tool_name,args_json,result_summary,result_output,dispatch_state,taint_level,duration_ms,created_at)
+               VALUES (?,?,?,?,?,?,'Dry-run simulated',?,'completed',?,0,?)`,
+            ).run(stepId, runId, seq, callId, name, formatFullArgsJson(args), clipOutput(sim.modelOutput), state.taintLevel, now());
+            patchToolCallRow(botId, rowSeq, { status: 'done', summary: `Simulated (${sim.action.category})` });
+            return {
+              status: 'done',
+              output: sim.modelOutput,
+              summary: `Simulated (${sim.action.category})`,
+              durationMs: 0,
+              taintLevel: 0,
+            };
+          }
+
           const pol = evaluatePolicy({ userId, botId, toolName: name, args, taintLevel: state.taintLevel });
 
           if (pol.decision === 'block') {
@@ -1539,12 +1622,17 @@ async function driveRunSegment(
             const ctx: ToolCtx = {
               userId,
               botId,
+              runId,
+              delegationBatchId: `delb_${runId}_s${step}`,
               enqueueBotMessage: (fromId, toId, txt, d) => {
                 const from = getBotRow(fromId);
                 appendRow(toId, 'message', { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } });
                 void enqueueRun(toId, { type: 'bot', fromBotId: fromId, fromName: from.name, text: txt, depth: d, sourceTaint: state.taintLevel });
               },
               enqueueRoomTrigger: (toId, trig) => {
+                void enqueueRun(toId, trig);
+              },
+              enqueueDelegation: (toId, trig) => {
                 void enqueueRun(toId, trig);
               },
               depth: state.depth,
@@ -1852,6 +1940,11 @@ async function driveRunSegment(
                     enqueueRoomTrigger: (toId, trig) => {
                       void enqueueRun(toId, trig);
                     },
+                    enqueueDelegation: (toId, trig) => {
+                      void enqueueRun(toId, trig);
+                    },
+                    runId,
+                    delegationBatchId: `delb_${runId}_early`,
                     depth: state.depth,
                     taintLevel: state.taintLevel,
                   };
@@ -2055,6 +2148,41 @@ async function driveRunSegment(
       if (state.routineRunId && finalStatus !== 'completed') {
         db.prepare('UPDATE routine_runs SET status=?, summary=?, finished_at=? WHERE id=?')
           .run(finalStatus, finalError?.slice(0, 300) ?? finalStatus, finishedAt, state.routineRunId);
+      }
+      if (state.isDryRun && state.routineId) {
+        recordRoutineDryRun({
+          userId,
+          botId,
+          routineId: state.routineId,
+          routineName: state.routineName || 'Routine',
+          runId,
+          estimatedCostUsd: state.costUsd,
+          simulatedActions: state.simulatedActions ?? [],
+          ok: finalStatus === 'completed',
+          error: finalError,
+        });
+      } else if (meta.isRoutine && state.routineId) {
+        recordRoutineReliabilityOutcome({
+          userId,
+          botId,
+          routineId: state.routineId,
+          runId,
+          ok: finalStatus === 'completed',
+          error: finalError,
+        });
+      }
+      if (state.delegationId) {
+        const finalMsg = [...state.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())?.content || text || finalError || '(completed)';
+        settleDelegation({
+          delegationId: state.delegationId,
+          childRunId: runId,
+          ok: finalStatus === 'completed',
+          outputText: finalMsg,
+          taintLevel: state.taintLevel,
+          enqueue: (targetBotId, trig) => {
+            void enqueueRun(targetBotId, trig);
+          },
+        });
       }
       db.prepare('DELETE FROM run_checkpoints WHERE run_id=?').run(runId);
       // Persist DVR Replay & Fork snapshot for completed/failed runs (pruned by retention sweep)

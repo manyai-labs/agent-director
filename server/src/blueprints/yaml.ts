@@ -274,9 +274,10 @@ export function importBotBlueprintYaml(
     for (const r of bp.routines) {
       const rid = newId('rtn');
       const enabled = opts.enableRoutines && r.enabled ? 1 : 0;
+      const lifecycleState = enabled ? 'active' : 'dry_run_pending';
       db.prepare(
-        'INSERT INTO routines(id,bot_id,name,prompt,schedule,enabled,created_at) VALUES (?,?,?,?,?,?,?)',
-      ).run(rid, botId, r.name, r.prompt, r.schedule, enabled, ts);
+        'INSERT INTO routines(id,bot_id,name,prompt,schedule,enabled,lifecycle_state,consecutive_failures,created_at) VALUES (?,?,?,?,?,?,?,0,?)',
+      ).run(rid, botId, r.name, r.prompt, r.schedule, enabled, lifecycleState, ts);
       if (enabled) {
         enabledRoutines++;
         createdRoutines.push({ id: rid, name: r.name, prompt: r.prompt, schedule: r.schedule });

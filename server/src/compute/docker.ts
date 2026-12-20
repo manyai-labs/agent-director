@@ -430,11 +430,16 @@ export class DockerComputeProvider implements ComputeProvider {
     const workspaceDir = workspaceDirFor(botId);
     const socketDir = socketDirFor(botId);
     const existing = db.prepare('SELECT * FROM sandboxes WHERE bot_id=?').get(botId) as any;
+    const botRow = getBotRow(botId);
+    const botAllowlist: string[] | null = (() => {
+      if (!botRow?.egress_allowlist_json) return null;
+      try { const p = JSON.parse(botRow.egress_allowlist_json); return Array.isArray(p) ? p : null; } catch { return null; }
+    })();
     const curStatus = await this.status(botId);
 
     if (curStatus === 'running' && existing?.tier === tier) {
       if (!this.hasCustomExec) {
-        await ensureEgressProxy(botId, path.join(socketDir, 'egress.sock'));
+        await ensureEgressProxy(botId, path.join(socketDir, 'egress.sock'), botAllowlist);
       }
       await this.waitForSocketsReady(socketDir, tier, 8_000);
       db.prepare('UPDATE sandboxes SET last_used_at=? WHERE bot_id=?').run(now(), botId);
@@ -467,7 +472,7 @@ export class DockerComputeProvider implements ComputeProvider {
         // Start host-side DNS-pinned SSRF-guarded egress proxy over `/sockets/egress.sock`
         // so Chromium on the `--internal` bridge can reach the public web while all IPv4/IPv6
         // loopback, RFC1918, IMDS, ULA, and Tailscale destinations remain kernel-blocked.
-        await ensureEgressProxy(botId, path.join(socketDir, 'egress.sock'));
+        await ensureEgressProxy(botId, path.join(socketDir, 'egress.sock'), botAllowlist);
       }
 
       const args = buildDockerRunArgs({ botId, tier, workspaceDir, socketDir, dockerHost: this.dockerHost });

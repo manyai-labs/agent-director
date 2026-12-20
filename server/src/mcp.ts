@@ -7,6 +7,8 @@ import { composioTools } from './composio.js';
 import { mcpToken, primaryBotId } from './engine.js';
 import { SANDBOX_TOOLS, toolMap, TOOLS } from './agent/tools.js';
 import { activeComputeProvider } from './compute/index.js';
+import { buildExternalMcpToolsForBot } from './mcp/client.js';
+import { parseAllowedToolkits } from './runtime/run-tools.js';
 import { dispatchMcpToolCall } from './runtime/run-engine.js';
 
 /**
@@ -60,8 +62,15 @@ async function listTools(botId: string | null, isCliSegment = false) {
     .filter((t) => allowSandbox || !SANDBOX_TOOLS.has(t.name))
     .map((t) => decorate({ name: t.name, description: t.description, inputSchema: t.parameters }));
   if (!bot) return own;
+  const allowedToolkits = parseAllowedToolkits(bot);
   const apps = (await composioTools(bot.user_id))
-    .filter((t: any) => t?.type === 'function' && typeof t.name === 'string' && !toolMap.has(t.name))
+    .filter((t: any) => {
+      if (t?.type !== 'function' || typeof t.name !== 'string' || toolMap.has(t.name)) return false;
+      if (!allowedToolkits) return true;
+      const upper = t.name.toUpperCase();
+      if (upper.startsWith('COMPOSIO_')) return allowedToolkits.size > 0;
+      return allowedToolkits.has(upper.split('_')[0].toLowerCase());
+    })
     .map((t: any) =>
       decorate({
         name: t.name as string,
@@ -69,7 +78,10 @@ async function listTools(botId: string | null, isCliSegment = false) {
         inputSchema: t.parameters ?? { type: 'object', properties: {} },
       }),
     );
-  return [...own, ...apps];
+  const externalMcp = (await buildExternalMcpToolsForBot(bot.user_id, bot.id).catch(() => [])).map((t) =>
+    decorate({ name: t.name, description: t.description, inputSchema: t.parameters }),
+  );
+  return [...own, ...apps, ...externalMcp];
 }
 
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });

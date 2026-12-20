@@ -60,6 +60,20 @@ function ensurePhase2Columns(db: Database.Database) {
 
   addColumn(db, 'skills', 'version', 'INTEGER NOT NULL DEFAULT 1');
   addColumn(db, 'skills', 'source', "TEXT NOT NULL DEFAULT 'manual'");
+
+  // Phase 4 (100x): Per-bot governance, catalog provenance, and routine dry-run / circuit-breaker lifecycle
+  addColumn(db, 'bots', 'allowed_toolkits_json', 'TEXT');
+  addColumn(db, 'bots', 'max_daily_spend_usd', 'REAL');
+  addColumn(db, 'bots', 'max_monthly_spend_usd', 'REAL');
+  addColumn(db, 'bots', 'egress_allowlist_json', 'TEXT');
+  addColumn(db, 'bots', 'source_catalog_slug', 'TEXT');
+  addColumn(db, 'bots', 'source_catalog_version', 'TEXT');
+
+  addColumn(db, 'routines', 'lifecycle_state', "TEXT NOT NULL DEFAULT 'active'");
+  addColumn(db, 'routines', 'dry_run_verified_at', 'INTEGER');
+  addColumn(db, 'routines', 'consecutive_failures', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'routines', 'last_error', 'TEXT');
+  addColumn(db, 'routines', 'last_dry_run_json', 'TEXT');
 }
 
 function resolveMigrationsDir(): string {

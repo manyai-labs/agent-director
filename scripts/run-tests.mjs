@@ -26,6 +26,7 @@ const suites = [
   'tests/phase3-moonshots.mjs',
   'tests/settings-v2.mjs',
   'tests/regression-v2.mjs',
+  'tests/phase4-100x.mjs',
   ...(skipUi ? [] : ['tests/ui-e2e.mjs']),
 ];
 

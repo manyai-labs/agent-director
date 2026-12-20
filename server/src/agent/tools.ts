@@ -14,20 +14,25 @@ import { cdpHttpRequest } from '../compute/docker.js';
 import { resolveProviderSecret } from '../providers/registry.js';
 import { memoryProviderFor } from '../memory/ali-memory.js';
 import { evaluatePolicy, recordAudit } from '../policy/broker.js';
-import { COLORS, createBot, SHAPES, UserError } from '../bots.js';
+import { createBot, UserError } from '../bots.js';
 import { scheduleRoutine, unscheduleRoutine } from '../routines.js';
 import { createEventRoutine, deleteEventTrigger, describeEvent, listTriggerTypes } from '../triggers.js';
 import { setCheckins } from '../proactive.js';
 import { createRoom, postToRoom } from './rooms.js';
-import { createBotSkill, listBotSkills, updateBotSkill } from './skills.js';
+import { createBotSkill, findBotSkill, listBotSkills, updateBotSkill } from './skills.js';
+import { listMcpServers, setBotMcpServerIds } from '../mcp/client.js';
+import { createStructuredDelegation, listDelegations } from '../runtime/delegations.js';
 import type { ActivityKind } from '../types.js';
 import { Cron } from 'croner';
 
 export interface ToolCtx {
   userId: string;
   botId: string;
+  runId?: string;
+  delegationBatchId?: string;
   enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void;
   enqueueRoomTrigger?: (botId: string, trigger: any) => void;
+  enqueueDelegation?: (botId: string, trigger: any) => void;
   depth: number;
   taintLevel?: 0 | 1 | 2 | 3;
 }
@@ -592,19 +597,34 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'create_routine',
-    description: 'Create a recurring routine you will run on a schedule. `schedule` is a 5-field cron expression (minute hour day-of-month month day-of-week), e.g. "0 8 * * 1-5" for weekdays at 8:00. `prompt` is the instruction you will follow each time it runs.',
-    parameters: obj({ name: { type: 'string' }, prompt: { type: 'string' }, schedule: { type: 'string' }, timezone: { type: 'string', description: 'IANA timezone, e.g. America/New_York' } }, ['name', 'prompt', 'schedule']),
+    description: 'Create a recurring routine you will run on a schedule. `schedule` is a 5-field cron expression (minute hour day-of-month month day-of-week), e.g. "0 8 * * 1-5" for weekdays at 8:00. Set `require_dry_run: true` to stage the routine in Supervised Dry-Run mode before arming cron.',
+    parameters: obj({
+      name: { type: 'string' },
+      prompt: { type: 'string' },
+      schedule: { type: 'string' },
+      timezone: { type: 'string', description: 'IANA timezone, e.g. America/New_York' },
+      require_dry_run: { type: 'boolean', description: 'When true, stage routine paused in dry_run_pending state until the user completes a supervised dry-run.' },
+    }, ['name', 'prompt', 'schedule']),
     activity: 'working',
     label: 'Setting up a routine',
     impl: async (a, ctx) => {
       try { new Cron(a.schedule, { paused: true, timezone: a.timezone || 'UTC' }); } catch (e: any) { return { output: `Invalid schedule: ${e.message}` }; }
       const id = newId('rt');
-      db.prepare('INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,created_at) VALUES (?,?,?,?,?,?,1,?)').run(id, ctx.botId, a.name, a.prompt, a.schedule, a.timezone || 'UTC', now());
+      const requireDryRun = Boolean(a.require_dry_run);
+      const enabled = requireDryRun ? 0 : 1;
+      const lifecycleState = requireDryRun ? 'dry_run_pending' : 'active';
+      db.prepare('INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,lifecycle_state,consecutive_failures,created_at) VALUES (?,?,?,?,?,?,?,?,0,?)')
+        .run(id, ctx.botId, a.name, a.prompt, a.schedule, a.timezone || 'UTC', enabled, lifecycleState, now());
       const r = toRoutine(db.prepare('SELECT * FROM routines WHERE id=?').get(id));
-      scheduleRoutine(r);
-      appendRow(ctx.botId, 'event', { type: 'event', event: 'routine-created', text: `Routine created: ${a.name} · ${describeCron(a.schedule)}`, ref: id });
+      if (!requireDryRun) scheduleRoutine(r);
+      appendRow(ctx.botId, 'event', {
+        type: 'event',
+        event: 'routine-created',
+        text: `${requireDryRun ? 'Routine staged (Dry-Run Required)' : 'Routine created'}: ${a.name} · ${describeCron(a.schedule)}`,
+        ref: id,
+      });
       hub.emit(ctx.userId, { type: 'routines', botId: ctx.botId });
-      return { output: JSON.stringify({ ok: true, routine: r }), summary: `Created routine ${a.name}` };
+      return { output: JSON.stringify({ ok: true, routine: r }), summary: `${requireDryRun ? 'Staged' : 'Created'} routine ${a.name}` };
     },
   },
   {
@@ -774,12 +794,16 @@ export const TOOLS: ToolDef[] = [
         },
         avatar_color: {
           type: 'string',
-          enum: COLORS.filter((c) => c !== 'black'),
+          enum: ['brown', 'red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'violet', 'magenta', 'gray'],
           description: 'Optional avatar color.',
         },
         avatar_shape: {
           type: 'string',
-          enum: SHAPES,
+          enum: [
+            'blob', 'pebble', 'bean', 'egg', 'squircle', 'tablet', 'capsule', 'cylinder',
+            'hex', 'gem', 'crystal', 'wedge', 'shield', 'dome', 'arch', 'cloud', 'teardrop',
+            'leaf', 'square', 'sparkle', 'clover', 'flower', 'heart', 'house', 'star',
+          ],
           description: 'Optional avatar shape.',
         },
       },
@@ -914,6 +938,275 @@ export const TOOLS: ToolDef[] = [
       return {
         output: JSON.stringify({ ok: true, bot_name: target.name, skills }),
         summary: `${skills.length} skill${skills.length === 1 ? '' : 's'}`,
+      };
+    },
+  },
+  {
+    name: 'read_skill',
+    description:
+      'Load the full step-by-step instructions (SKILL.md body) for one saved skill on demand. Always call this before executing a skill listed in ## Skills. Primary Chief of Staff may pass target_bot_name to read a teammate’s skill.',
+    parameters: obj({
+      skill_id: { type: 'string', description: 'Skill ID (from ## Skills or list_skills).' },
+      name: { type: 'string', description: 'Skill name if skill_id is omitted.' },
+      target_bot_name: { type: 'string', description: 'Optional teammate bot name (primary Chief of Staff only).' },
+    }),
+    activity: 'working',
+    label: 'Reading skill',
+    impl: async (a, ctx) => {
+      const caller = getBotRow(ctx.botId);
+      let target = caller;
+      if (typeof a?.target_bot_name === 'string' && a.target_bot_name.trim()) {
+        const candidate = botByName(ctx.userId, a.target_bot_name);
+        if (!candidate || candidate.kind === 'room') {
+          return { output: JSON.stringify({ ok: false, error: `No teammate bot named "${a.target_bot_name}".` }) };
+        }
+        if (candidate.id !== ctx.botId && !caller?.is_primary) {
+          return { output: JSON.stringify({ ok: false, error: 'Only the primary Chief of Staff can read another teammate’s skills.' }) };
+        }
+        target = candidate;
+      }
+      if (!target) return { output: JSON.stringify({ ok: false, error: 'Bot not found.' }) };
+      const lookup = String(a?.skill_id ?? a?.name ?? '').trim();
+      if (!lookup) return { output: JSON.stringify({ ok: false, error: 'Provide skill_id or name.' }) };
+      const skill = findBotSkill(target.id, lookup);
+      if (!skill) return { output: JSON.stringify({ ok: false, error: `Skill "${lookup}" not found on ${target.name}.` }) };
+      return {
+        output: JSON.stringify({
+          ok: true,
+          bot_name: target.name,
+          skill: {
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            version: skill.version ?? 1,
+            source: skill.source ?? 'manual',
+            body: skill.body,
+          },
+        }),
+        summary: `Loaded skill "${skill.name}"`,
+      };
+    },
+  },
+  {
+    name: 'delegate_task',
+    description:
+      'Delegate a structured task to a specialist teammate bot (optionally attaching workspace files copied read-only into their inbox). You can invoke delegate_task multiple times in one step for parallel fan-out; when all teammates finish, you will automatically be woken with their fenced results.',
+    parameters: obj(
+      {
+        to_bot: { type: 'string', description: 'Name of the specialist teammate bot.' },
+        objective: { type: 'string', description: 'Clear, self-contained task objective and success criteria.' },
+        expected_output_schema: { type: 'string', description: 'Optional expected response format (e.g. JSON fields or markdown headings).' },
+        attach_files: { type: 'array', items: { type: 'string' }, description: 'Optional relative workspace filenames to copy read-only into the teammate’s inbox.' },
+        timeout_sec: { type: 'number', description: 'Optional timeout in seconds (30-3600, default 300).' },
+      },
+      ['to_bot', 'objective'],
+    ),
+    activity: 'messaging_named',
+    label: 'Delegating task',
+    impl: async (a, ctx) => {
+      const enqueueFn =
+        ctx.enqueueDelegation ??
+        ((toId: string, trig: any) => {
+          ctx.enqueueBotMessage(ctx.botId, toId, String(trig?.text ?? ''), trig?.depth ?? ctx.depth + 1);
+        });
+      const res = await createStructuredDelegation({
+        userId: ctx.userId,
+        parentBotId: ctx.botId,
+        parentRunId: ctx.runId ?? null,
+        batchId: ctx.delegationBatchId ?? newId('delb'),
+        toBotName: String(a?.to_bot ?? ''),
+        objective: String(a?.objective ?? ''),
+        expectedOutputSchema: typeof a?.expected_output_schema === 'string' ? a.expected_output_schema : undefined,
+        attachFiles: Array.isArray(a?.attach_files) ? a.attach_files.map(String) : undefined,
+        timeoutSec: typeof a?.timeout_sec === 'number' ? a.timeout_sec : undefined,
+        depth: ctx.depth,
+        sourceTaint: ctx.taintLevel ?? 2,
+        enqueue: enqueueFn,
+      });
+      return {
+        output: JSON.stringify(res),
+        summary: res.ok ? `Delegated to ${res.targetBotName}` : 'Delegation failed',
+      };
+    },
+  },
+  {
+    name: 'list_delegations',
+    description: 'List recent structured delegations you sent or received and their status/results.',
+    parameters: obj({ limit: { type: 'number', description: 'Max rows (default 20).' } }),
+    activity: 'working',
+    label: 'Checking delegations',
+    impl: async (a, ctx) => {
+      const items = listDelegations(ctx.userId, { botId: ctx.botId, limit: typeof a?.limit === 'number' ? a.limit : 20 });
+      return { output: JSON.stringify({ ok: true, delegations: items }), summary: `${items.length} delegations` };
+    },
+  },
+  {
+    name: 'search_directory',
+    description:
+      'Search the live cursor-synced bot directory (botdirectory.ai + built-in + local Git bots) to discover ready-to-hire specialist bots with community works/rating scores and integration readiness.',
+    parameters: obj({
+      query: { type: 'string', description: 'Search keywords (role, workflow, tool).' },
+      category: { type: 'string', description: 'Optional category filter (e.g. Engineering, Productivity, Research, Executive).' },
+      integration: { type: 'string', description: 'Optional required integration filter (e.g. gmail, github, slack).' },
+      limit: { type: 'number', description: 'Max results (default 10).' },
+    }),
+    activity: 'searching_web',
+    label: 'Searching bot directory',
+    impl: async (a, ctx) => {
+      const { searchCatalogBots } = await import('../catalog/sync.js');
+      const res = await searchCatalogBots(ctx.userId, {
+        q: typeof a?.query === 'string' ? a.query : undefined,
+        category: typeof a?.category === 'string' ? a.category : undefined,
+        integration: typeof a?.integration === 'string' ? a.integration : undefined,
+        limit: typeof a?.limit === 'number' ? Math.min(25, a.limit) : 10,
+      });
+      return {
+        output: JSON.stringify({
+          ok: true,
+          categories: res.categories,
+          bots: res.bots.map((b) => ({
+            slug: b.slug,
+            name: b.name,
+            category: b.category,
+            description: b.description,
+            required_tools: b.requiredTools,
+            required_mcp: b.requiredMcp,
+            ready_to_hire: b.readyToHire,
+            missing_tools: b.missingTools,
+            works_count: b.worksCount,
+            rating_avg: b.ratingAvg,
+            lint_severity: b.lint?.severity ?? 'clean',
+          })),
+        }),
+        summary: `${res.bots.length} directory matches`,
+      };
+    },
+  },
+  {
+    name: 'hire_directory_bot',
+    description:
+      'Hire a specialist bot from the directory by slug (primary Chief of Staff only; approval-gated). Compiles its Markdown contract, clamps policies to ask, wires matching MCP servers, and stages any starter schedule in Supervised Dry-Run mode.',
+    parameters: obj(
+      {
+        slug: { type: 'string', description: 'Directory bot slug from search_directory.' },
+        custom_name: { type: 'string', description: 'Optional custom display name.' },
+        compute_tier: { type: 'string', enum: ['headless', 'browser', 'desktop'] },
+        max_daily_spend_usd: { type: 'number', description: 'Optional per-bot daily USD spend cap.' },
+      },
+      ['slug'],
+    ),
+    activity: 'working',
+    label: 'Hiring directory teammate',
+    impl: async (a, ctx) => {
+      const caller = getBotRow(ctx.botId);
+      if (!caller?.is_primary) {
+        return { output: JSON.stringify({ ok: false, error: 'Only the primary Chief of Staff can hire bots from the directory.' }) };
+      }
+      try {
+        const { hireCatalogBotBySlug } = await import('../catalog/sync.js');
+        const res = await hireCatalogBotBySlug(ctx.userId, String(a?.slug ?? ''), {
+          customName: typeof a?.custom_name === 'string' ? a.custom_name : undefined,
+          computeTier: a?.compute_tier === 'browser' || a?.compute_tier === 'desktop' ? a.compute_tier : undefined,
+          maxDailySpendUsd: typeof a?.max_daily_spend_usd === 'number' ? a.max_daily_spend_usd : undefined,
+          actor: 'bot',
+          actorBotId: ctx.botId,
+        });
+        return {
+          output: JSON.stringify({
+            ok: true,
+            bot: { id: res.bot.id, name: res.bot.name, role: res.bot.label, compute_tier: res.bot.computeTier },
+            imported: res.imported,
+          }),
+          summary: `Hired ${res.bot.name}`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'configure_bot_tools',
+    description:
+      'Configure least-privilege tool scoping, assigned external MCP servers, per-bot daily budget cap, or sandbox egress allowlist for any teammate (primary Chief of Staff only; approval-gated).',
+    parameters: obj(
+      {
+        target_bot_name: { type: 'string', description: 'Teammate bot name to configure.' },
+        allowed_toolkits: { type: 'array', items: { type: 'string' }, description: 'Optional Composio toolkit slugs allowed for this bot (empty array hides all Composio apps).' },
+        mcp_server_slugs: { type: 'array', items: { type: 'string' }, description: 'Optional external MCP server slugs to assign to this bot.' },
+        max_daily_spend_usd: { type: 'number', description: 'Optional per-bot daily USD budget cap.' },
+        egress_allowlist: { type: 'array', items: { type: 'string' }, description: 'Optional allowed outbound domains for Tier 2/3 sandbox (e.g. ["api.github.com", "*.docs.rs"]).' },
+      },
+      ['target_bot_name'],
+    ),
+    activity: 'working',
+    label: 'Configuring teammate tools',
+    impl: async (a, ctx) => {
+      const caller = getBotRow(ctx.botId);
+      if (!caller?.is_primary) {
+        return { output: JSON.stringify({ ok: false, error: 'Only the primary Chief of Staff can configure teammate tool scopes and budgets.' }) };
+      }
+      const target = botByName(ctx.userId, String(a?.target_bot_name ?? ''));
+      if (!target || target.kind === 'room') {
+        return { output: JSON.stringify({ ok: false, error: `No teammate bot named "${a?.target_bot_name}".` }) };
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (Array.isArray(a?.allowed_toolkits)) {
+        sets.push('allowed_toolkits_json=?');
+        params.push(JSON.stringify(a.allowed_toolkits.map((s: any) => String(s).trim().toLowerCase()).filter(Boolean)));
+      }
+      if (typeof a?.max_daily_spend_usd === 'number' && a.max_daily_spend_usd > 0) {
+        sets.push('max_daily_spend_usd=?');
+        params.push(Math.min(1000, a.max_daily_spend_usd));
+      }
+      if (Array.isArray(a?.egress_allowlist)) {
+        sets.push('egress_allowlist_json=?');
+        params.push(JSON.stringify(a.egress_allowlist.map((s: any) => String(s).trim().toLowerCase()).filter(Boolean)));
+      }
+      if (sets.length) {
+        params.push(now(), target.id);
+        db.prepare(`UPDATE bots SET ${sets.join(', ')}, updated_at=? WHERE id=?`).run(...params);
+      }
+      let assignedMcps: string[] | undefined;
+      if (Array.isArray(a?.mcp_server_slugs)) {
+        const wanted = new Set(a.mcp_server_slugs.map((s: any) => String(s).trim().toLowerCase()));
+        const servers = listMcpServers(ctx.userId);
+        const ids = servers.filter((s) => wanted.has(s.slug.toLowerCase())).map((s) => s.id);
+        setBotMcpServerIds(ctx.userId, target.id, ids);
+        assignedMcps = servers.filter((s) => ids.includes(s.id)).map((s) => s.slug);
+      }
+      recordAudit({
+        userId: ctx.userId,
+        botId: target.id,
+        actor: 'bot',
+        action: 'director:configure_bot_tools',
+        detail: { configuredByBotId: ctx.botId, allowedToolkits: a?.allowed_toolkits, assignedMcps, maxDailySpendUsd: a?.max_daily_spend_usd },
+      });
+      hub.emit(ctx.userId, { type: 'roster' });
+      return {
+        output: JSON.stringify({ ok: true, bot_name: target.name, assigned_mcp_servers: assignedMcps }),
+        summary: `Configured ${target.name}`,
+      };
+    },
+  },
+  {
+    name: 'inspect_fleet_health',
+    description:
+      'Audit the entire AI team’s reliability scorecards, daily spend vs per-bot budgets, pending approvals, active delegations, and circuit-broken routines (primary Chief of Staff only).',
+    parameters: obj({ period_days: { type: 'number', description: 'Lookback window in days (1-90, default 7).' } }),
+    activity: 'working',
+    label: 'Auditing fleet health',
+    impl: async (a, ctx) => {
+      const caller = getBotRow(ctx.botId);
+      if (!caller?.is_primary) {
+        return { output: JSON.stringify({ ok: false, error: 'Only the primary Chief of Staff can inspect fleet-wide health.' }) };
+      }
+      const days = typeof a?.period_days === 'number' ? Math.max(1, Math.min(90, Math.floor(a.period_days))) : 7;
+      const { computeFleetHealth } = await import('../runtime/eval-twin.js');
+      const health = computeFleetHealth(ctx.userId, days);
+      return {
+        output: JSON.stringify({ ok: true, ...health }),
+        summary: `${health.summary.totalBots} bots audited`,
       };
     },
   },
@@ -1095,7 +1388,15 @@ const toolkitOf = (slug: string) => slug.split('_')[0].toLowerCase();
  * tool with "Always allow" (kept and honoured) or blocked it. A batch asks about each of its
  * actions that needs it, all on one card; one blocked action blocks the whole batch.
  */
-export const GATED_OWN_TOOLS: ReadonlySet<string> = new Set(['create_bot', 'create_skill', 'update_skill', 'create_routine', 'create_event_routine']);
+export const GATED_OWN_TOOLS: ReadonlySet<string> = new Set([
+  'create_bot',
+  'hire_directory_bot',
+  'configure_bot_tools',
+  'create_skill',
+  'update_skill',
+  'create_routine',
+  'create_event_routine',
+]);
 
 export function policyFor(userId: string, toolName: string, args: any, botId?: string | null): Policy {
   const res = evaluatePolicy({ userId, botId: botId ?? null, toolName, args });

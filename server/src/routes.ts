@@ -18,7 +18,10 @@ import { COLORS, createBot, insertBotRow, SHAPES, UserError } from './bots.js';
 import { memoryProviderFor } from './memory/ali-memory.js';
 import { deletePolicy, listPolicies, recordAudit, toLegacyMode, upsertPolicy } from './policy/broker.js';
 import { isSubscriptionOwner } from './providers/registry.js';
-import { recoverIndeterminateRun, steerActiveRun } from './runtime/run-engine.js';
+import { recoverIndeterminateRun, steerActiveRun, enqueueRoutineDryRun } from './runtime/run-engine.js';
+import { activateRoutine } from './runtime/dry-run.js';
+import { triggerDirectorSelfHeal } from './runtime/eval-twin.js';
+import { updateEgressProxyAllowlist } from './compute/egress-proxy.js';
 import { catalog, ComposioAuthError, ComposioUnavailableError, connectedToolkits, disconnect, hasComposio, invalidateConnectedCache, startConnect, toolkitInfo } from './composio.js';
 import { runRoutine, scheduleRoutine, unscheduleRoutine } from './routines.js';
 import { deleteEventTrigger } from './triggers.js';
@@ -61,6 +64,10 @@ const patchBotSchema = z.object({
   voice: z.string().trim().min(1).max(80).optional(),
   voiceSpeed: z.number().min(0.7).max(1.5).optional(),
   voiceLanguage: z.string().trim().min(1).max(20).optional(),
+  allowedToolkits: z.array(z.string().trim().min(1).max(60)).max(50).nullable().optional(),
+  maxDailySpendUsd: z.number().min(0.01).max(1000).nullable().optional(),
+  maxMonthlySpendUsd: z.number().min(0.05).max(10000).nullable().optional(),
+  egressAllowlist: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
 });
 
 const messageSchema = z.object({
@@ -103,6 +110,7 @@ const patchRoutineSchema = z.object({
   schedule: z.string().trim().min(1).max(120).optional(),
   timezone: z.string().trim().min(1).max(80).optional(),
   enabled: z.boolean().optional(),
+  skipDryRun: z.boolean().optional(),
 });
 
 const connectAppSchema = z.object({
@@ -439,6 +447,7 @@ api.patch('/bots/:id', async (c) => {
     name: 'name', label: 'label', description: 'description', instructions: 'instructions',
     avatarShape: 'avatar_shape', avatarColor: 'avatar_color', effort: 'effort',
     pinned: 'pinned', voice: 'voice', voiceSpeed: 'voice_speed', voiceLanguage: 'voice_language',
+    maxDailySpendUsd: 'max_daily_spend_usd', maxMonthlySpendUsd: 'max_monthly_spend_usd',
   };
   const sets: string[] = [];
   const params: unknown[] = [];
@@ -448,6 +457,15 @@ api.patch('/bots/:id', async (c) => {
       sets.push(`${col}=?`);
       params.push(typeof val === 'boolean' ? (val ? 1 : 0) : val);
     }
+  }
+  if (p.allowedToolkits !== undefined) {
+    sets.push('allowed_toolkits_json=?');
+    params.push(p.allowedToolkits === null ? null : JSON.stringify(p.allowedToolkits.map((s) => s.toLowerCase())));
+  }
+  if (p.egressAllowlist !== undefined) {
+    sets.push('egress_allowlist_json=?');
+    params.push(p.egressAllowlist === null ? null : JSON.stringify(p.egressAllowlist.map((s) => s.toLowerCase())));
+    updateEgressProxyAllowlist(b.id, p.egressAllowlist);
   }
   if (sets.length) {
     params.push(now(), b.id);
@@ -809,8 +827,25 @@ api.patch('/routines/:id', async (c) => {
     }
   }
 
-  db.prepare('UPDATE routines SET name=?, prompt=?, schedule=?, timezone=?, enabled=? WHERE id=?')
-    .run(nextName, nextPrompt, nextSchedule, nextTimezone, nextEnabled ? 1 : 0, r.id);
+  if (p.enabled === true && r.lifecycle_state === 'dry_run_pending' && !r.last_dry_run_json && !p.skipDryRun) {
+    return c.json({ error: 'Run a supervised dry-run before activating this routine (or pass skipDryRun: true).' }, 400);
+  }
+
+  const nextLifecycle = nextEnabled
+    ? 'active'
+    : r.lifecycle_state === 'dry_run_pending'
+      ? 'dry_run_pending'
+      : r.lifecycle_state === 'circuit_broken'
+        ? 'circuit_broken'
+        : 'paused';
+
+  db.prepare(
+    `UPDATE routines
+     SET name=?, prompt=?, schedule=?, timezone=?, enabled=?, lifecycle_state=?,
+         consecutive_failures=CASE WHEN ?=1 THEN 0 ELSE consecutive_failures END,
+         dry_run_verified_at=CASE WHEN ?=1 THEN COALESCE(dry_run_verified_at, ?) ELSE dry_run_verified_at END
+     WHERE id=?`,
+  ).run(nextName, nextPrompt, nextSchedule, nextTimezone, nextEnabled ? 1 : 0, nextLifecycle, nextEnabled ? 1 : 0, nextEnabled ? 1 : 0, now(), r.id);
   const next = toRoutine(db.prepare('SELECT * FROM routines WHERE id=?').get(r.id));
   next.enabled ? scheduleRoutine(next) : unscheduleRoutine(r.id);
   hub.emit(user.id, { type: 'routines', botId: r.bot_id });
@@ -819,7 +854,7 @@ api.patch('/routines/:id', async (c) => {
     botId: r.bot_id,
     actor: 'user',
     action: 'routine:update',
-    detail: { routineId: r.id, enabled: next.enabled, schedule: next.schedule, timezone: next.timezone },
+    detail: { routineId: r.id, enabled: next.enabled, lifecycleState: next.lifecycleState, schedule: next.schedule, timezone: next.timezone },
   });
   return c.json({ routine: next });
 });
@@ -829,6 +864,29 @@ api.post('/routines/:id/run', (c) => {
   if (!r) return c.json({ error: 'not found' }, 404);
   runRoutine(r.id);
   return c.json({ ok: true });
+});
+
+api.post('/routines/:id/dry-run', async (c) => {
+  const user = c.get('user');
+  const r = db.prepare('SELECT r.* FROM routines r JOIN bots b ON b.id=r.bot_id WHERE r.id=? AND b.user_id=?').get(c.req.param('id'), user.id) as any;
+  if (!r) return c.json({ error: 'not found' }, 404);
+  void enqueueRoutineDryRun(user.id, r.id);
+  return c.json({ ok: true, routineId: r.id, mode: 'dry_run' });
+});
+
+api.post('/routines/:id/activate', async (c) => {
+  const user = c.get('user');
+  const body = (await c.req.json().catch(() => ({}))) as { skipDryRun?: boolean };
+  const res = activateRoutine(user.id, c.req.param('id'), { skipDryRun: Boolean(body?.skipDryRun) });
+  if (!res.ok) return c.json({ error: res.error }, 400);
+  return c.json({ ok: true, routine: res.routine });
+});
+
+api.post('/routines/:id/self-heal', (c) => {
+  const user = c.get('user');
+  const res = triggerDirectorSelfHeal(user.id, c.req.param('id'), enqueue);
+  if (!res.ok) return c.json({ error: res.error }, 404);
+  return c.json(res);
 });
 
 api.delete('/routines/:id', async (c) => {

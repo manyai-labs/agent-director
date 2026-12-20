@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Toolkit } from '@shared/types';
+import type { McpServerSummary, Toolkit } from '@shared/types';
 import { useConfigUI } from '../../../configStore';
 import { configApi, type IntegrationsResponse } from '../../../lib/configApi';
 import { useStore } from '../../../store';
@@ -14,6 +14,12 @@ export function AppsSection() {
   const [integrations, setIntegrations] = useState<IntegrationsResponse | null>(null);
   const [composioKey, setComposioKey] = useState('');
   const [savingKey, setSavingKey] = useState(false);
+  const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
+  const [mcpName, setMcpName] = useState('');
+  const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpAuthMode, setMcpAuthMode] = useState<'none' | 'bearer' | 'api_key'>('none');
+  const [mcpSecret, setMcpSecret] = useState('');
+  const [mcpBusy, setMcpBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -30,7 +36,98 @@ export function AppsSection() {
         setError((err as Error).message || 'Failed to load Composio apps.');
       });
     configApi.integrations().then(setIntegrations).catch(() => {});
+    configApi.mcpServers().then((r) => setMcpServers(r.servers ?? [])).catch(() => {});
   }, []);
+
+  const addMcpServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mcpName.trim() || !mcpUrl.trim() || mcpBusy) return;
+    setMcpBusy('add');
+    setError(null);
+    setNotice(null);
+    try {
+      const { server } = await configApi.createMcpServer({
+        name: mcpName.trim(),
+        url: mcpUrl.trim(),
+        authMode: mcpAuthMode,
+        ...(mcpAuthMode !== 'none' && mcpSecret.trim() ? { secret: mcpSecret.trim() } : {}),
+      });
+      setMcpName('');
+      setMcpUrl('');
+      setMcpSecret('');
+      setMcpAuthMode('none');
+      setNotice(`Added MCP server "${server.name}" (${server.toolCount} tools discovered). Assign it to teammates in Bot Settings → Permissions.`);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const addBotDirectoryPreset = async () => {
+    if (mcpBusy) return;
+    setMcpBusy('preset');
+    setError(null);
+    setNotice(null);
+    try {
+      const { server } = await configApi.createMcpServer({
+        name: 'BotDirectory',
+        slug: 'botdirectory',
+        url: 'https://api.botdirectory.ai/mcp',
+        authMode: 'none',
+      });
+      setNotice(`Added BotDirectory MCP (${server.toolCount} tools). Assign it to any teammate in Bot Settings → Permissions.`);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const testMcp = async (id: string) => {
+    setMcpBusy(`test:${id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await configApi.testMcpServer(id);
+      if (res.ok) setNotice(`MCP server reachable (${res.latencyMs}ms · ${res.tools.length} tools cached).`);
+      else setError(res.error || 'MCP test failed.');
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const toggleMcp = async (s: McpServerSummary) => {
+    setMcpBusy(`toggle:${s.id}`);
+    setError(null);
+    try {
+      await configApi.updateMcpServer(s.id, { status: s.status === 'disabled' ? 'active' : 'disabled' });
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const removeMcp = async (id: string) => {
+    setMcpBusy(`del:${id}`);
+    setError(null);
+    try {
+      await configApi.deleteMcpServer(id);
+      setNotice('MCP server removed.');
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
 
   useEffect(() => { load(); }, [load, version]);
 
@@ -115,6 +212,98 @@ export function AppsSection() {
               <span className="cfg-chip">Connected</span>
             </div>
           ))}
+        </div>
+      </section>
+
+      <section className="cfg-section">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="cfg-section__label">External MCP Servers · {mcpServers.length}</div>
+          {!mcpServers.some((s) => s.slug === 'botdirectory') && (
+            <button
+              type="button"
+              className="cfg-btn cfg-btn--secondary text-xs"
+              disabled={mcpBusy !== null}
+              onClick={addBotDirectoryPreset}
+            >
+              {mcpBusy === 'preset' ? 'Connecting…' : '+ Add BotDirectory MCP'}
+            </button>
+          )}
+        </div>
+        <div className="cfg-card p-4 space-y-3">
+          <div className="text-xs text-[var(--wb-ink-subtle)]">
+            Connect any Streamable HTTP MCP server (no Composio key required). External MCP calls are SSRF-guarded, taint-3 fenced, and approval-gated via PolicyBroker.
+          </div>
+          <form onSubmit={addMcpServer} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              className="text-input"
+              placeholder="Server name (e.g. GitHub MCP)"
+              aria-label="MCP server name"
+              value={mcpName}
+              onChange={(e) => setMcpName(e.target.value)}
+            />
+            <input
+              className="text-input font-mono"
+              placeholder="https://api.botdirectory.ai/mcp"
+              aria-label="MCP server URL"
+              value={mcpUrl}
+              onChange={(e) => setMcpUrl(e.target.value)}
+            />
+            <select
+              className="text-input"
+              aria-label="MCP auth mode"
+              value={mcpAuthMode}
+              onChange={(e) => setMcpAuthMode(e.target.value as 'none' | 'bearer' | 'api_key')}
+            >
+              <option value="none">No auth (public MCP)</option>
+              <option value="bearer">Bearer token (encrypted in vault)</option>
+              <option value="api_key">X-API-Key header (encrypted in vault)</option>
+            </select>
+            <div className="flex items-center gap-2">
+              {mcpAuthMode !== 'none' && (
+                <input
+                  type="password"
+                  autoComplete="off"
+                  className="text-input flex-1 font-mono"
+                  placeholder="Secret token…"
+                  aria-label="MCP secret token"
+                  value={mcpSecret}
+                  onChange={(e) => setMcpSecret(e.target.value)}
+                />
+              )}
+              <button type="submit" className="cfg-btn cfg-btn--primary" disabled={mcpBusy !== null || !mcpName.trim() || !mcpUrl.trim()}>
+                {mcpBusy === 'add' ? 'Adding…' : 'Add MCP'}
+              </button>
+            </div>
+          </form>
+
+          {mcpServers.length > 0 && (
+            <div className="divide-y divide-[var(--wb-border)] border-t border-[var(--wb-border)] pt-2">
+              {mcpServers.map((s) => (
+                <div key={s.id} className="cfg-row px-0">
+                  <div className="cfg-row__text">
+                    <div className="cfg-row__title">
+                      <span>{s.name}</span>
+                      <code className="cfg-code">mcp__{s.slug}__*</code>
+                      <span className={`wb-pill ${s.status === 'active' ? 'wb-pill--ok' : s.status === 'error' ? 'wb-pill--warn' : ''}`}>
+                        {s.status} · {s.toolCount} tool{s.toolCount === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <div className="cfg-row__sub font-mono truncate">{s.url}{s.secretHint ? ` · key ${s.secretHint}` : ''}</div>
+                    {s.lastError && <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">{s.lastError}</div>}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" className="cfg-btn cfg-btn--secondary" disabled={mcpBusy !== null} onClick={() => testMcp(s.id)}>
+                      {mcpBusy === `test:${s.id}` ? 'Testing…' : 'Test'}
+                    </button>
+                    <button type="button" className="cfg-btn cfg-btn--secondary" disabled={mcpBusy !== null} onClick={() => toggleMcp(s)}>
+                      {s.status === 'disabled' ? 'Enable' : 'Disable'}
+                    </button>
+                    <ConfirmButton confirmLabel="Delete MCP" onConfirm={() => removeMcp(s.id)}>Delete</ConfirmButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 

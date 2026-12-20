@@ -8,6 +8,7 @@ import {
 } from '../policy/broker.js';
 import { humanizeSlug, runComposioTool, SANDBOX_TOOLS, toolMap, TOOLS, type ToolCtx } from '../agent/tools.js';
 import { activeComputeProvider } from '../compute/index.js';
+import { buildExternalMcpToolsForBot, EXTERNAL_MCP_PREFIX, runExternalMcpTool } from '../mcp/client.js';
 import type { RuntimeMessage, UnifiedToolSpec } from './types.js';
 
 export const MAX_STORED_OUTPUT_BYTES = 16 * 1024;
@@ -49,6 +50,17 @@ export function describeApprovalSummary(args: unknown, asks: string[]): string {
     .join('\n\n');
 }
 
+export function parseAllowedToolkits(bot: any): Set<string> | null {
+  if (!bot?.allowed_toolkits_json) return null;
+  try {
+    const arr = JSON.parse(bot.allowed_toolkits_json);
+    if (!Array.isArray(arr)) return null;
+    return new Set(arr.map((s) => String(s).trim().toLowerCase()).filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
 export async function buildUnifiedTools(userId: string, botId?: string): Promise<UnifiedToolSpec[]> {
   const bot = botId ? getBotRow(botId) : null;
   const allowSandbox = Boolean(activeComputeProvider()) && (!bot || (bot.compute_tier || 'headless') !== 'headless');
@@ -59,15 +71,27 @@ export async function buildUnifiedTools(userId: string, botId?: string): Promise
       description: t.description,
       parameters: t.parameters,
     }));
-  if (!hasComposio()) return own;
-  const apps = (await composioTools(userId))
-    .filter((t: any) => typeof t?.name === 'string' && !toolMap.has(t.name))
-    .map((t: any) => ({
-      name: String(t.name),
-      description: String(t.description ?? ''),
-      parameters: (t.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>,
-    }));
-  return [...own, ...apps];
+
+  const allowedToolkits = parseAllowedToolkits(bot);
+  const apps: UnifiedToolSpec[] = hasComposio()
+    ? (await composioTools(userId))
+        .filter((t: any) => {
+          if (typeof t?.name !== 'string' || toolMap.has(t.name)) return false;
+          if (!allowedToolkits) return true;
+          const upper = t.name.toUpperCase();
+          if (upper.startsWith('COMPOSIO_')) return allowedToolkits.size > 0;
+          const tk = upper.split('_')[0].toLowerCase();
+          return allowedToolkits.has(tk);
+        })
+        .map((t: any) => ({
+          name: String(t.name),
+          description: String(t.description ?? ''),
+          parameters: (t.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>,
+        }))
+    : [];
+
+  const externalMcp: UnifiedToolSpec[] = botId ? await buildExternalMcpToolsForBot(userId, botId).catch(() => []) : [];
+  return [...own, ...apps, ...externalMcp];
 }
 
 const OUTBOUND_TEXT_KEYS = ['text', 'body', 'message', 'markdown_text', 'comment', 'content', 'html_body', 'plain_body', 'snippet'] as const;
@@ -129,7 +153,20 @@ export async function runConcreteTool(
     const r = await own.impl(args ?? {}, ctx);
     return { output: r.output, summary: r.summary, endTurn: r.endTurn, ok: true };
   }
+  if (toolName.toLowerCase().startsWith(EXTERNAL_MCP_PREFIX)) {
+    const r = await runExternalMcpTool(ctx.userId, ctx.botId, toolName, args ?? {});
+    return { output: r.output, summary: r.summary, ok: r.ok };
+  }
   const upper = toolName.toUpperCase();
+  // Enforce per-bot allowedToolkits scope at execution time too (defense in depth!)
+  const bot = getBotRow(ctx.botId);
+  const allowedToolkits = parseAllowedToolkits(bot);
+  if (allowedToolkits && !upper.startsWith('COMPOSIO_')) {
+    const tk = upper.split('_')[0].toLowerCase();
+    if (!allowedToolkits.has(tk)) {
+      return { output: `Toolkit "${tk}" is not enabled in this bot's allowed toolkits.`, summary: 'blocked by scope', ok: false };
+    }
+  }
   // Record outbound text signatures (including COMPOSIO_MULTI_EXECUTE_TOOL batches & nested Gmail/Slack/GitHub payloads)
   recordOutboundSignaturesForTool(ctx.botId, upper, args);
 

@@ -34,6 +34,12 @@ export interface Bot {
   fallbackProviderId?: string | null;
   fallbackModelId?: string | null;
   computeTier?: 'headless' | 'browser' | 'desktop';
+  allowedToolkits?: string[] | null;
+  maxDailySpendUsd?: number | null;
+  maxMonthlySpendUsd?: number | null;
+  egressAllowlist?: string[] | null;
+  sourceCatalogSlug?: string | null;
+  sourceCatalogVersion?: string | null;
   contextUsedTokens?: number;
   contextWindow?: number;
   generation: number;
@@ -155,6 +161,18 @@ export type CardBody =
       text: string;
       memoryId?: string;
       status: 'pending' | 'saved' | 'dismissed';
+    }
+  | {
+      type: 'card';
+      card: 'dry_run';
+      routineId?: string | null;
+      routineName?: string | null;
+      runId?: string | null;
+      estimatedCostUsd: number;
+      simulatedActions: { tool: string; category: string; summary: string; wouldRequireApproval: boolean }[];
+      verdict: 'ready' | 'warnings' | 'failed';
+      notes?: string;
+      status: 'pending' | 'activated' | 'dismissed';
     };
 
 export interface EventBody {
@@ -196,9 +214,94 @@ export interface LiveState {
   steps?: number;
 }
 
+export type RoutineLifecycleState = 'draft' | 'dry_run_pending' | 'active' | 'paused' | 'circuit_broken';
+
 export interface Routine {
   id: string; botId: string; name: string; prompt: string; schedule: string; timezone: string;
   enabled: boolean; nextRunAt: number | null; lastRunAt: number | null; description: string;
+  lifecycleState?: RoutineLifecycleState;
+  dryRunVerifiedAt?: number | null;
+  consecutiveFailures?: number;
+  lastError?: string | null;
+}
+
+export interface McpServerSummary {
+  id: string;
+  slug: string;
+  name: string;
+  url: string;
+  authMode: 'none' | 'bearer' | 'api_key' | 'header';
+  authHeaderName: string;
+  secretHint: string | null;
+  status: 'active' | 'disabled' | 'error';
+  toolCount: number;
+  tools: { name: string; description: string; readOnlyHint?: boolean }[];
+  toolsCachedAt: number | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CatalogBot {
+  slug: string;
+  source: string;
+  name: string;
+  category: string;
+  description: string;
+  body: string;
+  requiredTools: string[];
+  requiredMcp: string[];
+  worksCount: number;
+  ratingAvg: number;
+  ratingCount: number;
+  author: string;
+  sourceUrl: string | null;
+  addedAt: string | null;
+  updatedAt: number;
+  readyToHire?: boolean;
+  missingTools?: string[];
+  lint?: {
+    severity: 'clean' | 'warn' | 'high_risk';
+    findings: { level: 'warn' | 'high_risk'; message: string }[];
+  };
+}
+
+export interface BotScorecard {
+  botId: string;
+  botName: string;
+  role: string;
+  periodDays: number;
+  totalRuns: number;
+  completedRuns: number;
+  failedRuns: number;
+  passRate: number;
+  medianCostUsd: number;
+  totalCostUsd: number;
+  todayCostUsd: number;
+  maxDailySpendUsd: number | null;
+  draftEditRate: number;
+  approvalDenials: number;
+  circuitBrokenRoutines: number;
+  pendingApprovals: number;
+  healthTier: 'verified' | 'healthy' | 'degraded' | 'unverified';
+}
+
+export interface DelegationRecord {
+  id: string;
+  batchId: string;
+  parentBotId: string;
+  parentBotName?: string;
+  childBotId: string;
+  childBotName?: string;
+  taskId: string | null;
+  objective: string;
+  attachFiles: string[];
+  outputText: string | null;
+  outputFiles: string[];
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled';
+  childTaintLevel: number;
+  createdAt: number;
+  completedAt: number | null;
 }
 
 export interface Task { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'done'; note: string; updatedAt: number }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { CardBody, Row } from '@shared/types';
 import { api, navigateOAuthPopup, openPopup } from '../../lib/api';
+import { configApi, type ShadowReplayReport } from '../../lib/configApi';
 import { useStore } from '../../store';
 import { Icon } from '../Icon';
 import { ToolkitLogo } from '../ToolkitLogo';
@@ -30,11 +31,30 @@ export function ApprovalCard({ body }: { body: Card<'approval'> }) {
   const { busy, error, run } = useBusy();
   const [showFull, setShowFull] = useState(false);
   const [botScoped, setBotScoped] = useState(true);
+  const [replayBusy, setReplayBusy] = useState(false);
+  const [replayReport, setReplayReport] = useState<ShadowReplayReport | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
   const pending = body.status === 'pending';
   const decide = (d: 'allow' | 'always' | 'deny') => run(d, () => api.approve(body.approvalId, d, { botScoped }));
   const tools = body.tools ?? [body.tool];
   const many = tools.length > 1;
   const name = body.toolkit ? humanizeToolkit(body.toolkit) : many ? 'Connected apps' : prettyTool(body.tool);
+  const canShadowReplay = pending && (body.tool === 'update_skill' || body.tool === 'create_skill');
+
+  const triggerShadowReplay = async () => {
+    if (replayBusy) return;
+    setReplayBusy(true);
+    setReplayError(null);
+    try {
+      const res = await configApi.shadowReplayApproval(body.approvalId, 3);
+      if (res.ok && res.report) setReplayReport(res.report);
+      else setReplayError(res.error || 'Shadow replay failed.');
+    } catch (e) {
+      setReplayError((e as Error).message);
+    } finally {
+      setReplayBusy(false);
+    }
+  };
 
   const fullPayload = useMemo(() => {
     if (body.fullArgsJson) return body.fullArgsJson;
@@ -68,13 +88,38 @@ export function ApprovalCard({ body }: { body: Card<'approval'> }) {
       {many && <div className="card__body">{tools.map((t) => `• ${prettyTool(t)}`).join('\n')}</div>}
       {body.detail && !showFull && <div className="card__body">{body.detail.slice(0, 600)}{body.detail.length > 600 ? '…' : ''}</div>}
 
-      <div className="px-4 pb-2">
-        <button type="button" className="link-btn link-btn--small" onClick={() => setShowFull((v) => !v)}>
-          {showFull ? 'Hide full payload' : 'Inspect full JSON payload'}
-        </button>
+      <div className="px-4 pb-2 space-y-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="link-btn link-btn--small" onClick={() => setShowFull((v) => !v)}>
+            {showFull ? 'Hide full payload' : 'Inspect full JSON payload'}
+          </button>
+          {canShadowReplay && (
+            <button type="button" className="link-btn link-btn--small" disabled={replayBusy} onClick={triggerShadowReplay}>
+              {replayBusy ? 'Replaying last 3 runs…' : 'Shadow Replay (Eval Twin)'}
+            </button>
+          )}
+        </div>
         {showFull && <pre className="wb-code-block mt-2">{fullPayload}</pre>}
         {body.diffText && (
           <pre className="wb-code-block mt-2">{body.diffText}</pre>
+        )}
+        {replayError && <div className="text-xs text-amber-700 dark:text-amber-300">{replayError}</div>}
+        {replayReport && (
+          <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">Shadow Replay Eval ({replayReport.replayedTurns} turns)</span>
+              <span className={`wb-pill ${replayReport.overallVerdict === 'pass' ? 'wb-pill--ok' : replayReport.overallVerdict === 'regression' ? 'wb-pill--warn' : ''}`}>
+                {replayReport.overallVerdict} · cost Δ {replayReport.totalCostDeltaUsd >= 0 ? '+' : ''}${replayReport.totalCostDeltaUsd.toFixed(4)}
+              </span>
+            </div>
+            {replayReport.turns.map((t) => (
+              <div key={t.sourceRunId} className="text-[11px] text-[var(--wb-ink-subtle)]">
+                Run <code>{t.sourceRunId.slice(-8)}</code>: <strong>{t.verdict}</strong> · {t.simulatedActions.length} simulated action(s)
+                {t.toolsAdded.length > 0 && ` · +[${t.toolsAdded.join(', ')}]`}
+                {t.toolsRemoved.length > 0 && ` · -[${t.toolsRemoved.join(', ')}]`}
+              </div>
+            ))}
+          </div>
         )}
       </div>
 
@@ -435,6 +480,67 @@ export function MemoryCard({ row, body }: { row: Row; body: Card<'memory'> }) {
   );
 }
 
+// ---------------- supervised dry-run summary card ----------------
+
+export function DryRunCard({ row, body }: { row: Row; body: Card<'dry_run'> }) {
+  const { busy, error, run } = useBusy();
+  const pending = body.status === 'pending';
+
+  const activate = () =>
+    run('activate', async () => {
+      if (!body.routineId) return;
+      await configApi.activateRoutine(body.routineId, false);
+      useStore.getState().upsertRows(row.botId, row.generation, [
+        { ...row, body: { ...body, status: 'activated' } },
+      ]);
+      await useStore.getState().loadRoutines(row.botId).catch(() => {});
+    });
+
+  return (
+    <div className={`card approval-card${pending ? '' : ' is-resolved'}`}>
+      <div className="card__head">
+        <div className="card__titles">
+          <div className="card__title flex items-center gap-2 flex-wrap">
+            <span>Supervised Dry-Run: {body.routineName ?? 'Routine'}</span>
+            <span className={`wb-pill ${body.verdict === 'ready' ? 'wb-pill--ok' : 'wb-pill--warn'}`}>
+              {body.verdict} · est. ${body.estimatedCostUsd.toFixed(4)}
+            </span>
+          </div>
+          <div className="card__sub">
+            Zero external writes executed · {body.simulatedActions.length} simulated side-effect{body.simulatedActions.length === 1 ? '' : 's'}
+          </div>
+        </div>
+      </div>
+      {body.simulatedActions.length > 0 && (
+        <div className="px-4 pb-2 space-y-1 text-xs">
+          {body.simulatedActions.map((a, i) => (
+            <div key={i} className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] px-2.5 py-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <code className="cfg-code">{a.tool}</code>
+                <span className="wb-pill">{a.category}</span>
+                {a.wouldRequireApproval && <span className="wb-pill wb-pill--warn">approval-gated</span>}
+              </div>
+              <div className="text-[11px] text-[var(--wb-ink-subtle)] mt-0.5">{a.summary}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      {body.notes && <div className="px-4 pb-2 text-xs text-amber-700 dark:text-amber-300">{body.notes}</div>}
+      {pending && body.routineId ? (
+        <div className="card__actions">
+          <button type="button" className="btn btn--secondary" disabled={!!busy} onClick={() => run('dismiss', () => api.dismiss(row.botId, row.seq))}>Keep paused</button>
+          <button type="button" className="btn btn--primary" disabled={!!busy || body.verdict === 'failed'} onClick={activate}>
+            {busy === 'activate' ? 'Activating…' : 'Approve & Activate Schedule'}
+          </button>
+        </div>
+      ) : (
+        <div className="card__outcome is-allowed">{body.status === 'activated' ? 'Schedule activated' : 'Dry-run complete'}</div>
+      )}
+      {error && <div className="card__error">{error}</div>}
+    </div>
+  );
+}
+
 export function CardRow({ row }: { row: Row }) {
   const b = row.body;
   if (b.type !== 'card') return null;
@@ -445,6 +551,7 @@ export function CardRow({ row }: { row: Row }) {
     case 'draft': return <DraftCard body={b} />;
     case 'recovery': return <RecoveryCard row={row} body={b} />;
     case 'memory': return <MemoryCard row={row} body={b} />;
+    case 'dry_run': return <DryRunCard row={row} body={b} />;
     default: return null;
   }
 }

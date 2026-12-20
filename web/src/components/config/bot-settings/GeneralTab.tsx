@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AvatarColor, AvatarShape, Bot } from '@shared/types';
+import type { AvatarColor, AvatarShape, Bot, BotScorecard } from '@shared/types';
 import { BotAvatar, PICKER_SHAPES } from '../../../avatar/BotAvatar';
 import { COLOR_ORDER, palette } from '../../../lib/colors';
 import { configApi } from '../../../lib/configApi';
@@ -52,6 +52,12 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
       setSaving(false);
     }
   };
+
+  const [scorecard, setScorecard] = useState<BotScorecard | null>(null);
+  useEffect(() => {
+    if (bot.kind === 'room') return;
+    configApi.botScorecard(bot.id, 30).then((r) => setScorecard(r.scorecard)).catch(() => {});
+  }, [bot.id, bot.kind]);
 
   return (
     <div className="cfg-page">
@@ -108,33 +114,69 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
             </ConfirmButton>
           </div>
           {bot.kind !== 'room' && (
-            <div className="cfg-row">
-              <div className="cfg-row__text">
-                <div className="cfg-row__title">Export portable blueprint (<code>.bot.yaml</code>)</div>
-                <div className="cfg-row__sub">Download persona, skills, policies, and starter routines (all API keys &amp; secrets stripped).</div>
+            <>
+              <div className="cfg-row">
+                <div className="cfg-row__text">
+                  <div className="cfg-row__title">Export portable blueprint (<code>.bot.yaml</code>)</div>
+                  <div className="cfg-row__sub">Download persona, skills, policies, and starter routines (all API keys &amp; secrets stripped).</div>
+                </div>
+                <button
+                  type="button"
+                  className="cfg-btn cfg-btn--secondary"
+                  onClick={async () => {
+                    try {
+                      const { filename, yaml } = await configApi.exportBlueprint(bot.id);
+                      const blob = new Blob([yaml], { type: 'text/yaml;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = filename;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      flash(`Exported ${filename}`);
+                    } catch (e) {
+                      flash((e as Error).message, 'error');
+                    }
+                  }}
+                >
+                  Export .bot.yaml
+                </button>
               </div>
-              <button
-                type="button"
-                className="cfg-btn cfg-btn--secondary"
-                onClick={async () => {
-                  try {
-                    const { filename, yaml } = await configApi.exportBlueprint(bot.id);
-                    const blob = new Blob([yaml], { type: 'text/yaml;charset=utf-8' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = filename;
-                    a.click();
-                    setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    flash(`Exported ${filename}`);
-                  } catch (e) {
-                    flash((e as Error).message, 'error');
-                  }
-                }}
-              >
-                Export .bot.yaml
-              </button>
-            </div>
+              <div className="cfg-row">
+                <div className="cfg-row__text">
+                  <div className="cfg-row__title flex items-center gap-1.5 flex-wrap">
+                    <span>Export directory contract (<code>bots/*.md</code> + Verified Receipt)</span>
+                    {scorecard && (
+                      <span className={`wb-pill ${scorecard.healthTier === 'verified' ? 'wb-pill--ok' : scorecard.healthTier === 'degraded' ? 'wb-pill--warn' : ''}`}>
+                        {scorecard.healthTier} · {scorecard.completedRuns}/{scorecard.totalRuns} ({scorecard.passRate}%) · ${scorecard.medianCostUsd.toFixed(4)}/run
+                      </span>
+                    )}
+                  </div>
+                  <div className="cfg-row__sub">Secret-redacted Markdown compatible with <code>botdirectory.ai</code>, Cursor &amp; Claude Code, with execution telemetry badge.</div>
+                </div>
+                <button
+                  type="button"
+                  className="cfg-btn cfg-btn--secondary"
+                  onClick={async () => {
+                    try {
+                      const { bundle } = await configApi.exportBotMarkdown(bot.id, true);
+                      const blob = new Blob([bundle.botMarkdown], { type: 'text/markdown;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = bundle.botFilename.split('/').pop() || `${bundle.slug}.md`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      flash(`Exported ${bundle.botFilename}`);
+                    } catch (e) {
+                      flash((e as Error).message, 'error');
+                    }
+                  }}
+                >
+                  Export .md
+                </button>
+              </div>
+            </>
           )}
           {!bot.isPrimary && bot.kind !== 'room' && (
             <div className="cfg-row">

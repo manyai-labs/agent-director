@@ -33,6 +33,8 @@ import {
   toggleNotificationChannel,
 } from './notify/out-of-band.js';
 import { exportBotBlueprintYaml, importBotBlueprintYaml } from './blueprints/yaml.js';
+import { listDelegations } from './runtime/delegations.js';
+import { buildVerifiedReceiptMarkdown, computeBotScorecard, computeFleetHealth, shadowReplayApproval } from './runtime/eval-twin.js';
 
 /**
  * Phase 3 Moonshots REST & Public Confirmation Router:
@@ -52,6 +54,10 @@ phase3Api.use('/bots/:id/recordings', requireUser);
 phase3Api.use('/bots/:id/recordings/*', requireUser);
 phase3Api.use('/bots/:id/blueprint.yaml', requireUser);
 phase3Api.use('/bots/import-blueprint', requireUser);
+phase3Api.use('/bots/:id/scorecard', requireUser);
+phase3Api.use('/approvals/:id/shadow-replay', requireUser);
+phase3Api.use('/fleet/*', requireUser);
+phase3Api.use('/delegations', requireUser);
 
 const forkRunSchema = z.object({
   fromStepSeq: z.number().int().min(0),
@@ -347,6 +353,45 @@ phase3Api.post('/bots/import-blueprint', async (c) => {
   } catch (e: any) {
     return c.json({ error: String(e?.message ?? e) }, 400);
   }
+});
+
+// ---------- Phase 4 (100x): Shadow Replay Eval Twin, Fleet Scorecards & Delegations ----------
+
+phase3Api.post('/approvals/:id/shadow-replay', async (c) => {
+  const user = c.get('user');
+  const body = (await c.req.json().catch(() => ({}))) as { maxRuns?: number };
+  try {
+    const report = await shadowReplayApproval(user.id, c.req.param('id'), typeof body?.maxRuns === 'number' ? body.maxRuns : 3);
+    return c.json({ ok: true, report });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+phase3Api.get('/bots/:id/scorecard', (c) => {
+  const user = c.get('user');
+  const bot = getBotRow(c.req.param('id'));
+  if (!bot || bot.user_id !== user.id) return c.json({ error: 'not found' }, 404);
+  const daysRaw = Number(c.req.query('days') ?? 30);
+  const days = Number.isFinite(daysRaw) ? Math.max(1, Math.min(90, Math.floor(daysRaw))) : 30;
+  const scorecard = computeBotScorecard(bot.id, days);
+  const receiptMarkdown = buildVerifiedReceiptMarkdown(bot.id, days);
+  return c.json({ scorecard, receiptMarkdown });
+});
+
+phase3Api.get('/fleet/health', (c) => {
+  const user = c.get('user');
+  const daysRaw = Number(c.req.query('days') ?? 7);
+  const days = Number.isFinite(daysRaw) ? Math.max(1, Math.min(90, Math.floor(daysRaw))) : 7;
+  return c.json(computeFleetHealth(user.id, days));
+});
+
+phase3Api.get('/delegations', (c) => {
+  const user = c.get('user');
+  const botId = c.req.query('botId') || undefined;
+  const limitRaw = Number(c.req.query('limit') ?? 40);
+  const limit = Number.isFinite(limitRaw) ? limitRaw : 40;
+  return c.json({ delegations: listDelegations(user.id, { botId, limit }) });
 });
 
 // ---------- Public Signed-POST Confirmation Endpoint (/approve/:token) ----------

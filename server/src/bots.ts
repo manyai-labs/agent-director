@@ -28,9 +28,10 @@ export function hashPick<T>(id: string, list: T[]): T {
 /** Thrown for things the user can fix; the message is shown to them. */
 export class UserError extends Error {}
 
-export const agentCount = () =>
-  (db.prepare("SELECT COUNT(*) n FROM bots WHERE COALESCE(kind,'agent')<>'room' AND COALESCE(hidden,0)=0").get() as any)
-    .n as number;
+export const agentCount = (userId?: string) =>
+  userId
+    ? ((db.prepare("SELECT COUNT(*) n FROM bots WHERE user_id=? AND COALESCE(kind,'agent')<>'room' AND COALESCE(hidden,0)=0").get(userId) as any).n as number)
+    : ((db.prepare("SELECT COUNT(*) n FROM bots WHERE COALESCE(kind,'agent')<>'room' AND COALESCE(hidden,0)=0").get() as any).n as number);
 
 export interface CreateBotInput {
   name: string;
@@ -41,6 +42,12 @@ export interface CreateBotInput {
   avatarColor?: string;
   computeTier?: 'headless' | 'browser' | 'desktop';
   isPrimary?: boolean;
+  allowedToolkits?: string[] | null;
+  maxDailySpendUsd?: number | null;
+  maxMonthlySpendUsd?: number | null;
+  egressAllowlist?: string[] | null;
+  sourceCatalogSlug?: string | null;
+  sourceCatalogVersion?: string | null;
 }
 
 export function insertBotRow(userId: string, b: CreateBotInput) {
@@ -54,7 +61,11 @@ export function insertBotRow(userId: string, b: CreateBotInput) {
     : hashPick(id, COLORS.filter((c) => c !== 'black'));
   const tier = b.computeTier ?? 'headless';
   db.prepare(
-    'INSERT INTO bots(id,user_id,name,label,description,instructions,avatar_shape,avatar_color,is_primary,compute_tier,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    `INSERT INTO bots(
+       id,user_id,name,label,description,instructions,avatar_shape,avatar_color,is_primary,compute_tier,
+       allowed_toolkits_json,max_daily_spend_usd,max_monthly_spend_usd,egress_allowlist_json,
+       source_catalog_slug,source_catalog_version,created_at,updated_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     id,
     userId,
@@ -66,6 +77,12 @@ export function insertBotRow(userId: string, b: CreateBotInput) {
     color,
     b.isPrimary ? 1 : 0,
     tier,
+    b.allowedToolkits ? JSON.stringify(b.allowedToolkits) : null,
+    b.maxDailySpendUsd ?? null,
+    b.maxMonthlySpendUsd ?? null,
+    b.egressAllowlist ? JSON.stringify(b.egressAllowlist) : null,
+    b.sourceCatalogSlug ?? null,
+    b.sourceCatalogVersion ?? null,
     now(),
     now(),
   );

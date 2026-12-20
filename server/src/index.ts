@@ -21,12 +21,14 @@ import { providersApi } from './providers/routes.js';
 import { memoryApi } from './memory/routes.js';
 import { approvePublicApi, phase3Api } from './routes-phase3.js';
 import { enqueue, expireStaleApprovals, isBotBusy } from './agent/loop.js';
-import { recoverStaleRuns, runRetentionSweep } from './runtime/run-engine.js';
+import { recoverStaleRuns, runRetentionSweep, sweepOverdueDelegations } from './runtime/run-engine.js';
 import { desSelfTest } from './lib/des.js';
 import { configApi } from './routes-config.js';
 import { settingsApi } from './routes-settings.js';
 import { startIdleWatcher } from './idle.js';
 import { mcpApi } from './mcp.js';
+import { mcpServersApi } from './mcp/routes.js';
+import { catalogApi } from './catalog/routes.js';
 import { initEngines } from './engine.js';
 import { sameOriginWrites } from './lib/auth.js';
 
@@ -108,6 +110,8 @@ app.get('/api/ready', (c) => {
 app.route('/approve', approvePublicApi);
 // The app's tools for the agent engines (MCP).
 app.route('/mcp', mcpApi);
+app.route('/api/mcp-servers', mcpServersApi);
+app.route('/api/catalog', catalogApi);
 app.route('/api/providers', providersApi);
 app.route('/api/memory', memoryApi);
 app.route('/api/checkins', checkinsApi);
@@ -164,6 +168,7 @@ if (compatEnv('NO_SCHEDULER') !== '1') {
   initRoutines(enqueue);
   void initTriggers(enqueue);
   initProactive(enqueue);
+  setInterval(() => sweepOverdueDelegations(), 60_000).unref();
 } else console.log('[bothq] scheduler disabled (BOTHQ_NO_SCHEDULER=1)');
 const idleHandle = startIdleWatcher({
   isBotBusy,

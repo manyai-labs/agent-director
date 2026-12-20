@@ -1,4 +1,19 @@
-import type { Bot, ComputerState, EngineInfo, LibraryFile, Memory, Routine, Skill, Task, Toolkit, User } from '@shared/types';
+import type {
+  Bot,
+  BotScorecard,
+  CatalogBot,
+  ComputerState,
+  DelegationRecord,
+  EngineInfo,
+  LibraryFile,
+  McpServerSummary,
+  Memory,
+  Routine,
+  Skill,
+  Task,
+  Toolkit,
+  User,
+} from '@shared/types';
 import { apiJson as req } from './http';
 
 export interface BotSettingsBundle {
@@ -70,8 +85,65 @@ export interface PolicyEntry {
 }
 
 export type BotPatch = Partial<
-  Pick<Bot, 'name' | 'label' | 'description' | 'instructions' | 'avatarShape' | 'avatarColor' | 'effort' | 'pinned' | 'voice' | 'voiceSpeed' | 'voiceLanguage'>
+  Pick<
+    Bot,
+    | 'name'
+    | 'label'
+    | 'description'
+    | 'instructions'
+    | 'avatarShape'
+    | 'avatarColor'
+    | 'effort'
+    | 'pinned'
+    | 'voice'
+    | 'voiceSpeed'
+    | 'voiceLanguage'
+    | 'allowedToolkits'
+    | 'maxDailySpendUsd'
+    | 'maxMonthlySpendUsd'
+    | 'egressAllowlist'
+  >
 >;
+
+export interface ShadowReplayTurn {
+  sourceRunId: string;
+  baselineStatus: string;
+  baselineCostUsd: number;
+  baselineTools: string[];
+  candidateStatus: 'completed' | 'failed';
+  candidateCostUsd: number;
+  candidateTools: string[];
+  simulatedActions: { tool: string; category: string; summary: string; wouldRequireApproval: boolean }[];
+  toolsAdded: string[];
+  toolsRemoved: string[];
+  costDeltaUsd: number;
+  taintLevel: number;
+  verdict: 'improved' | 'equivalent' | 'changed' | 'regressed';
+  error?: string;
+}
+
+export interface ShadowReplayReport {
+  botId: string;
+  botName: string;
+  candidateLabel: string;
+  replayedTurns: number;
+  overallVerdict: 'pass' | 'review' | 'regression' | 'no_baseline';
+  totalCostDeltaUsd: number;
+  turns: ShadowReplayTurn[];
+}
+
+export interface FleetHealthResponse {
+  summary: {
+    totalBots: number;
+    verifiedBots: number;
+    degradedBots: number;
+    totalTodayUsd: number;
+    circuitBrokenRoutines: number;
+    pendingApprovals: number;
+    activeDelegations: number;
+  };
+  scorecards: BotScorecard[];
+}
 
 export interface CdpRecordedEvent {
   at: number;
@@ -379,4 +451,100 @@ export const configApi = {
       '/bots/import-blueprint',
       body,
     ),
+
+  // ---- Phase 4 (100x): Outbound MCP Client, Bot Directory, Dry-Run, Eval Twin & Fleet Health ----
+  mcpServers: () => req<{ servers: McpServerSummary[] }>('GET', '/mcp-servers'),
+  createMcpServer: (body: {
+    name: string;
+    slug?: string;
+    url: string;
+    authMode?: 'none' | 'bearer' | 'api_key' | 'header';
+    authHeaderName?: string;
+    secret?: string;
+  }) => req<{ server: McpServerSummary }>('POST', '/mcp-servers', body),
+  updateMcpServer: (
+    id: string,
+    body: { name?: string; url?: string; authMode?: 'none' | 'bearer' | 'api_key' | 'header'; authHeaderName?: string; secret?: string; status?: 'active' | 'disabled' },
+  ) => req<{ server: McpServerSummary }>('PATCH', `/mcp-servers/${encodeURIComponent(id)}`, body),
+  deleteMcpServer: (id: string) => req<{ ok: true }>('DELETE', `/mcp-servers/${encodeURIComponent(id)}`),
+  testMcpServer: (id: string) =>
+    req<{ ok: boolean; latencyMs: number; tools: { name: string; description: string }[]; error?: string; server?: McpServerSummary | null }>(
+      'POST',
+      `/mcp-servers/${encodeURIComponent(id)}/test`,
+    ),
+  botMcpServers: (botId: string) =>
+    req<{ serverIds: string[]; servers: McpServerSummary[] }>('GET', `/mcp-servers/bot/${encodeURIComponent(botId)}`),
+  setBotMcpServers: (botId: string, serverIds: string[]) =>
+    req<{ ok: true; serverIds: string[] }>('PUT', `/mcp-servers/bot/${encodeURIComponent(botId)}`, { serverIds }),
+
+  catalogBots: (opts: { q?: string; category?: string; integration?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (opts.q) qs.set('q', opts.q);
+    if (opts.category) qs.set('category', opts.category);
+    if (opts.integration) qs.set('integration', opts.integration);
+    if (opts.limit) qs.set('limit', String(opts.limit));
+    const q = qs.toString();
+    return req<{
+      bots: CatalogBot[];
+      categories: string[];
+      syncState: { source: string; cursor: string; synced_count: number; last_synced_at: number | null; last_error: string | null }[];
+      directoryApiUrl: string;
+      directoryMcpUrl: string;
+    }>('GET', `/catalog/bots${q ? `?${q}` : ''}`);
+  },
+  syncCatalog: (body: { forceReset?: boolean; maxPages?: number } = {}) =>
+    req<{ ok: boolean; synced: number; pages: number; cursor: string; hasMore: boolean; localSynced: number; error?: string }>('POST', '/catalog/sync', body),
+  hireCatalogBot: (slug: string, body: { customName?: string; computeTier?: 'headless' | 'browser' | 'desktop'; maxDailySpendUsd?: number | null } = {}) =>
+    req<{
+      bot: Bot;
+      imported: {
+        skills: number;
+        routines: number;
+        dryRunPendingRoutines: number;
+        assignedMcpServers: number;
+        requiredTools: string[];
+        lint: { severity: 'clean' | 'warn' | 'high_risk'; findings: { level: string; message: string }[] };
+      };
+    }>('POST', `/catalog/bots/${encodeURIComponent(slug)}/hire`, body),
+  importMarkdownBot: (body: { markdown: string; customName?: string; computeTier?: 'headless' | 'browser' | 'desktop' }) =>
+    req<{
+      bot: Bot;
+      imported: {
+        skills: number;
+        routines: number;
+        dryRunPendingRoutines: number;
+        assignedMcpServers: number;
+        requiredTools: string[];
+        lint: { severity: 'clean' | 'warn' | 'high_risk'; findings: { level: string; message: string }[] };
+      };
+    }>('POST', '/catalog/import-markdown', body),
+  exportBotMarkdown: (botId: string, includeReceipt = true) =>
+    req<{ bundle: { slug: string; botFilename: string; botMarkdown: string; skills: { slug: string; filename: string; content: string }[] } }>(
+      'GET',
+      `/catalog/export/${encodeURIComponent(botId)}/markdown?receipt=${includeReceipt ? '1' : '0'}`,
+    ),
+  publishBotToDirectory: (botId: string, body: { mode: 'export' | 'botdirectory'; category?: string; includeReceipt?: boolean; apiKey?: string }) =>
+    req<{ ok: boolean; mode: string; prUrl?: string | null; error?: string; bundle?: { botFilename: string; botMarkdown: string } }>(
+      'POST',
+      `/catalog/publish/${encodeURIComponent(botId)}`,
+      body,
+    ),
+
+  dryRunRoutine: (id: string) => req<{ ok: true; routineId: string; mode: 'dry_run' }>('POST', `/routines/${encodeURIComponent(id)}/dry-run`, {}),
+  activateRoutine: (id: string, skipDryRun = false) =>
+    req<{ ok: true; routine: Routine }>('POST', `/routines/${encodeURIComponent(id)}/activate`, { skipDryRun }),
+  selfHealRoutine: (id: string) =>
+    req<{ ok: true; directorBotId: string; routineName: string }>('POST', `/routines/${encodeURIComponent(id)}/self-heal`, {}),
+
+  shadowReplayApproval: (approvalId: string, maxRuns = 3) =>
+    req<{ ok: boolean; report?: ShadowReplayReport; error?: string }>(
+      'POST',
+      `/approvals/${encodeURIComponent(approvalId)}/shadow-replay`,
+      { maxRuns },
+    ),
+  botScorecard: (botId: string, days = 30) =>
+    req<{ scorecard: BotScorecard | null; receiptMarkdown: string }>('GET', `/bots/${encodeURIComponent(botId)}/scorecard?days=${days}`),
+  fleetHealth: (days = 7) => req<FleetHealthResponse>('GET', `/fleet/health?days=${days}`),
+  delegations: (botId?: string) =>
+    req<{ delegations: DelegationRecord[] }>('GET', `/delegations${botId ? `?botId=${encodeURIComponent(botId)}` : ''}`),
 };
