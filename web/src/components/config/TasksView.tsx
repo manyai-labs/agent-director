@@ -36,6 +36,7 @@ export function TasksView() {
   const [briefNotice, setBriefNotice] = useState<string | null>(null);
   const [fleet, setFleet] = useState<FleetHealthResponse | null>(null);
   const [delegations, setDelegations] = useState<DelegationRecord[]>([]);
+  const [fleetNotice, setFleetNotice] = useState<string | null>(null);
 
   const loadAttention = useCallback(() => {
     api.attention().then(setAttention).catch((e) => setError((e as Error).message));
@@ -148,6 +149,45 @@ export function TasksView() {
     if (ok) {
       setBriefStatement('');
       setBriefNotice(`Locked brief section "${section}".`);
+    }
+  };
+
+  const syncDirectoryNow = async () => {
+    setBusyKey('fleet:sync');
+    setError(null);
+    setFleetNotice(null);
+    try {
+      const res = await configApi.syncCatalog({ maxPages: 3 });
+      setFleetNotice(
+        res.ok
+          ? `Synced ${res.synced} remote + ${res.localSynced} local template(s).`
+          : `Directory sync note: ${res.error || 'offline — using cached catalog.'}`,
+      );
+      loadAttention();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const applyFleetUpdate = async (botId: string, botName: string) => {
+    setBusyKey(`fleet:upgrade:${botId}`);
+    setError(null);
+    setFleetNotice(null);
+    try {
+      const res = await configApi.applyCatalogUpdate(botId);
+      if (!res.ok || !res.bot) {
+        setError(res.error || 'Failed to apply template upgrade.');
+      } else {
+        useStore.setState((s) => ({ bots: s.bots.map((b) => (b.id === res.bot!.id ? res.bot! : b)) }));
+        setFleetNotice(`Upgraded ${botName} to ${res.applied?.version ?? 'latest template'}.`);
+        loadAttention();
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusyKey(null);
     }
   };
 
@@ -526,6 +566,35 @@ export function TasksView() {
               <div className="cfg-empty">Loading fleet health…</div>
             ) : (
               <div className="space-y-5">
+                <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="fleet-catalog-bar">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-[var(--wb-ink)]">BotDirectory Auto-Sync</span>
+                    <span className="text-[var(--wb-ink-subtle)]">
+                      {fleet.summary.lastCatalogSyncAt
+                        ? `Last synced ${new Date(fleet.summary.lastCatalogSyncAt).toLocaleString()}`
+                        : 'Daily background sync active (starter cache ready)'}
+                    </span>
+                    {(fleet.summary.availableCatalogUpdates ?? 0) > 0 && (
+                      <span className="wb-pill wb-pill--warn">
+                        {fleet.summary.availableCatalogUpdates} template update{fleet.summary.availableCatalogUpdates === 1 ? '' : 's'} available
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="cfg-btn cfg-btn--secondary text-xs"
+                    disabled={busyKey === 'fleet:sync'}
+                    onClick={syncDirectoryNow}
+                  >
+                    {busyKey === 'fleet:sync' ? 'Syncing…' : 'Sync Directory Now'}
+                  </button>
+                </div>
+                {fleetNotice && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                    {fleetNotice}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3">
                     <div className="text-[11px] text-[var(--wb-ink-subtle)]">Active Teammates</div>
@@ -563,6 +632,9 @@ export function TasksView() {
                             <span className={`wb-pill ${sc.healthTier === 'verified' || sc.healthTier === 'healthy' ? 'wb-pill--ok' : sc.healthTier === 'degraded' ? 'wb-pill--warn' : ''}`}>
                               {sc.healthTier}
                             </span>
+                            {sc.catalogUpdateAvailable && (
+                              <span className="wb-pill wb-pill--warn">Update available</span>
+                            )}
                             {sc.circuitBrokenRoutines > 0 && (
                               <span className="wb-pill wb-pill--warn">{sc.circuitBrokenRoutines} circuit-broken</span>
                             )}
@@ -572,9 +644,21 @@ export function TasksView() {
                             {sc.maxDailySpendUsd != null ? ` / $${sc.maxDailySpendUsd.toFixed(2)} cap` : ''} · Draft edits: {sc.draftEditRate}%
                           </div>
                         </div>
-                        <button type="button" className="cfg-btn cfg-btn--secondary text-xs" onClick={() => jumpToBot(sc.botId)}>
-                          Open Bot
-                        </button>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {sc.catalogUpdateAvailable && (
+                            <button
+                              type="button"
+                              className="cfg-btn cfg-btn--primary text-xs"
+                              disabled={busyKey === `fleet:upgrade:${sc.botId}`}
+                              onClick={() => applyFleetUpdate(sc.botId, sc.botName)}
+                            >
+                              {busyKey === `fleet:upgrade:${sc.botId}` ? 'Updating…' : 'Apply Update'}
+                            </button>
+                          )}
+                          <button type="button" className="cfg-btn cfg-btn--secondary text-xs" onClick={() => jumpToBot(sc.botId)}>
+                            Open Bot
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

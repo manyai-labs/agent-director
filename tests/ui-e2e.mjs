@@ -926,13 +926,21 @@ routines:
     await botModal.waitFor({ timeout: 5000 });
     const nav = botModal.locator('.cfg-nav');
 
-    // 2a. General tab -> Publish to Directory panel (export/copy Git-ready bots/*.md)
+    // 2a. General tab -> Publish to Directory panel & Worked for me feedback panel
     await botModal.getByRole('button', { name: 'Publish to Directory' }).click();
     const pubPanel = botModal.locator('[data-testid="publish-directory-panel"]');
     await pubPanel.waitFor({ timeout: 3000 });
     await pubPanel.getByRole('button', { name: /Copy Git-ready bots\/\*\.md/i }).click();
     await pubPanel.getByText(/Verified Run Receipt/i).waitFor({ timeout: 5000 });
     await botModal.getByRole('button', { name: 'Close Publish' }).click();
+
+    await botModal.getByRole('button', { name: /^Worked for me/i }).click();
+    const fbkPanel = botModal.locator('[data-testid="catalog-feedback-panel"]');
+    await fbkPanel.waitFor({ timeout: 3000 });
+    await fbkPanel.locator('input[aria-label="Feedback note"]').fill('Super reliable PR triage');
+    await fbkPanel.getByRole('button', { name: 'Send Feedback' }).click();
+    await fbkPanel.getByText(/Latest: Worked/i).waitFor({ timeout: 5000 });
+    await botModal.getByRole('button', { name: 'Close Rating' }).click();
 
     // 2b. Upstream template update checker -> simulate upstream template change -> Check updates -> Apply upgrade
     const updateRow = botModal.locator('[data-testid="catalog-update-row"]');
@@ -958,19 +966,33 @@ routines:
     await page.keyboard.press('Escape');
     await botModal.waitFor({ state: 'detached', timeout: 5000 });
 
-    // 3. App Settings -> Connected apps -> External MCP Servers section
+    // 3. App Settings -> Connected apps -> External MCP Servers + Inbound MCP Gateway token mint & revoke
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.waitForSelector('.app-settings', { timeout: 5000 });
     await page.locator('.app-settings__nav').getByRole('button', { name: 'Connected apps' }).click();
     await page.locator('.app-settings').getByText(/External MCP Servers/i).waitFor({ timeout: 5000 });
     await page.locator('.app-settings').getByRole('button', { name: /\+ Add BotDirectory MCP/i }).waitFor({ timeout: 3000 });
+    const gw = page.locator('[data-testid="inbound-mcp-gateway"]');
+    await gw.waitFor({ timeout: 5000 });
+    await gw.locator('input[aria-label="MCP token name"]').fill('Cursor Local E2E');
+    await gw.getByRole('button', { name: 'Create Scoped Token' }).click();
+    await gw.locator('[data-testid="mcp-token-created"]').waitFor({ timeout: 5000 });
+    await gw.locator('[data-testid="mcp-token-created"]').getByText('/mcp/external').waitFor({ timeout: 3000 });
+    await gw.getByRole('button', { name: 'Revoke' }).first().click();
+    await gw.getByText('revoked').first().waitFor({ timeout: 5000 });
     await page.keyboard.press('Escape');
     await page.waitForSelector('.app-settings', { state: 'detached', timeout: 5000 });
 
-    // 4. Tasks & Attention -> Fleet tab renders live scorecards and delegations with zero console errors
+    // 4. Tasks & Attention -> Fleet tab renders auto-sync bar, update badge + 1-click Apply Update, scorecards & delegations
+    db.prepare("UPDATE catalog_bots SET body = body || '\n\n## Fleet Sync Check\nVerify release checklist.\n', updated_at = ? WHERE slug = 'github-pr-release-scout'")
+      .run(Date.now() + 10000);
     await page.goto(`${BASE}/#/attention`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.tasks-view', { timeout: 5000 });
     await page.locator('.tasks-view').getByRole('tab', { name: /^Fleet/i }).click();
+    await page.locator('[data-testid="fleet-catalog-bar"]').waitFor({ timeout: 5000 });
+    await page.locator('.tasks-view').getByText(/template update/i).waitFor({ timeout: 5000 });
+    await page.locator('.tasks-view').getByRole('button', { name: 'Apply Update' }).first().click();
+    await page.locator('.tasks-view').getByText(/Upgraded PR & Release Scout/i).waitFor({ timeout: 5000 });
     await page.locator('.tasks-view').getByText('Teammate Reliability Scorecards (7d)').waitFor({ timeout: 5000 });
     await page.locator('.tasks-view').getByText(/Structured Delegations/i).first().waitFor({ timeout: 3000 });
   });

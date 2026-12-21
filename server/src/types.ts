@@ -308,6 +308,35 @@ export interface BotScorecard {
   circuitBrokenRoutines: number;
   pendingApprovals: number;
   healthTier: 'verified' | 'healthy' | 'degraded' | 'unverified';
+  sourceCatalogSlug?: string | null;
+  catalogUpdateAvailable?: boolean;
+  catalogUpstreamVersion?: string | null;
+}
+
+export interface CatalogFeedbackRecord {
+  id: string;
+  botId: string;
+  catalogSlug: string;
+  works: boolean;
+  rating: number | null;
+  comment: string;
+  includeReceipt: boolean;
+  remoteStatus: 'submitted' | 'recorded_local' | 'remote_failed';
+  remoteError: string | null;
+  createdAt: number;
+}
+
+export interface McpAccessTokenSummary {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  scopeMode: 'all' | 'selected';
+  allowedBotIds: string[];
+  permissions: 'read_only' | 'read_and_message';
+  expiresAt: number | null;
+  revokedAt: number | null;
+  lastUsedAt: number | null;
+  createdAt: number;
 }
 
 export interface DelegationRecord {

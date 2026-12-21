@@ -50,6 +50,7 @@ async function test(name, fn) {
 // 2. Paginated botdirectory.ai cursor-sync API (`/api/bots?cursor=...`)
 let mcpCallCount = 0;
 let lastMcpAuth = '';
+let feedbackPayloads = [];
 const mockServer = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
@@ -140,6 +141,13 @@ const mockServer = http.createServer((req, res) => {
       return res.end(JSON.stringify({ bots: [], sync: { returned: 0, hasMore: false, nextCursor: cursor } }));
     }
 
+    if (url.pathname.startsWith('/api/bots/') && url.pathname.endsWith('/feedback') && req.method === 'POST') {
+      const payload = JSON.parse(raw || '{}');
+      feedbackPayloads.push(payload);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, accepted: true }));
+    }
+
     res.writeHead(404);
     res.end('not found');
   });
@@ -155,6 +163,7 @@ const { TOOLS } = await import('../server/dist/agent/tools.js');
 const { createBotSkill } = await import('../server/dist/agent/skills.js');
 const broker = await import('../server/dist/policy/broker.js');
 const mcpClient = await import('../server/dist/mcp/client.js');
+const mcpExternal = await import('../server/dist/mcp/external.js');
 const runTools = await import('../server/dist/runtime/run-tools.js');
 const engine = await import('../server/dist/runtime/run-engine.js');
 const registry = await import('../server/dist/providers/registry.js');
@@ -715,6 +724,138 @@ Monitor production SLOs, verify SQL parameterization, and draft incident summari
     });
     assert.equal(pub.ok, true);
     assert.ok(pub.bundle.botMarkdown.includes('Verified Run Receipt'));
+  });
+
+  // 11. Scheduled Catalog Auto-Sync + Fleet Update Badges + Community `works`/Rating Feedback
+  await test('Scheduled catalog sync surfaces updates in Fleet health; community works/rating feedback redacts secrets & posts receipt', async () => {
+    const hired = await catalogSync.hireCatalogBotBySlug(userId, 'local-sre', { customName: 'Fleet Tracked SRE' });
+    const fBefore = evalTwin.computeFleetHealth(userId, 7);
+    assert.equal(fBefore.summary.availableCatalogUpdates, 0);
+
+    // Mutate upstream catalog row -> Fleet health must immediately flag availableCatalogUpdates >= 1
+    db.prepare("UPDATE catalog_bots SET body = body || '\n\nAlways verify P99 latency before resolving alerts.\n', updated_at = ? WHERE slug = 'local-sre'")
+      .run(now() + 2000);
+    const fAfter = evalTwin.computeFleetHealth(userId, 7);
+    assert.ok(fAfter.summary.availableCatalogUpdates >= 1, 'Fleet health must detect available upstream template update');
+    const scRow = fAfter.scorecards.find((s) => s.botId === hired.bot.id);
+    assert.equal(scRow.catalogUpdateAvailable, true);
+
+    // Scheduled catalog sync runs cleanly against mock directory
+    const schedRes = await catalogSync.runScheduledCatalogSync({
+      baseUrl: `http://127.0.0.1:${mockPort}`,
+      maxPages: 1,
+      fetchImpl: fetch,
+    });
+    assert.equal(schedRes.ok, true);
+
+    // Submit "Worked for me" + rating + Verified Run Receipt with embedded fake secret in comment
+    const beforeWorks = db.prepare("SELECT works_count FROM catalog_bots WHERE slug='local-sre'").get().works_count;
+    const fbk = await catalogSync.submitBotCatalogFeedback(userId, hired.bot.id, {
+      works: true,
+      rating: 5,
+      comment: 'Caught a real issue using key sk-1234567890abcdefghijklmnop',
+      includeReceipt: true,
+      sendRemote: true,
+      baseUrl: `http://127.0.0.1:${mockPort}`,
+      fetchImpl: fetch,
+    });
+    assert.equal(fbk.ok, true);
+    assert.equal(fbk.remoteSubmitted, true);
+    assert.equal(fbk.feedback.remoteStatus, 'submitted');
+    assert.equal(fbk.receiptIncluded, true);
+    assert.ok(!fbk.feedback.comment.includes('sk-1234567890'), 'Feedback comments must redact secrets');
+    assert.equal(feedbackPayloads.length, 1);
+    assert.equal(feedbackPayloads[0].works, true);
+    assert.equal(feedbackPayloads[0].rating, 5);
+    assert.ok(feedbackPayloads[0].verifiedReceipt?.markdown?.includes('Verified Run Receipt'));
+    const afterWorks = db.prepare("SELECT works_count FROM catalog_bots WHERE slug='local-sre'").get().works_count;
+    assert.equal(afterWorks, beforeWorks + 1);
+    assert.equal(catalogSync.listBotCatalogFeedback(userId, hired.bot.id).length, 1);
+  });
+
+  // 12. Scoped Inbound External MCP Gateway (SHA-256 hashed revocable Bearer tokens, bot scope & taint-3 isolation)
+  await test('Scoped Inbound External MCP Gateway enforces Bearer auth, bot scope, read-only guard, taint-3 ask & revocation', async () => {
+    const rpcCall = async (token, body) => {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await mcpExternal.externalMcpApi.fetch(
+        new Request('http://local/', { method: 'POST', headers, body: JSON.stringify(body) }),
+      );
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+
+    // Missing or invalid token -> 401
+    assert.equal((await rpcCall(null, { jsonrpc: '2.0', id: 1, method: 'ping' })).status, 401);
+    assert.equal((await rpcCall('cos_mcp_invalid_token_1234567890', { jsonrpc: '2.0', id: 1, method: 'ping' })).status, 401);
+
+    // Mint read_only token scoped strictly to botA (Analyst)
+    const ro = mcpExternal.createMcpAccessToken(userId, {
+      name: 'Cursor ReadOnly',
+      scopeMode: 'selected',
+      allowedBotIds: [botA.id],
+      permissions: 'read_only',
+      expiresInDays: 30,
+    });
+    assert.ok(ro.plaintextToken.startsWith('cos_mcp_'));
+    assert.ok(ro.clientConfigSnippet.includes('/mcp/external'));
+    const storedRow = db.prepare('SELECT token_hash, token_prefix FROM mcp_access_tokens WHERE id=?').get(ro.token.id);
+    assert.ok(storedRow.token_hash !== ro.plaintextToken, 'Plaintext token must NEVER be stored in SQLite');
+
+    // tools/list hides ask_teammate for read_only token
+    const listRo = await rpcCall(ro.plaintextToken, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    assert.equal(listRo.status, 200);
+    const roNames = listRo.json.result.tools.map((t) => t.name);
+    assert.ok(roNames.includes('list_teammates'));
+    assert.ok(!roNames.includes('ask_teammate'), 'read_only token must not advertise ask_teammate');
+
+    // list_teammates returns ONLY botA (botB & chief are hidden)
+    const tmRo = await rpcCall(ro.plaintextToken, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_teammates', arguments: {} } });
+    const tmPayload = JSON.parse(tmRo.json.result.content[0].text);
+    assert.equal(tmPayload.teammates.length, 1);
+    assert.equal(tmPayload.teammates[0].id, botA.id);
+
+    // Accessing out-of-scope botB or calling ask_teammate on read_only fails closed
+    const badScope = await rpcCall(ro.plaintextToken, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'get_teammate_status', arguments: { teammate: botB.id } },
+    });
+    assert.equal(badScope.json.result.isError, true);
+
+    const deniedAsk = await rpcCall(ro.plaintextToken, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'ask_teammate', arguments: { teammate: botA.id, message: 'hi' } },
+    });
+    assert.equal(deniedAsk.json.result.isError, true);
+
+    // Mint read_and_message token -> ask_teammate queues message at TAINT_EXTERNAL_UNTRUSTED (3)
+    const rw = mcpExternal.createMcpAccessToken(userId, {
+      name: 'Claude Desktop RW',
+      scopeMode: 'selected',
+      allowedBotIds: [botA.id],
+      permissions: 'read_and_message',
+    });
+    const listRw = await rpcCall(rw.plaintextToken, { jsonrpc: '2.0', id: 6, method: 'tools/list' });
+    assert.ok(listRw.json.result.tools.some((t) => t.name === 'ask_teammate'));
+
+    const askRes = await rpcCall(rw.plaintextToken, {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'ask_teammate', arguments: { teammate: 'Analyst', message: 'Summarize Q4 risk notes' } },
+    });
+    assert.equal(askRes.status, 200);
+    const askJson = JSON.parse(askRes.json.result.content[0].text);
+    assert.equal(askJson.ok, true);
+    assert.equal(askJson.queued, true);
+    assert.equal(askJson.taintLevel, 3, 'External MCP asks MUST run at TAINT_EXTERNAL_UNTRUSTED (3)');
+
+    // Revoking token immediately returns 401
+    assert.equal(mcpExternal.revokeMcpAccessToken(userId, rw.token.id), true);
+    assert.equal((await rpcCall(rw.plaintextToken, { jsonrpc: '2.0', id: 8, method: 'ping' })).status, 401);
   });
 } finally {
   mockServer.close();

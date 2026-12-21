@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Cron } from 'croner';
 import { db } from '../db.js';
 import { parseSafeYaml, serializeYaml, type BotBlueprint } from '../blueprints/yaml.js';
@@ -149,6 +150,77 @@ function extractFirstParagraph(body: string): string {
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#') && !l.startsWith('>') && !l.startsWith('```'));
   return (lines[0] ?? '').slice(0, 300);
+}
+
+export function catalogTemplateVersion(row: { body: string; added_at?: string | null }): string {
+  const hash = crypto.createHash('sha256').update(String(row.body ?? '')).digest('hex').slice(0, 12);
+  const stamp = typeof row.added_at === 'string' && row.added_at.trim() ? row.added_at.trim() : 'v1';
+  return `${stamp}@${hash}`;
+}
+
+/** Lightweight update availability check used by both Bot Settings and Fleet Health scorecards. */
+export function checkCatalogUpdateSummaryForBot(bot: {
+  id: string;
+  instructions: string;
+  allowed_toolkits_json?: string | null;
+  source_catalog_slug?: string | null;
+  source_catalog_version?: string | null;
+}): {
+  sourceCatalogSlug: string | null;
+  catalogUpdateAvailable: boolean;
+  catalogUpstreamVersion: string | null;
+} {
+  const slug =
+    typeof bot.source_catalog_slug === 'string' && bot.source_catalog_slug.trim()
+      ? bot.source_catalog_slug.trim().toLowerCase()
+      : null;
+  if (!slug) {
+    return { sourceCatalogSlug: null, catalogUpdateAvailable: false, catalogUpstreamVersion: null };
+  }
+  const catalogRow = db.prepare('SELECT slug, name, category, description, body, added_at FROM catalog_bots WHERE slug=?').get(slug) as any;
+  if (!catalogRow) {
+    return { sourceCatalogSlug: slug, catalogUpdateAvailable: false, catalogUpstreamVersion: null };
+  }
+  const upstreamVersion = catalogTemplateVersion(catalogRow);
+  const installedVersion = typeof bot.source_catalog_version === 'string' ? bot.source_catalog_version : null;
+  if (installedVersion === upstreamVersion) {
+    return { sourceCatalogSlug: slug, catalogUpdateAvailable: false, catalogUpstreamVersion: upstreamVersion };
+  }
+  const compiled = compileMarkdownToBlueprint(String(catalogRow.body ?? ''), {
+    slug: String(catalogRow.slug),
+    name: String(catalogRow.name),
+    category: String(catalogRow.category ?? ''),
+    description: String(catalogRow.description ?? ''),
+  });
+  const instructionsChanged = String(bot.instructions ?? '').trim() !== String(compiled.blueprint.bot.instructions ?? '').trim();
+  if (instructionsChanged) {
+    return { sourceCatalogSlug: slug, catalogUpdateAvailable: true, catalogUpstreamVersion: upstreamVersion };
+  }
+  const existingSkills = db.prepare('SELECT name, description, body FROM skills WHERE bot_id=?').all(bot.id) as { name: string; description: string; body: string }[];
+  const skillByLower = new Map(existingSkills.map((s) => [s.name.toLowerCase(), s]));
+  const skillsChanged = compiled.blueprint.skills.some((s) => {
+    const cur = skillByLower.get(s.name.toLowerCase());
+    return !cur || cur.body.trim() !== s.content.trim() || cur.description.trim() !== s.description.trim();
+  });
+  if (skillsChanged) {
+    return { sourceCatalogSlug: slug, catalogUpdateAvailable: true, catalogUpstreamVersion: upstreamVersion };
+  }
+  const existingRoutines = db.prepare('SELECT name FROM routines WHERE bot_id=?').all(bot.id) as { name: string }[];
+  const routineNames = new Set(existingRoutines.map((r) => r.name.toLowerCase()));
+  const routinesAdded = compiled.blueprint.routines.some((r) => !routineNames.has(r.name.toLowerCase()));
+  if (routinesAdded) {
+    return { sourceCatalogSlug: slug, catalogUpdateAvailable: true, catalogUpstreamVersion: upstreamVersion };
+  }
+  let currentToolkits: string[] = [];
+  if (bot.allowed_toolkits_json) {
+    try {
+      const parsed = JSON.parse(bot.allowed_toolkits_json);
+      if (Array.isArray(parsed)) currentToolkits = parsed.map((t: any) => String(t).toLowerCase());
+    } catch { /* ignore */ }
+  }
+  const curSet = new Set(currentToolkits);
+  const toolsAdded = currentToolkits.length > 0 && compiled.requiredTools.some((t) => !curSet.has(t.toLowerCase()));
+  return { sourceCatalogSlug: slug, catalogUpdateAvailable: toolsAdded, catalogUpstreamVersion: upstreamVersion };
 }
 
 export interface CompiledMarkdownBot {

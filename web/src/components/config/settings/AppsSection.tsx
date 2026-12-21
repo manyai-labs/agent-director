@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { McpServerSummary, Toolkit } from '@shared/types';
+import type { McpAccessTokenSummary, McpServerSummary, Toolkit } from '@shared/types';
 import { useConfigUI } from '../../../configStore';
 import { configApi, type IntegrationsResponse } from '../../../lib/configApi';
 import { useStore } from '../../../store';
@@ -9,6 +9,8 @@ import { PageHead } from './PageHead';
 
 export function AppsSection() {
   const version = useStore((s) => s.connectionsVersion);
+  const allBots = useStore((s) => s.bots);
+  const agentBots = allBots.filter((b) => b.kind !== 'room');
   const [apps, setApps] = useState<Toolkit[] | null>(null);
   const [configured, setConfigured] = useState<boolean | undefined>(undefined);
   const [integrations, setIntegrations] = useState<IntegrationsResponse | null>(null);
@@ -20,6 +22,14 @@ export function AppsSection() {
   const [mcpAuthMode, setMcpAuthMode] = useState<'none' | 'bearer' | 'api_key'>('none');
   const [mcpSecret, setMcpSecret] = useState('');
   const [mcpBusy, setMcpBusy] = useState<string | null>(null);
+  const [mcpTokens, setMcpTokens] = useState<McpAccessTokenSummary[]>([]);
+  const [mcpEndpointUrl, setMcpEndpointUrl] = useState('');
+  const [tokName, setTokName] = useState('');
+  const [tokPerms, setTokPerms] = useState<'read_and_message' | 'read_only'>('read_and_message');
+  const [tokScope, setTokScope] = useState<'all' | 'selected'>('all');
+  const [tokBotIds, setTokBotIds] = useState<string[]>([]);
+  const [tokExpiryDays, setTokExpiryDays] = useState<string>('30');
+  const [createdToken, setCreatedToken] = useState<{ plaintextToken: string; clientConfigSnippet: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -37,7 +47,70 @@ export function AppsSection() {
       });
     configApi.integrations().then(setIntegrations).catch(() => {});
     configApi.mcpServers().then((r) => setMcpServers(r.servers ?? [])).catch(() => {});
+    configApi.mcpAccessTokens().then((r) => {
+      setMcpTokens(r.tokens ?? []);
+      setMcpEndpointUrl(r.endpointUrl || '');
+    }).catch(() => {});
   }, []);
+
+  const createAccessToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tokName.trim() || mcpBusy) return;
+    setMcpBusy('tok:add');
+    setError(null);
+    setNotice(null);
+    setCreatedToken(null);
+    try {
+      const days = tokExpiryDays ? Number(tokExpiryDays) : null;
+      const res = await configApi.createMcpAccessToken({
+        name: tokName.trim(),
+        scopeMode: tokScope,
+        allowedBotIds: tokScope === 'selected' ? tokBotIds : [],
+        permissions: tokPerms,
+        expiresInDays: days,
+      });
+      setCreatedToken({
+        name: res.token.name,
+        plaintextToken: res.plaintextToken,
+        clientConfigSnippet: res.clientConfigSnippet,
+      });
+      setTokName('');
+      setNotice(`Created scoped MCP token "${res.token.name}". Copy it now — it will not be shown again.`);
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const revokeAccessToken = async (id: string) => {
+    setMcpBusy(`tok:rev:${id}`);
+    setError(null);
+    try {
+      await configApi.revokeMcpAccessToken(id);
+      setNotice('MCP access token revoked.');
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const deleteAccessToken = async (id: string) => {
+    setMcpBusy(`tok:del:${id}`);
+    setError(null);
+    try {
+      await configApi.deleteMcpAccessToken(id);
+      setNotice('MCP access token deleted.');
+      load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
 
   const addMcpServer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -302,6 +375,150 @@ export function AppsSection() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="cfg-section" data-testid="inbound-mcp-gateway">
+        <div className="cfg-section__label">Inbound MCP Gateway (Cursor · Claude Desktop · Windsurf) · {mcpTokens.filter((t) => !t.revokedAt).length} active</div>
+        <div className="cfg-card p-4 space-y-3">
+          <div className="text-xs text-[var(--wb-ink-subtle)]">
+            Expose authorized teammates to external MCP clients at <code className="cfg-code">{mcpEndpointUrl || `${window.location.origin}/mcp/external`}</code> using revocable SHA-256-hashed Bearer tokens. Inbound messages run at <strong>taint 3</strong> so PolicyBroker approvals are never bypassed.
+          </div>
+          <form onSubmit={createAccessToken} className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <input
+                className="text-input"
+                placeholder="Token label (e.g. Cursor IDE)"
+                aria-label="MCP token name"
+                maxLength={80}
+                value={tokName}
+                onChange={(e) => setTokName(e.target.value)}
+              />
+              <select
+                className="text-input"
+                aria-label="MCP token permissions"
+                value={tokPerms}
+                onChange={(e) => setTokPerms(e.target.value as 'read_and_message' | 'read_only')}
+              >
+                <option value="read_and_message">Read &amp; Message (Taint-3 gated)</option>
+                <option value="read_only">Read-only (status, skills, files)</option>
+              </select>
+              <select
+                className="text-input"
+                aria-label="MCP token expiry"
+                value={tokExpiryDays}
+                onChange={(e) => setTokExpiryDays(e.target.value)}
+              >
+                <option value="30">Expires in 30 days</option>
+                <option value="90">Expires in 90 days</option>
+                <option value="">Never expires</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" name="mcp-tok-scope" checked={tokScope === 'all'} onChange={() => setTokScope('all')} />
+                <span>All teammates</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" name="mcp-tok-scope" checked={tokScope === 'selected'} onChange={() => setTokScope('selected')} />
+                <span>Selected teammates only</span>
+              </label>
+              <button
+                type="submit"
+                className="cfg-btn cfg-btn--primary ml-auto"
+                disabled={mcpBusy !== null || !tokName.trim() || (tokScope === 'selected' && tokBotIds.length === 0)}
+              >
+                {mcpBusy === 'tok:add' ? 'Creating…' : 'Create Scoped Token'}
+              </button>
+            </div>
+            {tokScope === 'selected' && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {agentBots.map((b) => {
+                  const checked = tokBotIds.includes(b.id);
+                  return (
+                    <label key={b.id} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--wb-border)] px-2.5 py-1 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setTokBotIds((prev) => (e.target.checked ? [...prev, b.id] : prev.filter((id) => id !== b.id)))
+                        }
+                      />
+                      <span>{b.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </form>
+
+          {createdToken && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 space-y-2 text-xs" data-testid="mcp-token-created">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  One-time token for {createdToken.name}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="cfg-btn cfg-btn--secondary text-xs"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdToken.plaintextToken).catch(() => {});
+                      setNotice('Copied Bearer token to clipboard.');
+                    }}
+                  >
+                    Copy token
+                  </button>
+                  <button
+                    type="button"
+                    className="cfg-btn cfg-btn--primary text-xs"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdToken.clientConfigSnippet).catch(() => {});
+                      setNotice('Copied mcp.json snippet for Cursor / Claude Desktop.');
+                    }}
+                  >
+                    Copy mcp.json
+                  </button>
+                </div>
+              </div>
+              <pre className="text-[11px] font-mono whitespace-pre-wrap bg-[var(--wb-panel)] rounded p-2 border border-[var(--wb-border)] overflow-auto max-h-40">{createdToken.clientConfigSnippet}</pre>
+            </div>
+          )}
+
+          {mcpTokens.length > 0 && (
+            <div className="divide-y divide-[var(--wb-border)] border-t border-[var(--wb-border)] pt-2">
+              {mcpTokens.map((t) => {
+                const expired = Boolean(t.expiresAt && t.expiresAt <= Date.now());
+                const revoked = Boolean(t.revokedAt);
+                const statusLabel = revoked ? 'revoked' : expired ? 'expired' : 'active';
+                return (
+                  <div key={t.id} className="cfg-row px-0">
+                    <div className="cfg-row__text">
+                      <div className="cfg-row__title flex items-center gap-1.5 flex-wrap">
+                        <span>{t.name}</span>
+                        <code className="cfg-code">{t.tokenPrefix}</code>
+                        <span className={`wb-pill ${statusLabel === 'active' ? 'wb-pill--ok' : 'wb-pill--warn'}`}>{statusLabel}</span>
+                        <span className="wb-pill">{t.permissions === 'read_only' ? 'read-only' : 'read + message'}</span>
+                      </div>
+                      <div className="cfg-row__sub">
+                        Scope: {t.scopeMode === 'all' ? 'All teammates' : `${t.allowedBotIds.length} teammate(s)`}
+                        {t.lastUsedAt ? ` · Last used ${new Date(t.lastUsedAt).toLocaleString()}` : ' · Never used'}
+                        {t.expiresAt ? ` · Expires ${new Date(t.expiresAt).toLocaleDateString()}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {!revoked && (
+                        <button type="button" className="cfg-btn cfg-btn--secondary" disabled={mcpBusy !== null} onClick={() => revokeAccessToken(t.id)}>
+                          Revoke
+                        </button>
+                      )}
+                      <ConfirmButton confirmLabel="Delete Token" onConfirm={() => deleteAccessToken(t.id)}>Delete</ConfirmButton>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

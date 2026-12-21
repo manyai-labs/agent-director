@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AvatarColor, AvatarShape, Bot, BotScorecard, CatalogUpdateCheck } from '@shared/types';
+import type { AvatarColor, AvatarShape, Bot, BotScorecard, CatalogFeedbackRecord, CatalogUpdateCheck } from '@shared/types';
 import { BotAvatar, PICKER_SHAPES } from '../../../avatar/BotAvatar';
 import { COLOR_ORDER, palette } from '../../../lib/colors';
 import { configApi, type ShadowReplayReport } from '../../../lib/configApi';
@@ -68,9 +68,19 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
   const [publishing, setPublishing] = useState(false);
   const [publishResult, setPublishResult] = useState<{ ok: boolean; prUrl?: string | null; filename?: string; preview?: string; error?: string } | null>(null);
 
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackWorks, setFeedbackWorks] = useState(true);
+  const [feedbackRating, setFeedbackRating] = useState<number>(5);
+  const [feedbackComment, setFeedbackComment] = useState('');
+  const [feedbackReceipt, setFeedbackReceipt] = useState(true);
+  const [sendingFeedback, setSendingFeedback] = useState(false);
+  const [feedbackHistory, setFeedbackHistory] = useState<CatalogFeedbackRecord[]>([]);
+  const [feedbackStatus, setFeedbackStatus] = useState<string | null>(null);
+
   useEffect(() => {
     if (bot.kind === 'room') return;
     configApi.botScorecard(bot.id, 30).then((r) => setScorecard(r.scorecard)).catch(() => {});
+    configApi.botCatalogFeedback(bot.id).then((r) => setFeedbackHistory(r.feedback ?? [])).catch(() => {});
   }, [bot.id, bot.kind]);
 
   useEffect(() => {
@@ -80,12 +90,44 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
     setPublishCategory(bot.label || 'Productivity');
     setPublishApiKey('');
     setPublishResult(null);
+    setFeedbackOpen(false);
+    setFeedbackStatus(null);
     if (bot.kind === 'room' || !bot.sourceCatalogSlug) {
       setUpdateCheck(null);
       return;
     }
     configApi.checkCatalogUpdate(bot.id).then((r) => setUpdateCheck(r.update)).catch(() => setUpdateCheck(null));
   }, [bot.id, bot.kind, bot.sourceCatalogSlug, bot.sourceCatalogVersion, bot.label]);
+
+  const sendFeedback = async () => {
+    setSendingFeedback(true);
+    setFeedbackStatus(null);
+    try {
+      const res = await configApi.submitCatalogFeedback(bot.id, {
+        works: feedbackWorks,
+        rating: feedbackRating,
+        comment: feedbackComment.trim() || undefined,
+        includeReceipt: feedbackReceipt,
+        sendRemote: true,
+      });
+      if (!res.ok || !res.feedback) {
+        setFeedbackStatus(res.error || 'Could not submit feedback.');
+      } else {
+        setFeedbackHistory((prev) => [res.feedback!, ...prev]);
+        setFeedbackComment('');
+        setFeedbackStatus(
+          res.remoteSubmitted
+            ? 'Submitted "Worked for me" feedback + Verified Receipt to BotDirectory.'
+            : 'Recorded locally in your directory catalog (remote BotDirectory offline or rate-limited).',
+        );
+        flash('Feedback saved');
+      }
+    } catch (e) {
+      setFeedbackStatus((e as Error).message);
+    } finally {
+      setSendingFeedback(false);
+    }
+  };
 
   const refreshUpdateCheck = async () => {
     setCheckingUpdate(true);
@@ -292,6 +334,14 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
                     </button>
                     <button
                       type="button"
+                      className="cfg-btn cfg-btn--secondary"
+                      onClick={() => { setFeedbackOpen((v) => !v); setFeedbackStatus(null); }}
+                      aria-expanded={feedbackOpen}
+                    >
+                      {feedbackOpen ? 'Close Rating' : `Worked for me${feedbackHistory.length ? ` (${feedbackHistory.length})` : ''}`}
+                    </button>
+                    <button
+                      type="button"
                       className="cfg-btn cfg-btn--primary"
                       onClick={() => { setPublishOpen((v) => !v); setPublishResult(null); }}
                       aria-expanded={publishOpen}
@@ -300,6 +350,69 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
                     </button>
                   </div>
                 </div>
+
+                {feedbackOpen && (
+                  <div className="cfg-editor" data-testid="catalog-feedback-panel">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        className={`cfg-btn ${feedbackWorks ? 'cfg-btn--primary' : 'cfg-btn--secondary'}`}
+                        onClick={() => setFeedbackWorks(true)}
+                      >
+                        Worked for me
+                      </button>
+                      <button
+                        type="button"
+                        className={`cfg-btn ${!feedbackWorks ? 'cfg-btn--primary' : 'cfg-btn--secondary'}`}
+                        onClick={() => setFeedbackWorks(false)}
+                      >
+                        Needs work
+                      </button>
+                      <label className="flex items-center gap-1.5 text-xs text-[var(--wb-ink-muted)] ml-auto">
+                        <span>Rating</span>
+                        <select
+                          aria-label="Template rating"
+                          className="text-input w-auto h-[28px] py-0 px-2 text-xs"
+                          value={feedbackRating}
+                          onChange={(e) => setFeedbackRating(Number(e.target.value))}
+                        >
+                          {[5, 4, 3, 2, 1].map((n) => (
+                            <option key={n} value={n}>{n} / 5</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <input
+                      className="text-input text-xs"
+                      maxLength={500}
+                      placeholder="Optional short note (secrets are automatically redacted)…"
+                      aria-label="Feedback note"
+                      value={feedbackComment}
+                      onChange={(e) => setFeedbackComment(e.target.value)}
+                    />
+                    <label className="flex items-center gap-2 text-xs text-[var(--wb-ink-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={feedbackReceipt}
+                        onChange={(e) => setFeedbackReceipt(e.target.checked)}
+                      />
+                      <span>Include secret-redacted Verified Run Receipt ({scorecard ? `${scorecard.passRate}% pass rate` : '30d telemetry'})</span>
+                    </label>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button type="button" className="cfg-btn cfg-btn--primary" disabled={sendingFeedback} onClick={sendFeedback}>
+                        {sendingFeedback ? 'Sending…' : 'Send Feedback'}
+                      </button>
+                      {feedbackStatus && <span className="text-xs text-[var(--wb-ink-muted)]">{feedbackStatus}</span>}
+                    </div>
+                    {feedbackHistory.length > 0 && (
+                      <div className="text-[11px] text-[var(--wb-ink-subtle)] pt-1 border-t border-[var(--wb-border)]">
+                        Latest: {feedbackHistory[0].works ? 'Worked' : 'Needs work'}
+                        {feedbackHistory[0].rating ? ` · ${feedbackHistory[0].rating}/5` : ''}
+                        {' · '}{feedbackHistory[0].remoteStatus}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {publishOpen && (
                   <div className="cfg-editor" data-testid="publish-directory-panel">

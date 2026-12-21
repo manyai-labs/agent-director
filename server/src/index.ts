@@ -27,8 +27,10 @@ import { configApi } from './routes-config.js';
 import { settingsApi } from './routes-settings.js';
 import { startIdleWatcher } from './idle.js';
 import { mcpApi } from './mcp.js';
+import { externalMcpApi } from './mcp/external.js';
 import { mcpServersApi } from './mcp/routes.js';
 import { catalogApi } from './catalog/routes.js';
+import { initCatalogAutoSync, stopCatalogAutoSync } from './catalog/sync.js';
 import { initEngines } from './engine.js';
 import { sameOriginWrites } from './lib/auth.js';
 
@@ -108,7 +110,9 @@ app.get('/api/ready', (c) => {
 });
 // Public out-of-band signed-POST approval confirmation (GET is strictly read-only; POST enforces HMAC CSRF + single-use token).
 app.route('/approve', approvePublicApi);
-// The app's tools for the agent engines (MCP).
+// Scoped Inbound External MCP Gateway for Cursor / Claude Desktop / Windsurf (revocable Bearer tokens).
+app.route('/mcp/external', externalMcpApi);
+// The app's tools for the agent engines (MCP, strictly loopback-only).
 app.route('/mcp', mcpApi);
 app.route('/api/mcp-servers', mcpServersApi);
 app.route('/api/catalog', catalogApi);
@@ -168,6 +172,7 @@ if (compatEnv('NO_SCHEDULER') !== '1') {
   initRoutines(enqueue);
   void initTriggers(enqueue);
   initProactive(enqueue);
+  initCatalogAutoSync();
   setInterval(() => sweepOverdueDelegations(), 60_000).unref();
 } else console.log('[bothq] scheduler disabled (BOTHQ_NO_SCHEDULER=1)');
 const idleHandle = startIdleWatcher({
@@ -199,6 +204,7 @@ function shutdown(signal: string) {
   idleHandle.stop();
   stopRoutines();
   stopTriggers();
+  stopCatalogAutoSync();
   const forceExit = setTimeout(() => {
     finalizeDb();
     process.exit(0);

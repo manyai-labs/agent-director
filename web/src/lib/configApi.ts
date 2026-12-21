@@ -2,11 +2,13 @@ import type {
   Bot,
   BotScorecard,
   CatalogBot,
+  CatalogFeedbackRecord,
   CatalogUpdateCheck,
   ComputerState,
   DelegationRecord,
   EngineInfo,
   LibraryFile,
+  McpAccessTokenSummary,
   McpServerSummary,
   Memory,
   Routine,
@@ -142,6 +144,8 @@ export interface FleetHealthResponse {
     circuitBrokenRoutines: number;
     pendingApprovals: number;
     activeDelegations: number;
+    availableCatalogUpdates?: number;
+    lastCatalogSyncAt?: number | null;
   };
   scorecards: BotScorecard[];
 }
@@ -478,6 +482,26 @@ export const configApi = {
   setBotMcpServers: (botId: string, serverIds: string[]) =>
     req<{ ok: true; serverIds: string[] }>('PUT', `/mcp-servers/bot/${encodeURIComponent(botId)}`, { serverIds }),
 
+  mcpAccessTokens: () =>
+    req<{ tokens: McpAccessTokenSummary[]; endpointUrl: string }>('GET', '/mcp-servers/tokens'),
+  createMcpAccessToken: (body: {
+    name: string;
+    scopeMode: 'all' | 'selected';
+    allowedBotIds?: string[];
+    permissions: 'read_only' | 'read_and_message';
+    expiresInDays?: number | null;
+  }) =>
+    req<{
+      token: McpAccessTokenSummary;
+      plaintextToken: string;
+      endpointUrl: string;
+      clientConfigSnippet: string;
+    }>('POST', '/mcp-servers/tokens', body),
+  revokeMcpAccessToken: (id: string) =>
+    req<{ ok: true }>('POST', `/mcp-servers/tokens/${encodeURIComponent(id)}/revoke`, {}),
+  deleteMcpAccessToken: (id: string) =>
+    req<{ ok: true }>('DELETE', `/mcp-servers/tokens/${encodeURIComponent(id)}`),
+
   catalogBots: (opts: { q?: string; category?: string; integration?: string; limit?: number } = {}) => {
     const qs = new URLSearchParams();
     if (opts.q) qs.set('q', opts.q);
@@ -553,6 +577,26 @@ export const configApi = {
       };
       error?: string;
     }>('POST', `/catalog/updates/${encodeURIComponent(botId)}/apply`, {}),
+  botCatalogFeedback: (botId: string) =>
+    req<{ feedback: CatalogFeedbackRecord[] }>('GET', `/catalog/feedback/${encodeURIComponent(botId)}`),
+  submitCatalogFeedback: (
+    botId: string,
+    body: {
+      works: boolean;
+      rating?: number | null;
+      comment?: string;
+      includeReceipt?: boolean;
+      sendRemote?: boolean;
+      apiKey?: string;
+    },
+  ) =>
+    req<{
+      ok: boolean;
+      feedback?: CatalogFeedbackRecord;
+      remoteSubmitted?: boolean;
+      receiptIncluded?: boolean;
+      error?: string;
+    }>('POST', `/catalog/feedback/${encodeURIComponent(botId)}`, body),
 
   dryRunRoutine: (id: string) => req<{ ok: true; routineId: string; mode: 'dry_run' }>('POST', `/routines/${encodeURIComponent(id)}/dry-run`, {}),
   activateRoutine: (id: string, skipDryRun = false) =>

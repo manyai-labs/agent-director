@@ -4,7 +4,7 @@ import { resolveModelRoute } from '../providers/registry.js';
 import { instructionsFor } from '../agent/prompt.js';
 import { findBotSkill } from '../agent/skills.js';
 import { appendRow, getBotRow, listBots } from '../store.js';
-import { redactExportSecrets } from '../catalog/markdown.js';
+import { checkCatalogUpdateSummaryForBot, redactExportSecrets } from '../catalog/markdown.js';
 import { runtimeFor } from './runtime-registry.js';
 import { buildUnifiedTools, runConcreteTool } from './run-tools.js';
 import { shouldSimulateInDryRun, simulateDryRunToolCall, type SimulatedAction } from './dry-run.js';
@@ -81,6 +81,8 @@ export function computeBotScorecard(botId: string, periodDays = 30): BotScorecar
     healthTier = 'healthy';
   }
 
+  const catalogStatus = checkCatalogUpdateSummaryForBot(bot);
+
   return {
     botId: bot.id,
     botName: bot.name,
@@ -99,6 +101,9 @@ export function computeBotScorecard(botId: string, periodDays = 30): BotScorecar
     circuitBrokenRoutines,
     pendingApprovals,
     healthTier,
+    sourceCatalogSlug: catalogStatus.sourceCatalogSlug,
+    catalogUpdateAvailable: catalogStatus.catalogUpdateAvailable,
+    catalogUpstreamVersion: catalogStatus.catalogUpstreamVersion,
   };
 }
 
@@ -111,6 +116,8 @@ export function computeFleetHealth(userId: string, periodDays = 7): {
     circuitBrokenRoutines: number;
     pendingApprovals: number;
     activeDelegations: number;
+    availableCatalogUpdates: number;
+    lastCatalogSyncAt: number | null;
   };
   scorecards: BotScorecard[];
 } {
@@ -125,6 +132,10 @@ export function computeFleetHealth(userId: string, periodDays = 7): {
       .get(userId) as { n: number }
   ).n;
 
+  const syncRow = db
+    .prepare('SELECT MAX(last_synced_at) AS ts FROM catalog_sync_state')
+    .get() as { ts?: number | null } | undefined;
+
   return {
     summary: {
       totalBots: scorecards.length,
@@ -134,6 +145,8 @@ export function computeFleetHealth(userId: string, periodDays = 7): {
       circuitBrokenRoutines: scorecards.reduce((acc, s) => acc + s.circuitBrokenRoutines, 0),
       pendingApprovals: scorecards.reduce((acc, s) => acc + s.pendingApprovals, 0),
       activeDelegations,
+      availableCatalogUpdates: scorecards.filter((s) => s.catalogUpdateAvailable).length,
+      lastCatalogSyncAt: syncRow?.ts ? Number(syncRow.ts) : null,
     },
     scorecards,
   };

@@ -12,6 +12,13 @@ import {
   setBotMcpServerIds,
   updateMcpServer,
 } from './client.js';
+import {
+  createMcpAccessToken,
+  deleteMcpAccessToken,
+  listMcpAccessTokens,
+  revokeMcpAccessToken,
+} from './external.js';
+import { env } from '../env.js';
 
 const createSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -35,8 +42,51 @@ const botAssignSchema = z.object({
   serverIds: z.array(z.string().min(1).max(60)).max(50),
 });
 
+const createTokenSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  scopeMode: z.enum(['all', 'selected']).default('selected'),
+  allowedBotIds: z.array(z.string().min(1).max(60)).max(100).optional(),
+  permissions: z.enum(['read_only', 'read_and_message']).default('read_and_message'),
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+});
+
 export const mcpServersApi = new Hono<AuthVars>();
 mcpServersApi.use('*', requireUser);
+
+// Scoped Inbound External MCP Tokens (registered before /:id routes)
+mcpServersApi.get('/tokens', (c) => {
+  const user = c.get('user');
+  const base = (env.serverUrl || env.appUrl || `http://127.0.0.1:${env.port}`).replace(/\/+$/, '');
+  return c.json({
+    tokens: listMcpAccessTokens(user.id),
+    endpointUrl: `${base}/mcp/external`,
+  });
+});
+
+mcpServersApi.post('/tokens', async (c) => {
+  const user = c.get('user');
+  const body = createTokenSchema.parse(await c.req.json());
+  try {
+    const res = createMcpAccessToken(user.id, body);
+    return c.json(res, 201);
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+mcpServersApi.post('/tokens/:id/revoke', (c) => {
+  const user = c.get('user');
+  const ok = revokeMcpAccessToken(user.id, c.req.param('id'));
+  if (!ok) return c.json({ error: 'not found' }, 404);
+  return c.json({ ok: true });
+});
+
+mcpServersApi.delete('/tokens/:id', (c) => {
+  const user = c.get('user');
+  const ok = deleteMcpAccessToken(user.id, c.req.param('id'));
+  if (!ok) return c.json({ error: 'not found' }, 404);
+  return c.json({ ok: true });
+});
 
 mcpServersApi.get('/', (c) => {
   const user = c.get('user');

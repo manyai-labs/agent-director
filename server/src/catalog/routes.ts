@@ -12,9 +12,11 @@ import {
   getCatalogBot,
   hireCatalogBotBySlug,
   hireMarkdownBot,
+  listBotCatalogFeedback,
   publishBotToDirectory,
   searchCatalogBots,
   shadowReplayBotCatalogUpdate,
+  submitBotCatalogFeedback,
   syncBotDirectory,
   syncLocalCatalogDir,
 } from './sync.js';
@@ -42,6 +44,15 @@ const publishSchema = z.object({
   mode: z.enum(['export', 'botdirectory']).default('export'),
   category: z.string().trim().max(60).optional(),
   includeReceipt: z.boolean().optional().default(true),
+  apiKey: z.string().max(512).optional(),
+});
+
+const feedbackSchema = z.object({
+  works: z.boolean().default(true),
+  rating: z.number().int().min(1).max(5).nullable().optional(),
+  comment: z.string().trim().max(500).optional(),
+  includeReceipt: z.boolean().optional().default(true),
+  sendRemote: z.boolean().optional().default(true),
   apiKey: z.string().max(512).optional(),
 });
 
@@ -161,5 +172,29 @@ catalogApi.post('/updates/:botId/apply', (c) => {
     return c.json({ ok: true, ...res });
   } catch (err: any) {
     return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+catalogApi.get('/feedback/:botId', (c) => {
+  const user = c.get('user');
+  const feedback = listBotCatalogFeedback(user.id, c.req.param('botId'));
+  return c.json({ feedback });
+});
+
+catalogApi.post('/feedback/:botId', async (c) => {
+  const user = c.get('user');
+  const body = feedbackSchema.parse(await c.req.json().catch(() => ({})));
+  try {
+    const res = await submitBotCatalogFeedback(user.id, c.req.param('botId'), {
+      works: body.works,
+      rating: body.rating,
+      comment: body.comment,
+      includeReceipt: body.includeReceipt,
+      sendRemote: body.sendRemote,
+      apiKey: body.apiKey,
+    });
+    return c.json(res, 201);
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, err instanceof UserError ? 400 : 500);
   }
 });

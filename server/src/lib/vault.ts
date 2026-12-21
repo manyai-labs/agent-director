@@ -298,6 +298,7 @@ export interface VerifiedTarget {
   url: URL;
   address: string;
   family: 4 | 6;
+  addresses: { address: string; family: 4 | 6 }[];
 }
 
 export interface ValidateUrlOptions {
@@ -362,8 +363,20 @@ export async function validateExternalUrl(rawUrl: string, opts: ValidateUrlOptio
     }
   }
 
-  const picked = records[0];
-  return { url, address: picked.address, family: picked.family === 6 ? 6 : 4 };
+  // Deduplicate all verified records while preserving resolver order so Node's Happy Eyeballs
+  // (`autoSelectFamily`) can try dual-stack IPv6/IPv4 targets without ever performing a second DNS lookup.
+  const seen = new Set<string>();
+  const addresses: { address: string; family: 4 | 6 }[] = [];
+  for (const r of records) {
+    const fam: 4 | 6 = r.family === 6 ? 6 : 4;
+    const key = `${fam}:${r.address}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      addresses.push({ address: r.address, family: fam });
+    }
+  }
+  const picked = addresses[0];
+  return { url, address: picked.address, family: picked.family, addresses };
 }
 
 /**
@@ -409,6 +422,9 @@ export async function ssrfSafeFetch(
 
   const isHttps = target.url.protocol === 'https:';
   const cleanHost = target.url.hostname.replace(/^\[|\]$/g, '');
+  const verifiedAddrs = target.addresses.length
+    ? target.addresses
+    : [{ address: target.address, family: target.family }];
   const lookup = (
     _hostname: string,
     lookupOpts: unknown,
@@ -418,10 +434,16 @@ export async function ssrfSafeFetch(
       family?: number,
     ) => void,
   ) => {
+    const reqFamily = typeof lookupOpts === 'number' ? lookupOpts : (lookupOpts as any)?.family;
+    const filtered =
+      reqFamily === 4 || reqFamily === 6
+        ? verifiedAddrs.filter((a) => a.family === reqFamily)
+        : verifiedAddrs;
+    const pool = filtered.length ? filtered : verifiedAddrs;
     if ((lookupOpts as any)?.all) {
-      cb(null, [{ address: target.address, family: target.family }]);
+      cb(null, pool.map((a) => ({ address: a.address, family: a.family })));
     } else {
-      cb(null, target.address, target.family);
+      cb(null, pool[0].address, pool[0].family);
     }
   };
 
@@ -434,7 +456,7 @@ export async function ssrfSafeFetch(
       method,
       headers: reqHeaders,
       lookup: lookup as any,
-      autoSelectFamily: false,
+      autoSelectFamily: verifiedAddrs.length > 1,
       ...(isHttps && !net.isIP(cleanHost) ? { servername: cleanHost } : {}),
     };
 

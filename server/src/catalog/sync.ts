@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, now } from '../db.js';
@@ -9,17 +8,21 @@ import { connectedToolkits, hasComposio } from '../composio.js';
 import { createBot, UserError } from '../bots.js';
 import { getBotMcpServerIds, listMcpServers, setBotMcpServerIds } from '../mcp/client.js';
 import { recordAudit } from '../policy/broker.js';
-import { runShadowReplayEval, type ShadowReplayReport } from '../runtime/eval-twin.js';
+import { buildVerifiedReceiptMarkdown, computeBotScorecard, runShadowReplayEval, type ShadowReplayReport } from '../runtime/eval-twin.js';
 import { appendRow, describeCron, getBot, getBotRow } from '../store.js';
-import type { Bot, CatalogBot, CatalogUpdateCheck } from '../types.js';
+import type { Bot, CatalogBot, CatalogFeedbackRecord, CatalogUpdateCheck } from '../types.js';
 import {
+  catalogTemplateVersion,
   compileMarkdownToBlueprint,
   exportBotMarkdownBundle,
   inferRequiredToolsFromText,
   lintBotTemplate,
   parseMarkdownWithFrontmatter,
+  redactExportSecrets,
   slugifyName,
 } from './markdown.js';
+
+export { catalogTemplateVersion };
 
 /**
  * Live Bot Directory Sync (`botdirectory.ai` cursor-sync API + local Git `bots/*.md` + built-in starter catalog)
@@ -684,12 +687,6 @@ export function hireMarkdownBot(
   };
 }
 
-export function catalogTemplateVersion(row: { body: string; added_at?: string | null }): string {
-  const hash = crypto.createHash('sha256').update(String(row.body ?? '')).digest('hex').slice(0, 12);
-  const stamp = typeof row.added_at === 'string' && row.added_at.trim() ? row.added_at.trim() : 'v1';
-  return `${stamp}@${hash}`;
-}
-
 export async function hireCatalogBotBySlug(
   userId: string,
   slug: string,
@@ -1082,4 +1079,258 @@ export async function publishBotToDirectory(
     detail: { slug: bundle.slug, prUrl: parsed.prUrl ?? parsed.url ?? null },
   });
   return { ok: true, mode: 'botdirectory', bundle, prUrl: parsed.prUrl ?? parsed.url ?? null };
+}
+
+// ---------- Community `works` / Rating Feedback ----------
+
+function rowToFeedback(r: any): CatalogFeedbackRecord {
+  return {
+    id: String(r.id),
+    botId: String(r.bot_id),
+    catalogSlug: String(r.catalog_slug),
+    works: Boolean(r.works),
+    rating: typeof r.rating === 'number' ? r.rating : null,
+    comment: String(r.comment ?? ''),
+    includeReceipt: Boolean(r.include_receipt),
+    remoteStatus: (r.remote_status as CatalogFeedbackRecord['remoteStatus']) || 'recorded_local',
+    remoteError: r.remote_error ?? null,
+    createdAt: Number(r.created_at ?? 0),
+  };
+}
+
+export function listBotCatalogFeedback(userId: string, botId: string): CatalogFeedbackRecord[] {
+  const rows = db
+    .prepare('SELECT * FROM catalog_feedback WHERE user_id=? AND bot_id=? ORDER BY created_at DESC LIMIT 20')
+    .all(userId, botId) as any[];
+  return rows.map(rowToFeedback);
+}
+
+/**
+ * Submit a "Worked for me" (`works`) + optional 1–5 rating and secret-redacted Verified Run Receipt
+ * for a bot hired from the directory (or any bot's slug). Always updates local catalog stats & ledger;
+ * attempts remote submission to `botdirectory.ai` over `ssrfSafeFetch` when `sendRemote` is enabled.
+ */
+export async function submitBotCatalogFeedback(
+  userId: string,
+  botId: string,
+  opts: {
+    works: boolean;
+    rating?: number | null;
+    comment?: string;
+    includeReceipt?: boolean;
+    sendRemote?: boolean;
+    apiKey?: string;
+    baseUrl?: string;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<{
+  ok: true;
+  feedback: CatalogFeedbackRecord;
+  remoteSubmitted: boolean;
+  receiptIncluded: boolean;
+}> {
+  const bot = getBotRow(botId);
+  if (!bot || bot.user_id !== userId || bot.kind === 'room') {
+    throw new UserError('Bot not found.');
+  }
+  const catalogSlug =
+    (typeof bot.source_catalog_slug === 'string' && bot.source_catalog_slug.trim().toLowerCase()) ||
+    slugifyName(bot.name);
+  const rating =
+    opts.rating !== undefined && opts.rating !== null
+      ? Math.max(1, Math.min(5, Math.round(Number(opts.rating))))
+      : null;
+  const comment = redactExportSecrets(String(opts.comment ?? '').trim().slice(0, 500));
+  const includeReceipt = opts.includeReceipt !== false;
+  const receiptMarkdown = includeReceipt ? buildVerifiedReceiptMarkdown(botId, 30) : '';
+  const scorecard = includeReceipt ? computeBotScorecard(botId, 30) : null;
+
+  let remoteStatus: CatalogFeedbackRecord['remoteStatus'] = 'recorded_local';
+  let remoteError: string | null = null;
+  let remoteSubmitted = false;
+
+  const catalogRow = db.prepare('SELECT slug, source, works_count, rating_avg, rating_count FROM catalog_bots WHERE slug=?').get(catalogSlug) as any;
+
+  // Only post remotely when the template originated from an upstream remote directory (or an explicit baseUrl was supplied).
+  const shouldSendRemote =
+    opts.sendRemote !== false &&
+    (Boolean(opts.baseUrl) || (catalogRow && catalogRow.source === 'botdirectory'));
+
+  if (shouldSendRemote) {
+    try {
+      const baseUrl = (opts.baseUrl ?? DEFAULT_BOTDIRECTORY_API).replace(/\/+$/, '');
+      const url = `${baseUrl}/api/bots/${encodeURIComponent(catalogSlug)}/feedback`;
+      const fetchFn = opts.fetchImpl ?? ssrfSafeFetch;
+      if (!opts.fetchImpl) await validateExternalUrl(url);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'chief-of-staff/2.1',
+      };
+      const apiKey = opts.apiKey?.trim();
+      if (apiKey) {
+        headers.Authorization = apiKey.startsWith('Bearer ') ? apiKey : `Bearer ${apiKey}`;
+        headers['X-API-Key'] = apiKey.replace(/^Bearer\s+/i, '');
+      }
+      const res = await fetchFn(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          slug: catalogSlug,
+          works: Boolean(opts.works),
+          ...(rating !== null ? { rating } : {}),
+          ...(comment ? { comment } : {}),
+          ...(includeReceipt && scorecard
+            ? {
+                verifiedReceipt: {
+                  healthTier: scorecard.healthTier,
+                  completedRuns: scorecard.completedRuns,
+                  totalRuns: scorecard.totalRuns,
+                  passRate: scorecard.passRate,
+                  medianCostUsd: scorecard.medianCostUsd,
+                  markdown: receiptMarkdown,
+                },
+              }
+            : {}),
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        remoteStatus = 'submitted';
+        remoteSubmitted = true;
+      } else {
+        remoteStatus = 'remote_failed';
+        remoteError = `Directory feedback HTTP ${res.status}`;
+      }
+    } catch (err: any) {
+      remoteStatus = 'remote_failed';
+      remoteError = String(err?.message ?? err).slice(0, 240);
+    }
+  }
+
+  // Update local catalog_bots counters so the local marketplace immediately reflects the user's signal
+  const ts = now();
+  if (catalogRow) {
+    const nextWorks = Number(catalogRow.works_count ?? 0) + (opts.works ? 1 : 0);
+    let nextRatingAvg = Number(catalogRow.rating_avg ?? 0);
+    let nextRatingCount = Number(catalogRow.rating_count ?? 0);
+    if (rating !== null) {
+      nextRatingAvg = Math.round(((nextRatingAvg * nextRatingCount + rating) / (nextRatingCount + 1)) * 100) / 100;
+      nextRatingCount += 1;
+    }
+    db.prepare('UPDATE catalog_bots SET works_count=?, rating_avg=?, rating_count=? WHERE slug=?').run(
+      nextWorks,
+      nextRatingAvg,
+      nextRatingCount,
+      catalogSlug,
+    );
+  }
+
+  const id = newId('fbk');
+  db.prepare(
+    `INSERT INTO catalog_feedback(
+       id, user_id, bot_id, catalog_slug, works, rating, comment, include_receipt, remote_status, remote_error, created_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    id,
+    userId,
+    botId,
+    catalogSlug,
+    opts.works ? 1 : 0,
+    rating,
+    comment,
+    includeReceipt ? 1 : 0,
+    remoteStatus,
+    remoteError,
+    ts,
+  );
+
+  recordAudit({
+    userId,
+    botId,
+    actor: 'user',
+    action: 'catalog:feedback',
+    detail: { catalogSlug, works: Boolean(opts.works), rating, includeReceipt, remoteStatus },
+  });
+
+  const row = db.prepare('SELECT * FROM catalog_feedback WHERE id=?').get(id);
+  return {
+    ok: true,
+    feedback: rowToFeedback(row),
+    remoteSubmitted,
+    receiptIncluded: includeReceipt && Boolean(receiptMarkdown),
+  };
+}
+
+// ---------- Scheduled Background Catalog Auto-Sync ----------
+
+let catalogSyncTimer: ReturnType<typeof setInterval> | null = null;
+let catalogBootTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function runScheduledCatalogSync(opts: { maxPages?: number; fetchImpl?: typeof fetch; baseUrl?: string } = {}) {
+  const localDir = process.env.LOCAL_CATALOG_DIR?.trim();
+  const localRes = localDir ? syncLocalCatalogDir(localDir) : { synced: 0 };
+  const remoteRes = await syncBotDirectory({
+    baseUrl: opts.baseUrl,
+    maxPages: opts.maxPages ?? 3,
+    fetchImpl: opts.fetchImpl,
+  }).catch((err: any) => ({
+    ok: false,
+    source: 'botdirectory',
+    synced: 0,
+    pages: 0,
+    cursor: 'start',
+    hasMore: false,
+    error: String(err?.message ?? err),
+  }));
+  return { ...remoteRes, localSynced: localRes.synced };
+}
+
+export function initCatalogAutoSync() {
+  stopCatalogAutoSync();
+  if (process.env.CATALOG_AUTO_SYNC_ENABLED === '0') {
+    console.log('[catalog] background auto-sync disabled (CATALOG_AUTO_SYNC_ENABLED=0)');
+    return;
+  }
+  const hoursRaw = Number(process.env.CATALOG_SYNC_INTERVAL_HOURS ?? 24);
+  const intervalHours = Number.isFinite(hoursRaw) ? Math.max(1, Math.min(168, hoursRaw)) : 24;
+  const intervalMs = intervalHours * 3600_000;
+
+  // Gentle boot check after 2 minutes ONLY if stale > intervalMs (avoids hammering on restarts)
+  catalogBootTimer = setTimeout(() => {
+    const state = db.prepare("SELECT last_synced_at FROM catalog_sync_state WHERE source='botdirectory'").get() as { last_synced_at?: number | null } | undefined;
+    const last = Number(state?.last_synced_at ?? 0);
+    if (!last || now() - last >= intervalMs) {
+      void runScheduledCatalogSync().then((r) => {
+        if (r.ok && (r.synced > 0 || r.localSynced > 0)) {
+          console.log(`[catalog] background sync updated ${r.synced} remote + ${r.localSynced} local template(s)`);
+        }
+      });
+    }
+  }, 120_000);
+  catalogBootTimer.unref();
+
+  catalogSyncTimer = setInterval(() => {
+    void runScheduledCatalogSync().then((r) => {
+      if (r.ok) {
+        if (r.synced > 0 || r.localSynced > 0) {
+          console.log(`[catalog] scheduled sync updated ${r.synced} remote + ${r.localSynced} local template(s)`);
+        }
+      } else if (r.error) {
+        console.warn(`[catalog] scheduled sync skipped/failed: ${r.error}`);
+      }
+    });
+  }, intervalMs);
+  catalogSyncTimer.unref();
+}
+
+export function stopCatalogAutoSync() {
+  if (catalogBootTimer) {
+    clearTimeout(catalogBootTimer);
+    catalogBootTimer = null;
+  }
+  if (catalogSyncTimer) {
+    clearInterval(catalogSyncTimer);
+    catalogSyncTimer = null;
+  }
 }

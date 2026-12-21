@@ -323,11 +323,35 @@ try {
     await assert.rejects(() => vault.ssrfSafeFetch(`${MOCK_LOCALHOST}/ok`), (e) => e?.name === 'SsrfBlockedError');
     await assert.rejects(() => vault.ssrfSafeFetch(`${MOCK_LOCALHOST}/ok`, undefined, { allowLocal: false }), (e) => e?.name === 'SsrfBlockedError');
 
-    // 1c. Live hostname `localhost` works with allowLocal: true (exercises lookup { all: true } + autoSelectFamily: false)
+    // 1c. Live hostname `localhost` works with allowLocal: true (exercises dual-stack lookup { all: true } + Happy Eyeballs)
     const okExplicit = await vault.ssrfSafeFetch(`${MOCK_LOCALHOST}/ok`, undefined, { allowLocal: true });
     assert.equal(okExplicit.status, 200);
     const okJson = await okExplicit.json();
     assert.equal(okJson.ok, true);
+
+    // 1c-2. Dual-stack IPv6-first (`::1` before `127.0.0.1`) seamlessly falls back to IPv4-only server (ubuntu-latest CI regression)
+    const okDualStack = await vault.ssrfSafeFetch(`${MOCK_LOCALHOST}/ok`, undefined, {
+      allowLocal: true,
+      lookupFn: async () => [
+        { address: '::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+    assert.equal(okDualStack.status, 200);
+    assert.equal((await okDualStack.json()).ok, true);
+
+    // 1c-3. Multi-record DNS response containing ANY blocked IP still fails closed (no partial bypass)
+    await assert.rejects(
+      () =>
+        vault.ssrfSafeFetch(`${MOCK_LOCALHOST}/ok`, undefined, {
+          allowLocal: true,
+          lookupFn: async () => [
+            { address: '169.254.169.254', family: 4 },
+            { address: '127.0.0.1', family: 4 },
+          ],
+        }),
+      (e) => e?.name === 'SsrfBlockedError',
+    );
 
     // 1d. ALLOW_LOCAL_MODEL_URLS='1' allows localhost without opts.allowLocal
     process.env.ALLOW_LOCAL_MODEL_URLS = '1';
