@@ -229,6 +229,16 @@ if (mode === 'public') {
   pass('deployment_mode', `Local single-owner mode (${appUrl})`);
   if (process.env.ALLOW_ROOT_DOCKER_SOCKET === '1') {
     warn('docker_socket', 'Using system Docker socket with hardened container flags (prefer rootless Docker if exposed publicly)');
+  } else if ((process.env.COMPUTE_PROVIDER || 'headless').trim().toLowerCase() === 'docker') {
+    const dockerHost = (process.env.DOCKER_HOST || `unix:///run/user/${process.getuid?.() ?? 1000}/docker.sock`).trim();
+    const sockPath = dockerHost.startsWith('unix://') ? dockerHost.slice('unix://'.length) : null;
+    if (sockPath && sockPath.includes('/run/user/') && fs.existsSync(sockPath)) {
+      pass('docker_socket', `Rootless Docker socket active (${dockerHost})`);
+    } else if (sockPath && !fs.existsSync(sockPath)) {
+      warn('docker_socket', `Configured Docker socket not found (${dockerHost})`);
+    } else {
+      pass('docker_socket', `Docker host configured (${dockerHost})`);
+    }
   }
 }
 

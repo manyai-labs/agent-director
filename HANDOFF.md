@@ -3,7 +3,7 @@
 **Repository:** `https://github.com/manyai-labs/agent-director` (local: `/mnt/data/projects/bot-hq`)  
 **Atlassian Hub:** Confluence `BOTHQ` (`https://alinojoumi8.atlassian.net/wiki/spaces/BOTHQ`) · Jira `BOTHQ`  
 **Date Locked:** 2026-12-20  
-**Status:** Locked for End-to-End Implementation (Phases 1 → 3)
+**Status:** Completed & Verified (Phases 1 → 3 + Publish UI, Upstream Catalog Upgrade Shadow Replay, Docs & Rootless Docker Hardening)
 
 ---
 

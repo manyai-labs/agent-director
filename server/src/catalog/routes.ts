@@ -5,6 +5,8 @@ import { UserError } from '../bots.js';
 import { buildVerifiedReceiptMarkdown } from '../runtime/eval-twin.js';
 import { exportBotMarkdownBundle } from './markdown.js';
 import {
+  applyBotCatalogUpdate,
+  checkBotCatalogUpdate,
   DEFAULT_BOTDIRECTORY_API,
   DEFAULT_BOTDIRECTORY_MCP,
   getCatalogBot,
@@ -12,6 +14,7 @@ import {
   hireMarkdownBot,
   publishBotToDirectory,
   searchCatalogBots,
+  shadowReplayBotCatalogUpdate,
   syncBotDirectory,
   syncLocalCatalogDir,
 } from './sync.js';
@@ -130,4 +133,33 @@ catalogApi.post('/publish/:botId', async (c) => {
     apiKey: body.apiKey,
   });
   return c.json(res, res.ok ? 200 : 400);
+});
+
+catalogApi.get('/updates/:botId', (c) => {
+  const user = c.get('user');
+  const update = checkBotCatalogUpdate(user.id, c.req.param('botId'));
+  if (!update) return c.json({ error: 'not found' }, 404);
+  return c.json({ update });
+});
+
+catalogApi.post('/updates/:botId/shadow-replay', async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
+  const maxRuns = Number.isFinite(Number(body?.maxRuns)) ? Math.max(1, Math.min(5, Number(body.maxRuns))) : 3;
+  try {
+    const res = await shadowReplayBotCatalogUpdate(user.id, c.req.param('botId'), maxRuns);
+    return c.json({ ok: true, ...res });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, err instanceof UserError ? 400 : 500);
+  }
+});
+
+catalogApi.post('/updates/:botId/apply', (c) => {
+  const user = c.get('user');
+  try {
+    const res = applyBotCatalogUpdate(user.id, c.req.param('botId'));
+    return c.json({ ok: true, ...res });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
 });

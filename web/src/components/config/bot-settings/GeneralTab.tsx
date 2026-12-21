@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { AvatarColor, AvatarShape, Bot, BotScorecard } from '@shared/types';
+import type { AvatarColor, AvatarShape, Bot, BotScorecard, CatalogUpdateCheck } from '@shared/types';
 import { BotAvatar, PICKER_SHAPES } from '../../../avatar/BotAvatar';
 import { COLOR_ORDER, palette } from '../../../lib/colors';
-import { configApi } from '../../../lib/configApi';
+import { configApi, type ShadowReplayReport } from '../../../lib/configApi';
 import { useStore } from '../../../store';
 import { ConfirmButton, Field, Segmented } from '../ui';
 
@@ -54,10 +54,123 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
   };
 
   const [scorecard, setScorecard] = useState<BotScorecard | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<CatalogUpdateCheck | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [replayingUpgrade, setReplayingUpgrade] = useState(false);
+  const [upgradeReplay, setUpgradeReplay] = useState<ShadowReplayReport | null>(null);
+  const [upgradeErr, setUpgradeErr] = useState<string | null>(null);
+  const [applyingUpgrade, setApplyingUpgrade] = useState(false);
+
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishCategory, setPublishCategory] = useState(() => bot.label || 'Productivity');
+  const [publishIncludeReceipt, setPublishIncludeReceipt] = useState(true);
+  const [publishApiKey, setPublishApiKey] = useState('');
+  const [publishing, setPublishing] = useState(false);
+  const [publishResult, setPublishResult] = useState<{ ok: boolean; prUrl?: string | null; filename?: string; preview?: string; error?: string } | null>(null);
+
   useEffect(() => {
     if (bot.kind === 'room') return;
     configApi.botScorecard(bot.id, 30).then((r) => setScorecard(r.scorecard)).catch(() => {});
   }, [bot.id, bot.kind]);
+
+  useEffect(() => {
+    setUpgradeReplay(null);
+    setUpgradeErr(null);
+    setPublishOpen(false);
+    setPublishCategory(bot.label || 'Productivity');
+    setPublishApiKey('');
+    setPublishResult(null);
+    if (bot.kind === 'room' || !bot.sourceCatalogSlug) {
+      setUpdateCheck(null);
+      return;
+    }
+    configApi.checkCatalogUpdate(bot.id).then((r) => setUpdateCheck(r.update)).catch(() => setUpdateCheck(null));
+  }, [bot.id, bot.kind, bot.sourceCatalogSlug, bot.sourceCatalogVersion, bot.label]);
+
+  const refreshUpdateCheck = async () => {
+    setCheckingUpdate(true);
+    setUpgradeErr(null);
+    try {
+      const { update } = await configApi.checkCatalogUpdate(bot.id);
+      setUpdateCheck(update);
+      if (!update.updateAvailable) flash('Template is up to date');
+    } catch (e) {
+      setUpgradeErr((e as Error).message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const runUpgradeReplay = async () => {
+    setReplayingUpgrade(true);
+    setUpgradeErr(null);
+    try {
+      const res = await configApi.shadowReplayCatalogUpdate(bot.id, 3);
+      if (!res.ok || !res.report) {
+        setUpgradeErr(res.error || 'Shadow replay failed');
+      } else {
+        setUpgradeReplay(res.report);
+      }
+    } catch (e) {
+      setUpgradeErr((e as Error).message);
+    } finally {
+      setReplayingUpgrade(false);
+    }
+  };
+
+  const applyUpgrade = async () => {
+    setApplyingUpgrade(true);
+    setUpgradeErr(null);
+    try {
+      const res = await configApi.applyCatalogUpdate(bot.id);
+      if (!res.ok || !res.bot) {
+        setUpgradeErr(res.error || 'Upgrade failed');
+      } else {
+        useStore.setState((s) => ({ bots: s.bots.map((b) => (b.id === res.bot!.id ? res.bot! : b)) }));
+        setDraft(draftOf(res.bot));
+        setUpgradeReplay(null);
+        const { update } = await configApi.checkCatalogUpdate(bot.id);
+        setUpdateCheck(update);
+        flash(`Upgraded to ${res.applied?.version ?? 'latest'}`);
+      }
+    } catch (e) {
+      setUpgradeErr((e as Error).message);
+    } finally {
+      setApplyingUpgrade(false);
+    }
+  };
+
+  const submitPublish = async (mode: 'export' | 'botdirectory') => {
+    setPublishing(true);
+    setPublishResult(null);
+    try {
+      const res = await configApi.publishBotToDirectory(bot.id, {
+        mode,
+        category: publishCategory.trim() || 'Productivity',
+        includeReceipt: publishIncludeReceipt,
+        ...(mode === 'botdirectory' ? { apiKey: publishApiKey.trim() } : {}),
+      });
+      if (!res.ok) {
+        setPublishResult({ ok: false, error: res.error || 'Publish failed' });
+      } else {
+        if (mode === 'export' && res.bundle?.botMarkdown && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(res.bundle.botMarkdown).catch(() => {});
+        }
+        if (mode === 'botdirectory') setPublishApiKey('');
+        setPublishResult({
+          ok: true,
+          prUrl: res.prUrl ?? null,
+          filename: res.bundle?.botFilename,
+          preview: res.bundle?.botMarkdown?.slice(0, 500),
+        });
+        flash(mode === 'botdirectory' ? 'Submitted to BotDirectory' : 'Copied bots/*.md to clipboard');
+      }
+    } catch (e) {
+      setPublishResult({ ok: false, error: (e as Error).message });
+    } finally {
+      setPublishing(false);
+    }
+  };
 
   return (
     <div className="cfg-page">
@@ -142,40 +255,216 @@ export function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) 
                   Export .bot.yaml
                 </button>
               </div>
-              <div className="cfg-row">
-                <div className="cfg-row__text">
-                  <div className="cfg-row__title flex items-center gap-1.5 flex-wrap">
-                    <span>Export directory contract (<code>bots/*.md</code> + Verified Receipt)</span>
-                    {scorecard && (
-                      <span className={`wb-pill ${scorecard.healthTier === 'verified' ? 'wb-pill--ok' : scorecard.healthTier === 'degraded' ? 'wb-pill--warn' : ''}`}>
-                        {scorecard.healthTier} · {scorecard.completedRuns}/{scorecard.totalRuns} ({scorecard.passRate}%) · ${scorecard.medianCostUsd.toFixed(4)}/run
-                      </span>
+              <div className="cfg-row flex-col items-stretch gap-2.5">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div className="cfg-row__text">
+                    <div className="cfg-row__title flex items-center gap-1.5 flex-wrap">
+                      <span>Directory contract (<code>bots/*.md</code> + Verified Receipt)</span>
+                      {scorecard && (
+                        <span className={`wb-pill ${scorecard.healthTier === 'verified' ? 'wb-pill--ok' : scorecard.healthTier === 'degraded' ? 'wb-pill--warn' : ''}`}>
+                          {scorecard.healthTier} · {scorecard.completedRuns}/{scorecard.totalRuns} ({scorecard.passRate}%) · ${scorecard.medianCostUsd.toFixed(4)}/run
+                        </span>
+                      )}
+                    </div>
+                    <div className="cfg-row__sub">Secret-redacted Markdown compatible with <code>botdirectory.ai</code>, Cursor &amp; Claude Code, with execution telemetry badge.</div>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    <button
+                      type="button"
+                      className="cfg-btn cfg-btn--secondary"
+                      onClick={async () => {
+                        try {
+                          const { bundle } = await configApi.exportBotMarkdown(bot.id, true);
+                          const blob = new Blob([bundle.botMarkdown], { type: 'text/markdown;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = bundle.botFilename.split('/').pop() || `${bundle.slug}.md`;
+                          a.click();
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          flash(`Exported ${bundle.botFilename}`);
+                        } catch (e) {
+                          flash((e as Error).message, 'error');
+                        }
+                      }}
+                    >
+                      Export .md
+                    </button>
+                    <button
+                      type="button"
+                      className="cfg-btn cfg-btn--primary"
+                      onClick={() => { setPublishOpen((v) => !v); setPublishResult(null); }}
+                      aria-expanded={publishOpen}
+                    >
+                      {publishOpen ? 'Close Publish' : 'Publish to Directory'}
+                    </button>
+                  </div>
+                </div>
+
+                {publishOpen && (
+                  <div className="cfg-editor" data-testid="publish-directory-panel">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="block">
+                        <span className="text-[11px] font-medium text-[var(--wb-ink-subtle)]">Category</span>
+                        <input
+                          className="text-input mt-1"
+                          value={publishCategory}
+                          maxLength={60}
+                          onChange={(e) => setPublishCategory(e.target.value)}
+                          placeholder="Productivity"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-[11px] font-medium text-[var(--wb-ink-subtle)]">botdirectory.ai API Key (optional for direct PR)</span>
+                        <input
+                          type="password"
+                          className="text-input mt-1"
+                          value={publishApiKey}
+                          onChange={(e) => setPublishApiKey(e.target.value)}
+                          placeholder="Leave blank to copy Git-ready .md"
+                          autoComplete="off"
+                        />
+                      </label>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-[var(--wb-ink-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={publishIncludeReceipt}
+                        onChange={(e) => setPublishIncludeReceipt(e.target.checked)}
+                      />
+                      <span>Attach secret-redacted Verified Run Receipt ({scorecard ? `${scorecard.passRate}% pass rate` : '30-day telemetry'})</span>
+                    </label>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        className="cfg-btn cfg-btn--secondary"
+                        disabled={publishing}
+                        onClick={() => submitPublish('export')}
+                      >
+                        {publishing ? 'Preparing…' : 'Copy Git-ready bots/*.md'}
+                      </button>
+                      <button
+                        type="button"
+                        className="cfg-btn cfg-btn--primary"
+                        disabled={publishing || !publishApiKey.trim()}
+                        onClick={() => submitPublish('botdirectory')}
+                        title={!publishApiKey.trim() ? 'Enter a botdirectory.ai API key to open a PR directly' : 'Submit PR to botdirectory.ai'}
+                      >
+                        {publishing ? 'Submitting…' : 'Submit PR to BotDirectory'}
+                      </button>
+                    </div>
+                    {publishResult && (
+                      <div className={`text-xs rounded-md p-2 border ${publishResult.ok ? 'border-[var(--wb-border)] bg-[var(--wb-surface-2)]' : 'border-red-500/40 bg-red-500/10 text-red-400'}`}>
+                        {publishResult.error ? (
+                          <div>{publishResult.error}</div>
+                        ) : (
+                          <div className="space-y-1">
+                            <div className="font-medium text-[var(--wb-ink)]">
+                              {publishResult.prUrl ? (
+                                <>Published! PR: <a className="underline" href={publishResult.prUrl} target="_blank" rel="noreferrer">{publishResult.prUrl}</a></>
+                              ) : (
+                                <>Ready: <code>{publishResult.filename}</code> (copied to clipboard)</>
+                              )}
+                            </div>
+                            {publishResult.preview && (
+                              <pre className="text-[11px] font-mono whitespace-pre-wrap text-[var(--wb-ink-muted)] max-h-32 overflow-auto">{publishResult.preview}</pre>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                  <div className="cfg-row__sub">Secret-redacted Markdown compatible with <code>botdirectory.ai</code>, Cursor &amp; Claude Code, with execution telemetry badge.</div>
-                </div>
-                <button
-                  type="button"
-                  className="cfg-btn cfg-btn--secondary"
-                  onClick={async () => {
-                    try {
-                      const { bundle } = await configApi.exportBotMarkdown(bot.id, true);
-                      const blob = new Blob([bundle.botMarkdown], { type: 'text/markdown;charset=utf-8' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = bundle.botFilename.split('/').pop() || `${bundle.slug}.md`;
-                      a.click();
-                      setTimeout(() => URL.revokeObjectURL(url), 1000);
-                      flash(`Exported ${bundle.botFilename}`);
-                    } catch (e) {
-                      flash((e as Error).message, 'error');
-                    }
-                  }}
-                >
-                  Export .md
-                </button>
+                )}
               </div>
+
+              {bot.sourceCatalogSlug && (
+                <div className="cfg-row flex-col items-stretch gap-2.5" data-testid="catalog-update-row">
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div className="cfg-row__text">
+                      <div className="cfg-row__title flex items-center gap-1.5 flex-wrap">
+                        <span>Upstream template (<code>{bot.sourceCatalogSlug}</code>)</span>
+                        {updateCheck?.updateAvailable ? (
+                          <span className="wb-pill wb-pill--warn">Update available</span>
+                        ) : updateCheck?.missingFromCatalog ? (
+                          <span className="wb-pill">Not in local cache</span>
+                        ) : updateCheck ? (
+                          <span className="wb-pill wb-pill--ok">Up to date</span>
+                        ) : null}
+                        {updateCheck?.lint && updateCheck.lint.severity !== 'clean' && (
+                          <span className="wb-pill wb-pill--warn">Lint: {updateCheck.lint.severity}</span>
+                        )}
+                      </div>
+                      <div className="cfg-row__sub">
+                        Installed: <code>{bot.sourceCatalogVersion || 'legacy'}</code>
+                        {updateCheck?.upstreamVersion && updateCheck.updateAvailable && (
+                          <> → Upstream: <code>{updateCheck.upstreamVersion}</code></>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      <button type="button" className="cfg-btn cfg-btn--secondary" disabled={checkingUpdate} onClick={refreshUpdateCheck}>
+                        {checkingUpdate ? 'Checking…' : 'Check updates'}
+                      </button>
+                      {updateCheck?.updateAvailable && (
+                        <>
+                          <button type="button" className="cfg-btn cfg-btn--secondary" disabled={replayingUpgrade} onClick={runUpgradeReplay}>
+                            {replayingUpgrade ? 'Replaying…' : 'Shadow Replay Diff'}
+                          </button>
+                          <button type="button" className="cfg-btn cfg-btn--primary" disabled={applyingUpgrade} onClick={applyUpgrade}>
+                            {applyingUpgrade ? 'Applying…' : 'Apply upgrade'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {updateCheck?.updateAvailable && updateCheck.diff && (
+                    <div className="text-xs rounded-md p-2.5 border border-[var(--wb-border)] bg-[var(--wb-surface-2)] space-y-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {updateCheck.diff.instructionsChanged && <span className="wb-pill">Instructions updated</span>}
+                        {updateCheck.diff.skillsAdded.length > 0 && <span className="wb-pill wb-pill--ok">+{updateCheck.diff.skillsAdded.length} skill(s)</span>}
+                        {updateCheck.diff.skillsUpdated.length > 0 && <span className="wb-pill">~{updateCheck.diff.skillsUpdated.length} skill(s)</span>}
+                        {updateCheck.diff.routinesAdded.length > 0 && <span className="wb-pill wb-pill--warn">+{updateCheck.diff.routinesAdded.length} routine(s) (dry-run staged)</span>}
+                        {updateCheck.diff.toolsAdded.length > 0 && <span className="wb-pill">+{updateCheck.diff.toolsAdded.join(', ')}</span>}
+                      </div>
+                      {updateCheck.diff.instructionsChanged && (
+                        <div className="text-[11px] text-[var(--wb-ink-muted)] font-mono whitespace-pre-wrap max-h-24 overflow-auto">
+                          {updateCheck.diff.upstreamInstructionsPreview}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {upgradeErr && <div className="cfg-error text-xs">{upgradeErr}</div>}
+
+                  {upgradeReplay && (
+                    <div className="text-xs rounded-md p-2.5 border border-[var(--wb-border)] bg-[var(--wb-surface-2)] space-y-1.5" data-testid="upgrade-shadow-replay">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-[var(--wb-ink)]">Shadow Replay (Eval Twin)</span>
+                        <span className={`wb-pill ${upgradeReplay.overallVerdict === 'pass' ? 'wb-pill--ok' : upgradeReplay.overallVerdict === 'regression' ? 'wb-pill--warn' : ''}`}>
+                          {upgradeReplay.overallVerdict}
+                        </span>
+                        <span className="text-[var(--wb-ink-muted)]">
+                          {upgradeReplay.replayedTurns} turn(s) · Δ${upgradeReplay.totalCostDeltaUsd.toFixed(4)}
+                        </span>
+                      </div>
+                      {upgradeReplay.replayedTurns === 0 ? (
+                        <div className="text-[var(--wb-ink-muted)]">No prior completed DVR turns yet — safe to apply directly (routines remain dry-run gated).</div>
+                      ) : (
+                        upgradeReplay.turns.map((t) => (
+                          <div key={t.sourceRunId} className="text-[11px] text-[var(--wb-ink-muted)] flex items-center gap-2 flex-wrap">
+                            <code>{t.sourceRunId.slice(0, 10)}</code>
+                            <span className="wb-pill">{t.verdict}</span>
+                            {t.toolsAdded.length > 0 && <span>+{t.toolsAdded.join(', ')}</span>}
+                            {t.toolsRemoved.length > 0 && <span>-{t.toolsRemoved.join(', ')}</span>}
+                            <span>Δ${t.costDeltaUsd.toFixed(4)}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
           {!bot.isPrimary && bot.kind !== 'room' && (

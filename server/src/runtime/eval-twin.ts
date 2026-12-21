@@ -204,6 +204,7 @@ export async function runShadowReplayEval(opts: {
   botId: string;
   candidateLabel: string;
   overlaySkill?: { name: string; description?: string; body: string };
+  overlaySkills?: { name: string; description?: string; body: string }[];
   overlayInstructions?: string;
   maxRuns?: number;
 }): Promise<ShadowReplayReport> {
@@ -240,14 +241,18 @@ export async function runShadowReplayEval(opts: {
   }
 
   const baseInstructions = await instructionsFor(opts.userId, opts.botId);
+  const allOverlaySkills = [
+    ...(opts.overlaySkill ? [opts.overlaySkill] : []),
+    ...(opts.overlaySkills ?? []),
+  ];
   const overlayParts: string[] = [baseInstructions];
   if (opts.overlayInstructions) {
     overlayParts.push(`\n## [SHADOW EVAL CANDIDATE INSTRUCTIONS]\n${opts.overlayInstructions}`);
   }
-  if (opts.overlaySkill) {
+  for (const sk of allOverlaySkills) {
     overlayParts.push(
-      `\n## [SHADOW EVAL CANDIDATE SKILL: ${opts.overlaySkill.name}]\n` +
-        `${opts.overlaySkill.description ? `_${opts.overlaySkill.description}_\n` : ''}${opts.overlaySkill.body}`,
+      `\n## [SHADOW EVAL CANDIDATE SKILL: ${sk.name}]\n` +
+        `${sk.description ? `_${sk.description}_\n` : ''}${sk.body}`,
     );
   }
   const shadowSystemPrefix = overlayParts.join('\n');
@@ -309,14 +314,15 @@ export async function runShadowReplayEval(opts: {
               simulatedActions.push(sim.action);
               return { status: 'done', output: sim.modelOutput, summary: `Simulated ${call.name}`, durationMs: Date.now() - t0, taintLevel: 0 };
             }
-            // Allow strictly read-only tools (plus read_skill serving candidate overlay!)
-            if (call.name === 'read_skill' && opts.overlaySkill) {
+            // Allow strictly read-only tools (plus read_skill serving candidate overlays!)
+            if (call.name === 'read_skill' && allOverlaySkills.length) {
               const lookup = String((call.args as any)?.name ?? (call.args as any)?.skill_id ?? '').toLowerCase();
-              if (lookup && opts.overlaySkill.name.toLowerCase() === lookup) {
+              const matched = lookup ? allOverlaySkills.find((s) => s.name.toLowerCase() === lookup) : undefined;
+              if (matched) {
                 return {
                   status: 'done',
-                  output: JSON.stringify({ ok: true, skill: { ...opts.overlaySkill, shadowCandidate: true } }),
-                  summary: `Read candidate skill ${opts.overlaySkill.name}`,
+                  output: JSON.stringify({ ok: true, skill: { ...matched, shadowCandidate: true } }),
+                  summary: `Read candidate skill ${matched.name}`,
                   durationMs: Date.now() - t0,
                   taintLevel: 0,
                 };

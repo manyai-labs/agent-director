@@ -2,6 +2,7 @@ import type {
   Bot,
   BotScorecard,
   CatalogBot,
+  CatalogUpdateCheck,
   ComputerState,
   DelegationRecord,
   EngineInfo,
@@ -529,6 +530,29 @@ export const configApi = {
       `/catalog/publish/${encodeURIComponent(botId)}`,
       body,
     ),
+  checkCatalogUpdate: (botId: string) =>
+    req<{ update: CatalogUpdateCheck }>('GET', `/catalog/updates/${encodeURIComponent(botId)}`),
+  shadowReplayCatalogUpdate: (botId: string, maxRuns = 3) =>
+    req<{ ok: boolean; update?: CatalogUpdateCheck; report?: ShadowReplayReport; error?: string }>(
+      'POST',
+      `/catalog/updates/${encodeURIComponent(botId)}/shadow-replay`,
+      { maxRuns },
+    ),
+  applyCatalogUpdate: (botId: string) =>
+    req<{
+      ok: boolean;
+      bot?: Bot;
+      applied?: {
+        version: string;
+        instructionsUpdated: boolean;
+        skillsAdded: number;
+        skillsUpdated: number;
+        routinesStaged: number;
+        toolsAdded: string[];
+        assignedMcpServers: number;
+      };
+      error?: string;
+    }>('POST', `/catalog/updates/${encodeURIComponent(botId)}/apply`, {}),
 
   dryRunRoutine: (id: string) => req<{ ok: true; routineId: string; mode: 'dry_run' }>('POST', `/routines/${encodeURIComponent(id)}/dry-run`, {}),
   activateRoutine: (id: string, skipDryRun = false) =>

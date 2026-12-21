@@ -37,23 +37,25 @@ Give each teammate a role, connect the apps it needs, and supervise its work fro
 
 | | |
 |---|---|
-| **Zero-vendor local boot** | Runs out of the box with Node 22 + SQLite WAL + one model credential. Docker, Ali Memory, Composio, xAI, OpenAI Voice, and E2B are all optional feature flags. |
+| **Zero-vendor local boot** | Runs out of the box with Node 22 + SQLite WAL + one model credential. Docker, Ali Memory, Composio, External MCP, xAI, OpenAI Voice, and E2B are all optional feature flags. |
 | **Multi-provider runtimes** | Native `DirectApiRuntime` (Anthropic, OpenAI, Venice AI, MiniMax OAuth/API, xAI, Gemini, OpenRouter, DeepSeek, Ollama/vLLM/Custom) plus single-owner `SubscriptionCliRuntime` (`claude` / `codex` CLI) with automatic quota fallback. |
-| **3-tier sandboxed compute** | Start at **Tier 1 Headless** (0 MB browser RAM), escalate on demand to **Tier 2 Chromium CDP** (~300 MB container with live screencast & co-driving) or **Tier 3 Full X11 Desktop** (VNC), or plug in **E2B** cloud desktops. |
-| **Honest consent & taint lattice** | Unified `PolicyBroker` with per-bot RBAC, 4-level provenance taint tracking, untruncated ApprovalCards, editable DraftCards, glob & Full Auto presets, and crash-safe durable `RunEngine` checkpoints. |
+| **Outbound MCP & 1-click Bot Directory** | Connect any Streamable HTTP MCP server (`ssrfSafeFetch` + `AuthVault` + `PolicyBroker`), cursor-sync live templates from `botdirectory.ai` or local `bots/*.md` into SQLite FTS5, lint & hire teammates in one click, check for upstream updates, and export or publish secret-redacted `bots/*.md` + `SKILL.md` contracts with Verified Run Receipts. |
+| **Multi-bot orchestration & Scout Director** | Parallel `delegate_task` fan-out/fan-in with symlink-safe read-only workspace inbox handoffs and taint propagation, plus primary-only Director Scout tools (`search_directory`, `hire_directory_bot`, `configure_bot_tools`, `inspect_fleet_health`) and progressive on-demand `read_skill` disclosure. |
+| **3-tier sandboxed compute** | Start at **Tier 1 Headless** (0 MB browser RAM), escalate on demand to **Tier 2 Chromium CDP** (~300 MB container with live screencast & co-driving) or **Tier 3 Full X11 Desktop** (VNC) with per-bot egress domain allowlists, or plug in **E2B** cloud desktops. |
+| **Honest consent, dry-runs & per-bot governance** | Unified `PolicyBroker` with per-bot RBAC, 4-level provenance taint tracking, per-bot daily/monthly USD caps & toolkit scoping, untruncated ApprovalCards, editable DraftCards, mandatory **Supervised Dry-Run Gate** (`DryRunCard`) for staged routines, and automatic 3-failure **circuit breakers** with 1-click Director self-healing. |
 | **Cognitive memory & self-evolution** | Optional **Ali Memory** cortex over loopback HTTP (cached prefix briefs, temporal graph, Morning Digests, Attention Inbox ratification, skill evolution) with automatic embedded SQLite fallback. |
 | **Voice & Executive Standup** | Two-way realtime voice, TTS preview, and dictation via **OpenAI Realtime API** or **xAI**, plus a one-click morning standup that triages approvals and memory drafts by voice. |
-| **DVR, CDP skills & blueprints** | Scrubbable DVR turn replay & fork-from-step, CDP demonstration-to-skill compiler, out-of-band signed-POST notifications (VAPID Web Push, Telegram, Slack, Webhook), and secret-free `.bot.yaml` teammate blueprints. |
+| **DVR Eval Twin, CDP skills & blueprints** | Scrubbable DVR turn replay & fork-from-step, **DVR Shadow-Replay Eval Twin** for zero-mutation testing of skill evolutions and upstream template upgrades, live Fleet Reliability Scorecards, CDP demonstration-to-skill compiler, out-of-band signed-POST notifications (VAPID Web Push, Telegram, Slack, Webhook), and secret-free `.bot.yaml` / `bots/*.md` teammate contracts. |
 
 ## How it fits together
 
 ```mermaid
 flowchart LR
-  UI["Web Workbench (React · Vite · Tailwind v4)<br/>Chat · Live Steer · Tasks & Inbox · Artifacts · CDP/VNC · Voice"] <-->|"HTTP · Delta SSE · WS"| CP["Control Plane (Node 22 · Hono · SQLite WAL + FTS5)<br/>AuthVault · RunEngine · PolicyBroker · Routines · Push"]
+  UI["Web Workbench (React · Vite · Tailwind v4)<br/>Chat · Directory · Fleet Scorecards · Approvals & Eval Twin · CDP/VNC · Voice"] <-->|"HTTP · Delta SSE · WS"| CP["Control Plane (Node 22 · Hono · SQLite WAL + FTS5)<br/>AuthVault · RunEngine · PolicyBroker · Dry-Run · Delegations · Catalog"]
   CP --> RT["Agent Runtimes<br/>DirectApiRuntime · SubscriptionCliRuntime"]
-  CP --> CMP["3-Tier Compute<br/>Headless · Docker CDP · Docker X11 · E2B"]
+  CP --> CMP["3-Tier Compute & Egress<br/>Headless · Rootless Docker CDP/X11 · Per-Bot Egress Proxy · E2B"]
   CP --> MEM["Memory<br/>Ali Memory (Loopback HTTP) · SQLite Fallback"]
-  CP --> EXT["Optional Integrations<br/>Composio Apps · OpenAI/xAI Voice · Web Push"]
+  CP --> EXT["Integrations<br/>Outbound MCP · BotDirectory Sync · Composio · OpenAI/xAI Voice · Push"]
 ```
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full subsystem breakdown, trust boundaries, and data model.

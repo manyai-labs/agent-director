@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, now } from '../db.js';
@@ -6,10 +7,11 @@ import { hub } from '../lib/hub.js';
 import { ssrfSafeFetch, validateExternalUrl } from '../lib/vault.js';
 import { connectedToolkits, hasComposio } from '../composio.js';
 import { createBot, UserError } from '../bots.js';
-import { listMcpServers, setBotMcpServerIds } from '../mcp/client.js';
+import { getBotMcpServerIds, listMcpServers, setBotMcpServerIds } from '../mcp/client.js';
 import { recordAudit } from '../policy/broker.js';
-import { appendRow, describeCron, getBot } from '../store.js';
-import type { Bot, CatalogBot } from '../types.js';
+import { runShadowReplayEval, type ShadowReplayReport } from '../runtime/eval-twin.js';
+import { appendRow, describeCron, getBot, getBotRow } from '../store.js';
+import type { Bot, CatalogBot, CatalogUpdateCheck } from '../types.js';
 import {
   compileMarkdownToBlueprint,
   exportBotMarkdownBundle,
@@ -682,6 +684,12 @@ export function hireMarkdownBot(
   };
 }
 
+export function catalogTemplateVersion(row: { body: string; added_at?: string | null }): string {
+  const hash = crypto.createHash('sha256').update(String(row.body ?? '')).digest('hex').slice(0, 12);
+  const stamp = typeof row.added_at === 'string' && row.added_at.trim() ? row.added_at.trim() : 'v1';
+  return `${stamp}@${hash}`;
+}
+
 export async function hireCatalogBotBySlug(
   userId: string,
   slug: string,
@@ -702,10 +710,305 @@ export async function hireCatalogBotBySlug(
     computeTier: opts.computeTier,
     maxDailySpendUsd: opts.maxDailySpendUsd,
     sourceCatalogSlug: row.slug,
-    sourceCatalogVersion: row.added_at ?? String(row.updated_at),
+    sourceCatalogVersion: catalogTemplateVersion(row),
     actor: opts.actor,
     actorBotId: opts.actorBotId,
   });
+}
+
+function loadUpstreamDiffForBot(userId: string, botId: string) {
+  const bot = getBotRow(botId);
+  if (!bot || bot.user_id !== userId || bot.kind === 'room') return null;
+
+  const slug = typeof bot.source_catalog_slug === 'string' && bot.source_catalog_slug.trim()
+    ? bot.source_catalog_slug.trim().toLowerCase()
+    : null;
+  if (!slug) {
+    return {
+      bot,
+      check: {
+        hasSource: false,
+        slug: null,
+        installedVersion: bot.source_catalog_version ?? null,
+        upstreamVersion: null,
+        updateAvailable: false,
+      } satisfies CatalogUpdateCheck,
+      catalogRow: null,
+      compiled: null,
+      skillsToAdd: [] as { name: string; description: string; content: string }[],
+      skillsToUpdate: [] as { id: string; name: string; description: string; content: string }[],
+      routinesToAdd: [] as { name: string; schedule: string; prompt: string }[],
+      toolsToAdd: [] as string[],
+    };
+  }
+
+  ensureStarterCatalogSeeded();
+  const catalogRow = db.prepare('SELECT * FROM catalog_bots WHERE slug=?').get(slug) as any;
+  if (!catalogRow) {
+    return {
+      bot,
+      check: {
+        hasSource: true,
+        slug,
+        installedVersion: bot.source_catalog_version ?? null,
+        upstreamVersion: null,
+        updateAvailable: false,
+        missingFromCatalog: true,
+      } satisfies CatalogUpdateCheck,
+      catalogRow: null,
+      compiled: null,
+      skillsToAdd: [],
+      skillsToUpdate: [],
+      routinesToAdd: [],
+      toolsToAdd: [],
+    };
+  }
+
+  const compiled = compileMarkdownToBlueprint(String(catalogRow.body ?? ''), {
+    slug: String(catalogRow.slug),
+    name: String(catalogRow.name),
+    category: String(catalogRow.category ?? ''),
+    description: String(catalogRow.description ?? ''),
+  });
+  const upstreamVersion = catalogTemplateVersion(catalogRow);
+  const installedVersion = typeof bot.source_catalog_version === 'string' ? bot.source_catalog_version : null;
+
+  const curInstr = String(bot.instructions ?? '').trim();
+  const nextInstr = String(compiled.blueprint.bot.instructions ?? '').trim();
+  const instructionsChanged = curInstr !== nextInstr;
+
+  const existingSkills = db
+    .prepare('SELECT id, name, description, body FROM skills WHERE bot_id=?')
+    .all(bot.id) as { id: string; name: string; description: string; body: string }[];
+  const skillByLower = new Map(existingSkills.map((s) => [s.name.toLowerCase(), s]));
+
+  const skillsToAdd: { name: string; description: string; content: string }[] = [];
+  const skillsToUpdate: { id: string; name: string; description: string; content: string }[] = [];
+  for (const s of compiled.blueprint.skills) {
+    const existing = skillByLower.get(s.name.toLowerCase());
+    if (!existing) {
+      skillsToAdd.push(s);
+    } else if (existing.body.trim() !== s.content.trim() || existing.description.trim() !== s.description.trim()) {
+      skillsToUpdate.push({ id: existing.id, ...s });
+    }
+  }
+
+  const existingRoutines = db
+    .prepare('SELECT name, schedule FROM routines WHERE bot_id=?')
+    .all(bot.id) as { name: string; schedule: string }[];
+  const routineNames = new Set(existingRoutines.map((r) => r.name.toLowerCase()));
+  const routinesToAdd = compiled.blueprint.routines.filter((r) => !routineNames.has(r.name.toLowerCase()));
+
+  let currentToolkits: string[] = [];
+  if (bot.allowed_toolkits_json) {
+    try {
+      const parsed = JSON.parse(bot.allowed_toolkits_json);
+      if (Array.isArray(parsed)) currentToolkits = parsed.map((t: any) => String(t).toLowerCase());
+    } catch { /* ignore */ }
+  }
+  const curToolkitSet = new Set(currentToolkits);
+  const toolsToAdd = currentToolkits.length
+    ? compiled.requiredTools.filter((t) => !curToolkitSet.has(t.toLowerCase()))
+    : [];
+
+  const hasContentDiff =
+    instructionsChanged ||
+    skillsToAdd.length > 0 ||
+    skillsToUpdate.length > 0 ||
+    routinesToAdd.length > 0 ||
+    toolsToAdd.length > 0;
+  const updateAvailable = installedVersion !== upstreamVersion && hasContentDiff;
+
+  return {
+    bot,
+    catalogRow,
+    compiled,
+    skillsToAdd,
+    skillsToUpdate,
+    routinesToAdd,
+    toolsToAdd,
+    check: {
+      hasSource: true,
+      slug,
+      installedVersion,
+      upstreamVersion,
+      updateAvailable,
+      upstreamName: String(catalogRow.name),
+      upstreamUpdatedAt: Number(catalogRow.updated_at ?? 0),
+      lint: compiled.lint,
+      diff: {
+        instructionsChanged,
+        currentInstructionsPreview: curInstr.slice(0, 400),
+        upstreamInstructionsPreview: nextInstr.slice(0, 400),
+        skillsAdded: skillsToAdd.map((s) => s.name),
+        skillsUpdated: skillsToUpdate.map((s) => s.name),
+        routinesAdded: routinesToAdd.map((r) => r.name),
+        toolsAdded: toolsToAdd,
+      },
+    } satisfies CatalogUpdateCheck,
+  };
+}
+
+export function checkBotCatalogUpdate(userId: string, botId: string): CatalogUpdateCheck | null {
+  const ctx = loadUpstreamDiffForBot(userId, botId);
+  return ctx ? ctx.check : null;
+}
+
+export async function shadowReplayBotCatalogUpdate(
+  userId: string,
+  botId: string,
+  maxRuns = 3,
+): Promise<{ update: CatalogUpdateCheck; report: ShadowReplayReport }> {
+  const ctx = loadUpstreamDiffForBot(userId, botId);
+  if (!ctx) throw new UserError('Bot not found.');
+  if (!ctx.check.hasSource || !ctx.compiled) {
+    throw new UserError('This bot is not linked to an upstream directory template.');
+  }
+  const overlaySkills = [
+    ...ctx.skillsToAdd.map((s) => ({ name: s.name, description: s.description, body: s.content })),
+    ...ctx.skillsToUpdate.map((s) => ({ name: s.name, description: s.description, body: s.content })),
+  ];
+  const report = await runShadowReplayEval({
+    userId,
+    botId,
+    candidateLabel: `catalog upgrade: ${ctx.check.slug} → ${ctx.check.upstreamVersion}`,
+    overlayInstructions: ctx.check.diff?.instructionsChanged
+      ? ctx.compiled.blueprint.bot.instructions
+      : undefined,
+    overlaySkills: overlaySkills.length ? overlaySkills : undefined,
+    maxRuns,
+  });
+  return { update: ctx.check, report };
+}
+
+/**
+ * Apply an upstream directory template upgrade with full supply-chain clamps:
+ * - Updates instructions, description, and `source_catalog_version`.
+ * - Adds/updates skills (bumping version, `source='blueprint'`).
+ * - Any newly added routines start clamped in `dry_run_pending` (`enabled=0`).
+ */
+export function applyBotCatalogUpdate(userId: string, botId: string): {
+  bot: Bot;
+  applied: {
+    version: string;
+    instructionsUpdated: boolean;
+    skillsAdded: number;
+    skillsUpdated: number;
+    routinesStaged: number;
+    toolsAdded: string[];
+    assignedMcpServers: number;
+  };
+} {
+  const ctx = loadUpstreamDiffForBot(userId, botId);
+  if (!ctx) throw new UserError('Bot not found.');
+  if (!ctx.check.hasSource || !ctx.compiled || !ctx.check.upstreamVersion) {
+    throw new UserError('This bot does not have an upstream directory template available.');
+  }
+
+  const ts = now();
+  const nextToolkits =
+    ctx.toolsToAdd.length && ctx.bot.allowed_toolkits_json
+      ? (() => {
+          try {
+            const cur = JSON.parse(ctx.bot.allowed_toolkits_json);
+            if (Array.isArray(cur)) {
+              return JSON.stringify([...new Set([...cur.map((t: any) => String(t).toLowerCase()), ...ctx.toolsToAdd])]);
+            }
+          } catch { /* ignore */ }
+          return ctx.bot.allowed_toolkits_json;
+        })()
+      : ctx.bot.allowed_toolkits_json;
+
+  db.prepare(
+    `UPDATE bots
+     SET instructions=?, description=?, allowed_toolkits_json=?, source_catalog_version=?, updated_at=?
+     WHERE id=?`,
+  ).run(
+    ctx.compiled.blueprint.bot.instructions.slice(0, 20_000),
+    (ctx.compiled.blueprint.bot.description || ctx.bot.description || '').slice(0, 1000),
+    nextToolkits,
+    ctx.check.upstreamVersion,
+    ts,
+    botId,
+  );
+
+  for (const s of ctx.skillsToAdd) {
+    db.prepare(
+      'INSERT INTO skills(id,bot_id,name,description,body,version,source,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?)',
+    ).run(newId('skl'), botId, s.name, s.description, s.content, 'blueprint', ts, ts);
+  }
+  for (const s of ctx.skillsToUpdate) {
+    db.prepare(
+      'UPDATE skills SET description=?, body=?, version=COALESCE(version,1)+1, source=?, updated_at=? WHERE id=? AND bot_id=?',
+    ).run(s.description, s.content, 'blueprint', ts, s.id, botId);
+  }
+
+  for (const r of ctx.routinesToAdd) {
+    const rtId = newId('rt');
+    db.prepare(
+      `INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,lifecycle_state,consecutive_failures,created_at)
+       VALUES (?,?,?,?,?,?,0,'dry_run_pending',0,?)`,
+    ).run(rtId, botId, r.name, r.prompt, r.schedule, 'UTC', ts);
+    appendRow(botId, 'event', {
+      type: 'event',
+      event: 'routine-created',
+      text: `Upgrade staged routine (Dry-Run Required): ${r.name} · ${describeCron(r.schedule)}`,
+      ref: rtId,
+    });
+  }
+
+  let assignedMcpServers = 0;
+  if (ctx.compiled.requiredMcp.length) {
+    const existingIds = new Set(getBotMcpServerIds(botId));
+    const matched = listMcpServers(userId)
+      .filter((m) => m.status === 'active' && ctx.compiled!.requiredMcp.includes(m.slug.toLowerCase()) && !existingIds.has(m.id))
+      .map((m) => m.id);
+    if (matched.length) {
+      setBotMcpServerIds(userId, botId, [...existingIds, ...matched]);
+      assignedMcpServers = matched.length;
+    }
+  }
+
+  appendRow(botId, 'notice', {
+    type: 'notice',
+    tone: 'info',
+    text: `Upgraded from directory template "${ctx.check.slug}" (${ctx.check.upstreamVersion}).` +
+      (ctx.routinesToAdd.length ? ` ${ctx.routinesToAdd.length} new routine(s) staged in Dry-Run Required mode.` : ''),
+  });
+
+  recordAudit({
+    userId,
+    botId,
+    actor: 'user',
+    action: 'catalog:upgrade',
+    detail: {
+      slug: ctx.check.slug,
+      fromVersion: ctx.check.installedVersion,
+      toVersion: ctx.check.upstreamVersion,
+      instructionsUpdated: Boolean(ctx.check.diff?.instructionsChanged),
+      skillsAdded: ctx.skillsToAdd.length,
+      skillsUpdated: ctx.skillsToUpdate.length,
+      routinesStaged: ctx.routinesToAdd.length,
+      toolsAdded: ctx.toolsToAdd,
+    },
+  });
+
+  hub.emit(userId, { type: 'roster' });
+  if (ctx.skillsToAdd.length || ctx.skillsToUpdate.length) hub.emit(userId, { type: 'skills', botId });
+  if (ctx.routinesToAdd.length) hub.emit(userId, { type: 'routines', botId });
+
+  return {
+    bot: getBot(botId)!,
+    applied: {
+      version: ctx.check.upstreamVersion,
+      instructionsUpdated: Boolean(ctx.check.diff?.instructionsChanged),
+      skillsAdded: ctx.skillsToAdd.length,
+      skillsUpdated: ctx.skillsToUpdate.length,
+      routinesStaged: ctx.routinesToAdd.length,
+      toolsAdded: ctx.toolsToAdd,
+      assignedMcpServers,
+    },
+  };
 }
 
 /** Publish a secret-redacted `bots/<slug>.md` to botdirectory.ai or return the Git-ready bundle. */

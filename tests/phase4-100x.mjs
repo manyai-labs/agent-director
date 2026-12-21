@@ -628,6 +628,94 @@ try {
     assert.equal(healDispatched.length, 1);
     assert.ok(healDispatched[0].trig.text.includes('Director Self-Heal Request'));
   });
+
+  // 10. Upstream Catalog Update Check + Shadow Replay Eval + Supply-Chain-Clamped Apply + Publish Export
+  await test('Upstream catalog update checker detects changes, runs zero-mutation Shadow Replay, applies with dry-run clamp & publishes', async () => {
+    const hired = await catalogSync.hireCatalogBotBySlug(userId, 'local-sre', { customName: 'SRE Guard' });
+    assert.equal(hired.bot.sourceCatalogSlug, 'local-sre');
+
+    // Immediately after hiring, no update should be flagged
+    const freshCheck = catalogSync.checkBotCatalogUpdate(userId, hired.bot.id);
+    assert.equal(freshCheck.hasSource, true);
+    assert.equal(freshCheck.updateAvailable, false);
+
+    // Seed a completed baseline DVR run on SRE Guard so Shadow Replay has a baseline
+    db.prepare("UPDATE bots SET provider='venice', model='llama-3.3-70b', auth_preference='api_key_only' WHERE id=?").run(hired.bot.id);
+    const ts = now();
+    db.prepare("INSERT INTO runs(id,bot_id,user_id,trigger_kind,runtime_id,status,cost_usd,steps,started_at,finished_at) VALUES (?,?,?,'user','direct-api','completed',0.01,1,?,?)")
+      .run('run_pr_base_1', hired.bot.id, userId, ts - 3000, ts - 2000);
+    db.prepare("INSERT INTO run_steps(id,run_id,seq,call_id,tool_name,args_json,dispatch_state,created_at) VALUES (?,?,1,'c1','list_files','{}','completed',?)")
+      .run('stp_pr_1', 'run_pr_base_1', ts - 2500);
+    saveRunSnapshot('run_pr_base_1', [{ role: 'user', content: 'Audit production SLOs' }], 0);
+
+    // Simulate upstream catalog template update adding instructions, a frontmatter skill, a new routine name & notion tool
+    const updatedBody = `---
+name: Local SRE Sentinel
+role: Reliability Engineer
+category: Engineering
+required_tools: [github, slack, notion]
+routine_name: Weekly SLO Audit
+schedule: "0 11 * * 1-5"
+skills:
+  - name: Security Checklist
+    description: Verify security posture before shipping
+    content: Verify auth, SQL parameterization, and SSRF protections before approving.
+---
+Monitor production SLOs, verify SQL parameterization, and draft incident summaries with Notion runbooks.
+`;
+    db.prepare('UPDATE catalog_bots SET body=?, updated_at=? WHERE slug=?').run(updatedBody, ts + 1000, 'local-sre');
+
+    const updCheck = catalogSync.checkBotCatalogUpdate(userId, hired.bot.id);
+    assert.equal(updCheck.updateAvailable, true);
+    assert.equal(updCheck.diff.instructionsChanged, true);
+    assert.ok(updCheck.diff.skillsAdded.includes('Security Checklist'));
+    assert.ok(updCheck.diff.routinesAdded.includes('Weekly SLO Audit'));
+    assert.ok(updCheck.diff.toolsAdded.includes('notion'));
+
+    // Run Shadow Replay against the upstream candidate (must NOT mutate live instructions/skills/routines)
+    engine.configureRuntimes({
+      direct: {
+        id: 'direct-api',
+        async listModels() { return []; },
+        async *runSegment(req) {
+          assert.ok(req.systemPrefix.includes('SHADOW EVAL CANDIDATE INSTRUCTIONS'));
+          assert.ok(req.systemPrefix.includes('SHADOW EVAL CANDIDATE SKILL: Security Checklist'));
+          await req.executeTool({ callId: 'u1', name: 'list_files', args: {}, step: 0 });
+          yield { type: 'usage', provider: 'venice', model: 'llama-3.3-70b', inputTokens: 90, outputTokens: 25, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.004 };
+          yield { type: 'completed', finalText: 'Upgrade shadow ok' };
+        },
+      },
+    });
+    const replayRes = await catalogSync.shadowReplayBotCatalogUpdate(userId, hired.bot.id, 3);
+    assert.equal(replayRes.report.replayedTurns, 1);
+    assert.equal(replayRes.report.overallVerdict, 'pass');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM skills WHERE bot_id=?').get(hired.bot.id).n, 0, 'Shadow replay must not persist upgraded skills');
+
+    // Apply upgrade -> instructions/skills/tools updated, newly staged routine clamped to dry_run_pending/enabled=0
+    const applied = catalogSync.applyBotCatalogUpdate(userId, hired.bot.id);
+    assert.equal(applied.applied.instructionsUpdated, true);
+    assert.equal(applied.applied.skillsAdded, 1);
+    assert.equal(applied.applied.routinesStaged, 1);
+    assert.ok(applied.bot.instructions.includes('SQL parameterization'));
+    assert.ok(applied.bot.allowedToolkits.includes('notion'));
+    const stagedRt = db.prepare("SELECT enabled, lifecycle_state FROM routines WHERE bot_id=? AND name='Weekly SLO Audit'").get(hired.bot.id);
+    assert.equal(stagedRt.enabled, 0, 'Upgraded routine MUST start disabled');
+    assert.equal(stagedRt.lifecycle_state, 'dry_run_pending', 'Upgraded routine MUST start dry_run_pending');
+
+    // Post-apply check must be up to date
+    const afterCheck = catalogSync.checkBotCatalogUpdate(userId, hired.bot.id);
+    assert.equal(afterCheck.updateAvailable, false);
+
+    // Publish export mode includes secret-redacted Verified Run Receipt
+    const receipt = evalTwin.buildVerifiedReceiptMarkdown(hired.bot.id, 30);
+    const pub = await catalogSync.publishBotToDirectory(userId, hired.bot.id, {
+      mode: 'export',
+      category: 'Engineering',
+      receiptMarkdown: receipt,
+    });
+    assert.equal(pub.ok, true);
+    assert.ok(pub.bundle.botMarkdown.includes('Verified Run Receipt'));
+  });
 } finally {
   mockServer.close();
   try { db.close(); } catch { /* ignore */ }

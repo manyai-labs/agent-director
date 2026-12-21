@@ -489,9 +489,9 @@ try {
       await appSet.getByRole('button', { name: 'Disable' }).first().click();
       await appSet.getByRole('button', { name: 'Enable' }).first().waitFor({ timeout: 5000 });
 
-      // Models drawer/panel
+      // Models drawer/panel (live provider fetch falls back to curated catalog after HTTP timeout)
       await appSet.getByRole('button', { name: 'Models' }).first().click();
-      await appSet.getByText(/grok-4\.7/i).waitFor({ timeout: 5000 });
+      await appSet.getByText(/grok-4\.7/i).waitFor({ timeout: 12000 });
       await appSet.getByRole('button', { name: 'Hide models' }).click();
 
       // Remove via ConfirmButton (first click arms, second click deletes)
@@ -911,6 +911,7 @@ routines:
     await page.locator('.create-modal').getByRole('tab', { name: 'Directory' }).click();
     await page.locator('.create-modal').getByText('Inbox Triage Chief').waitFor({ timeout: 5000 });
     await page.locator('.create-modal input[aria-label="Search bot directory"]').fill('PR & Release');
+    await page.locator('.create-modal').getByText('Inbox Triage Chief').waitFor({ state: 'detached', timeout: 5000 });
     await page.locator('.create-modal').getByText('PR & Release Scout').waitFor({ timeout: 5000 });
     await page.locator('.create-modal').getByRole('button', { name: 'Hire' }).first().click();
     await page.locator('.create-modal').getByText('Blueprint Imported').waitFor({ timeout: 5000 });
@@ -918,12 +919,32 @@ routines:
     await page.locator('.create-modal').getByRole('button', { name: 'Done / Open Bot' }).click();
     await page.waitForSelector('.create-modal', { state: 'detached', timeout: 5000 });
 
-    // 2. Hired bot -> Bot Settings -> Routines shows Dry-Run Required badge & Run Dry-Run button; Permissions shows Per-Bot Governance
+    // 2. Hired bot -> Bot Settings -> General (Publish to Directory + Upstream Template Update), Routines & Permissions
     await page.locator('.chat__pill').click();
     await page.getByRole('menuitem', { name: 'Bot settings' }).click();
     const botModal = page.locator('.bot-settings');
     await botModal.waitFor({ timeout: 5000 });
     const nav = botModal.locator('.cfg-nav');
+
+    // 2a. General tab -> Publish to Directory panel (export/copy Git-ready bots/*.md)
+    await botModal.getByRole('button', { name: 'Publish to Directory' }).click();
+    const pubPanel = botModal.locator('[data-testid="publish-directory-panel"]');
+    await pubPanel.waitFor({ timeout: 3000 });
+    await pubPanel.getByRole('button', { name: /Copy Git-ready bots\/\*\.md/i }).click();
+    await pubPanel.getByText(/Verified Run Receipt/i).waitFor({ timeout: 5000 });
+    await botModal.getByRole('button', { name: 'Close Publish' }).click();
+
+    // 2b. Upstream template update checker -> simulate upstream template change -> Check updates -> Apply upgrade
+    const updateRow = botModal.locator('[data-testid="catalog-update-row"]');
+    await updateRow.waitFor({ timeout: 5000 });
+    await updateRow.getByText('Up to date').waitFor({ timeout: 5000 });
+    db.prepare("UPDATE catalog_bots SET body = body || '\n\n## Release Gate\nConfirm npm audit reports zero vulnerabilities before tagging.\n', updated_at = ? WHERE slug = 'github-pr-release-scout'")
+      .run(Date.now() + 5000);
+    await updateRow.getByRole('button', { name: 'Check updates' }).click();
+    await updateRow.getByText('Update available').waitFor({ timeout: 5000 });
+    await updateRow.getByRole('button', { name: 'Apply upgrade' }).click();
+    await updateRow.getByText('Up to date').waitFor({ timeout: 5000 });
+
     await nav.getByRole('button', { name: /^Routines/i }).click();
     await botModal.getByText('Dry-Run Required').first().waitFor({ timeout: 5000 });
     await botModal.getByRole('button', { name: 'Run Dry-Run' }).first().waitFor({ timeout: 3000 });

@@ -266,6 +266,30 @@ export interface CatalogBot {
   };
 }
 
+export interface CatalogUpdateCheck {
+  hasSource: boolean;
+  slug: string | null;
+  installedVersion: string | null;
+  upstreamVersion: string | null;
+  updateAvailable: boolean;
+  missingFromCatalog?: boolean;
+  upstreamName?: string;
+  upstreamUpdatedAt?: number;
+  lint?: {
+    severity: 'clean' | 'warn' | 'high_risk';
+    findings: { level: 'warn' | 'high_risk'; message: string }[];
+  };
+  diff?: {
+    instructionsChanged: boolean;
+    currentInstructionsPreview: string;
+    upstreamInstructionsPreview: string;
+    skillsAdded: string[];
+    skillsUpdated: string[];
+    routinesAdded: string[];
+    toolsAdded: string[];
+  };
+}
+
 export interface BotScorecard {
   botId: string;
   botName: string;
