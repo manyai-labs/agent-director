@@ -121,9 +121,48 @@ const BUILTIN_STARTER_BOTS: BuiltinTemplate[] = [
   },
 ];
 
+const LEGAL_CATALOG_BOTS_DIR = path.resolve(
+  new URL('../../../catalog/legal/bots', import.meta.url).pathname,
+);
+
+function seedLegalCatalogBots(stmt: { run: (...params: unknown[]) => unknown }, ts: number) {
+  if (!fs.existsSync(LEGAL_CATALOG_BOTS_DIR)) return;
+  const entries = fs
+    .readdirSync(LEGAL_CATALOG_BOTS_DIR)
+    .filter((f) => f.endsWith('.md'))
+    .sort();
+  for (const file of entries) {
+    const full = path.join(LEGAL_CATALOG_BOTS_DIR, file);
+    if (!fs.statSync(full).isFile()) continue;
+    const md = fs.readFileSync(full, 'utf8');
+    const slug = slugifyName(file.replace(/\.md$/i, ''));
+    const compiled = compileMarkdownToBlueprint(md, { slug, category: 'Legal' });
+    stmt.run(
+      slug,
+      'legal-builtin',
+      compiled.blueprint.bot.name,
+      compiled.category || 'Legal',
+      compiled.blueprint.bot.description,
+      md.slice(0, 24_000),
+      JSON.stringify({
+        schedule: compiled.schedule,
+        max_daily_spend_usd: compiled.maxDailySpendUsd,
+      }),
+      JSON.stringify(compiled.requiredTools),
+      JSON.stringify(compiled.requiredMcp),
+      0,
+      5.0,
+      0,
+      'Legal Workbench',
+      null,
+      '2026-12-24',
+      ts,
+      null,
+    );
+  }
+}
+
 export function ensureStarterCatalogSeeded() {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM catalog_bots').get() as { n: number };
-  if (row.n > 0) return;
   const ts = now();
   const stmt = db.prepare(
     `INSERT OR IGNORE INTO catalog_bots(
@@ -132,30 +171,45 @@ export function ensureStarterCatalogSeeded() {
        author, source_url, added_at, updated_at, raw_json
      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
-  db.transaction(() => {
-    for (const b of BUILTIN_STARTER_BOTS) {
-      const compiled = compileMarkdownToBlueprint(b.body, { slug: b.slug, name: b.name, category: b.category, description: b.description });
-      stmt.run(
-        b.slug,
-        'builtin',
-        b.name,
-        b.category,
-        b.description,
-        b.body,
-        JSON.stringify({ schedule: compiled.schedule, max_daily_spend_usd: compiled.maxDailySpendUsd }),
-        JSON.stringify(b.requiredTools),
-        JSON.stringify(compiled.requiredMcp),
-        b.worksCount,
-        b.ratingAvg,
-        b.ratingCount,
-        'Chief of Staff',
-        null,
-        '2026-12-20',
-        ts,
-        null,
-      );
-    }
-  })();
+  const totalRow = db.prepare('SELECT COUNT(*) AS n FROM catalog_bots').get() as { n: number };
+  const legalRow = db
+    .prepare("SELECT COUNT(*) AS n FROM catalog_bots WHERE source='legal-builtin'")
+    .get() as { n: number };
+
+  if (totalRow.n === 0 || legalRow.n === 0) {
+    db.transaction(() => {
+      if (totalRow.n === 0) {
+        for (const b of BUILTIN_STARTER_BOTS) {
+          const compiled = compileMarkdownToBlueprint(b.body, {
+            slug: b.slug,
+            name: b.name,
+            category: b.category,
+            description: b.description,
+          });
+          stmt.run(
+            b.slug,
+            'builtin',
+            b.name,
+            b.category,
+            b.description,
+            b.body,
+            JSON.stringify({ schedule: compiled.schedule, max_daily_spend_usd: compiled.maxDailySpendUsd }),
+            JSON.stringify(b.requiredTools),
+            JSON.stringify(compiled.requiredMcp),
+            b.worksCount,
+            b.ratingAvg,
+            b.ratingCount,
+            'Chief of Staff',
+            null,
+            '2026-12-20',
+            ts,
+            null,
+          );
+        }
+      }
+      seedLegalCatalogBots(stmt, ts);
+    })();
+  }
 }
 
 function parseJsonArray(raw: string | null | undefined): string[] {

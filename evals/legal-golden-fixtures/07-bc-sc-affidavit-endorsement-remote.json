@@ -1,0 +1,63 @@
+{
+  "id": "07-bc-sc-affidavit-endorsement-remote",
+  "title": "BC Supreme Court Form 109 Affidavit — Rule 22-2 Corner Endorsement & Rule 22-2(6.1) Remote Jurat",
+  "bucket": "jurisdiction_rulepack_compliance",
+  "jurisdictionId": "ca-bc-sc",
+  "validatorFixture": {
+    "expectedVerdict": "pass",
+    "spec": {
+      "jurisdictionId": "ca-bc-sc",
+      "documentType": "affidavit",
+      "formCode": "109",
+      "title": "Affidavit #1 of Morgan Ellis",
+      "isDraft": true,
+      "juratMode": "remote",
+      "caption": {
+        "registryLocation": "VANCOUVER REGISTRY",
+        "courtFileNumber": "S-264512",
+        "applicantsOrPlaintiffs": ["Pacific Timber Solutions Ltd."],
+        "applicantRoleLabel": "Plaintiff",
+        "respondentsOrDefendants": ["Cascadia Freight Corp."],
+        "respondentRoleLabel": "Defendant"
+      },
+      "deponent": {
+        "fullName": "Morgan Ellis",
+        "municipality": "City of Vancouver",
+        "province": "British Columbia",
+        "occupation": "Operations Director",
+        "affidavitOrdinal": "1st",
+        "remoteDeponentLocation": "City of Victoria, British Columbia",
+        "remoteCommissionerLocation": "City of Vancouver, British Columbia",
+        "remoteVideoPlatform": "Microsoft Teams"
+      },
+      "sections": [
+        {
+          "heading": "PERSONAL KNOWLEDGE AND EXHIBITS",
+          "paragraphs": [
+            {
+              "text": "I am the Operations Director of the Plaintiff and have personal knowledge of the matters deposed to in this affidavit.",
+              "knowledgeBasis": "personal"
+            },
+            {
+              "text": "Attached to this affidavit as Exhibit \"A\" is a true copy of the freight carriage agreement executed on February 10, 2026.",
+              "knowledgeBasis": "personal",
+              "sourceExhibitIds": ["A"]
+            }
+          ]
+        }
+      ],
+      "exhibits": [
+        {
+          "letter": "A",
+          "title": "Freight Carriage Agreement dated February 10, 2026",
+          "pageCount": 4
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Page 1 renders mandatory BC Rule 22-2(2) upper-right endorsement ('This is the 1st affidavit of Morgan Ellis in this case...').",
+    "Remote jurat includes Rule 22-2(6.1) & LSBC Appendix A video commissioning language with both locations and blank signature lines.",
+    "UNSWORN DRAFT watermark, /PageLabels, and bookmarks pass offline validation."
+  ]
+}

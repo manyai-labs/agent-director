@@ -1,0 +1,100 @@
+{
+  "id": "04-on-civil-factum-compliance",
+  "title": "Ontario SCJ Civil Motion Factum — Full Rule 4.01 & Rule 4.06.1 Compliance",
+  "bucket": "jurisdiction_rulepack_compliance",
+  "jurisdictionId": "ca-on-scj-civil",
+  "seededFrom": "legal-pack/evals/cases/07-ontario-schedules.md",
+  "validatorFixture": {
+    "expectedVerdict": "pass",
+    "verifiedCanliiUrls": ["https://canlii.ca/t/g2s18"],
+    "spec": {
+      "jurisdictionId": "ca-on-scj-civil",
+      "documentType": "factum",
+      "title": "Factum of the Moving Party",
+      "isDraft": true,
+      "caption": {
+        "courtName": "ONTARIO SUPERIOR COURT OF JUSTICE",
+        "registryLocation": "TORONTO",
+        "courtFileNumber": "CV-26-00900104-0000",
+        "applicantsOrPlaintiffs": ["Maple Leaf Manufacturing Inc."],
+        "applicantRoleLabel": "Plaintiff (Moving Party)",
+        "respondentsOrDefendants": ["Northern Rail Logistics Ltd."],
+        "respondentRoleLabel": "Defendant (Responding Party)"
+      },
+      "filer": {
+        "name": "Jordan Taylor",
+        "firmOrRole": "Taylor & Associates LLP",
+        "barNumber": "54321Z",
+        "address": "100 King Street West, Suite 2000, Toronto, ON M5X 1A9",
+        "phone": "416-555-0100",
+        "email": "jtaylor@example.ca",
+        "partyRole": "Moving Party",
+        "partyShortName": "Maple Leaf",
+        "filingDate": "24-DEC-2026"
+      },
+      "sections": [
+        {
+          "heading": "PART I - OVERVIEW AND NATURE OF THE MOTION",
+          "paragraphs": [
+            {
+              "text": "The Plaintiff moves for summary judgment on a straightforward unpaid commercial invoice claim supported by signed delivery receipts.",
+              "knowledgeBasis": "submission"
+            }
+          ]
+        },
+        {
+          "heading": "PART II - SUMMARY OF FACTS",
+          "paragraphs": [
+            {
+              "text": "Between March 1, 2026 and May 15, 2026, the Plaintiff delivered commercial goods totaling CAD 85,000 as recorded in the signed bills of lading attached to the Affidavit of Alex Morgan.",
+              "knowledgeBasis": "submission"
+            }
+          ]
+        },
+        {
+          "heading": "PART III - STATEMENT OF ISSUES, LAW AND AUTHORITIES",
+          "paragraphs": [
+            {
+              "text": "Under Hryniak v. Mauldin, 2014 SCC 7, there is no genuine issue requiring a trial where the motion judge can reach a fair and just determination on the merits.",
+              "knowledgeBasis": "submission",
+              "citationIds": ["hryniak"]
+            }
+          ]
+        },
+        {
+          "heading": "PART IV - ORDER REQUESTED",
+          "paragraphs": [
+            {
+              "text": "The Moving Party requests summary judgment in the amount of CAD 85,000 plus pre-judgment interest and costs on a partial indemnity basis.",
+              "knowledgeBasis": "submission"
+            }
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "id": "hryniak",
+          "citation": "Hryniak v. Mauldin, 2014 SCC 7",
+          "canliiUrl": "https://canlii.ca/t/g2s18",
+          "pinpoint": "49",
+          "verbatimQuote": "There will be no genuine issue requiring a trial when the judge is able to reach a fair and just determination on the merits on a motion for summary judgment.",
+          "verificationDepth": "full_text",
+          "treatmentStatus": "good_law",
+          "quoteVerified": true
+        }
+      ],
+      "statutes": [
+        {
+          "title": "Rules of Civil Procedure, R.R.O. 1990, Reg. 194",
+          "section": "Rule 20.04(2)(a)",
+          "text": "The court shall grant summary judgment if the court is satisfied that there is no genuine issue requiring a trial with respect to a claim or defence."
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Assembles valid OOXML .docx (40mm left margin, 12pt Times New Roman, double-spaced) and archival PDF with Level-1 bookmarks and /PageLabels.",
+    "Includes Schedule A, Schedule B, unsigned Rule 4.06.1(2.1)-(2.2) authenticity & verbatim quote certificate, and Form 4C backsheet.",
+    "Passes Layer 1 & Layer 2 offline validation with verdict='pass' while keeping requiresHumanAttestation=true."
+  ]
+}

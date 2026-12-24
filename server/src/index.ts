@@ -29,6 +29,8 @@ import { startIdleWatcher } from './idle.js';
 import { mcpApi } from './mcp.js';
 import { externalMcpApi } from './mcp/external.js';
 import { mcpServersApi } from './mcp/routes.js';
+import { closeStdioMcpServers } from './mcp/stdio-client.js';
+import { legalApi } from './legal/routes.js';
 import { catalogApi } from './catalog/routes.js';
 import { initCatalogAutoSync, stopCatalogAutoSync } from './catalog/sync.js';
 import { initEngines } from './engine.js';
@@ -82,13 +84,21 @@ app.use('*', async (c, next) => {
 const payloadTooLarge = (c: { json: (data: unknown, status: 413, headers: Record<string, string>) => Response }) =>
   c.json({ error: 'Payload too large' }, 413, { Connection: 'close' });
 const sttBodyLimit = bodyLimit({ maxSize: 25 * 1024 * 1024, onError: payloadTooLarge });
+const evidenceBodyLimit = bodyLimit({ maxSize: 25 * 1024 * 1024, onError: payloadTooLarge });
 const uploadBodyLimit = bodyLimit({ maxSize: 3 * 1024 * 1024, onError: payloadTooLarge });
 const approveBodyLimit = bodyLimit({ maxSize: 64 * 1024, onError: payloadTooLarge });
 const defaultBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024, onError: payloadTooLarge });
 app.use('/api/voice/stt', sttBodyLimit);
+app.use('/api/legal/matters/:id/evidence', evidenceBodyLimit);
 app.use('/api/bots/:id/files/upload', uploadBodyLimit);
 app.use('/api/*', async (c, next) => {
-  if (c.req.path === '/api/voice/stt' || /^\/api\/bots\/[^/]+\/files\/upload$/.test(c.req.path)) return next();
+  if (
+    c.req.path === '/api/voice/stt' ||
+    /^\/api\/bots\/[^/]+\/files\/upload$/.test(c.req.path) ||
+    /^\/api\/legal\/matters\/[^/]+\/evidence$/.test(c.req.path)
+  ) {
+    return next();
+  }
   return defaultBodyLimit(c, next);
 });
 app.use('/mcp/*', defaultBodyLimit);
@@ -115,6 +125,7 @@ app.route('/mcp/external', externalMcpApi);
 // The app's tools for the agent engines (MCP, strictly loopback-only).
 app.route('/mcp', mcpApi);
 app.route('/api/mcp-servers', mcpServersApi);
+app.route('/api/legal', legalApi);
 app.route('/api/catalog', catalogApi);
 app.route('/api/providers', providersApi);
 app.route('/api/memory', memoryApi);
@@ -205,6 +216,7 @@ function shutdown(signal: string) {
   stopRoutines();
   stopTriggers();
   stopCatalogAutoSync();
+  closeStdioMcpServers();
   const forceExit = setTimeout(() => {
     finalizeDb();
     process.exit(0);

@@ -22,6 +22,7 @@ import { createRoom, postToRoom } from './rooms.js';
 import { createBotSkill, findBotSkill, listBotSkills, updateBotSkill } from './skills.js';
 import { listMcpServers, setBotMcpServerIds } from '../mcp/client.js';
 import { createStructuredDelegation, listDelegations } from '../runtime/delegations.js';
+import { LEGAL_TOOLS } from '../legal/tools.js';
 import type { ActivityKind } from '../types.js';
 import { Cron } from 'croner';
 
@@ -1356,6 +1357,7 @@ export const TOOLS: ToolDef[] = [
       return { output: `Asked the user to connect ${info.name}. Stop here; you'll be told when it's connected.`, endTurn: true };
     },
   },
+  ...LEGAL_TOOLS,
 ];
 
 export const toolMap = new Map(TOOLS.map((t) => [t.name, t]));

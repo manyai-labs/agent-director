@@ -11,8 +11,23 @@ export function runRetentionSweepWith(
   const cutoff = ts - retentionDays * 86_400_000;
   try {
     expireOverdueApprovals();
+    const hasMattersTable = Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='matters'").get(),
+    );
+    const holdRunClause = hasMattersTable
+      ? ' AND (matter_id IS NULL OR matter_id NOT IN (SELECT id FROM matters WHERE legal_hold = 1))'
+      : '';
+    const holdApprovalClause = hasMattersTable
+      ? ' AND (matter_id IS NULL OR matter_id NOT IN (SELECT id FROM matters WHERE legal_hold = 1))'
+      : '';
+    const holdRoutineClause = hasMattersTable
+      ? ' AND (run_id IS NULL OR run_id NOT IN (SELECT id FROM runs WHERE matter_id IN (SELECT id FROM matters WHERE legal_hold = 1)))'
+      : '';
+
     const oldRuns = db
-      .prepare("SELECT id FROM runs WHERE finished_at IS NOT NULL AND finished_at < ? AND status NOT IN ('running','waiting_approval')")
+      .prepare(
+        `SELECT id FROM runs WHERE finished_at IS NOT NULL AND finished_at < ? AND status NOT IN ('running','waiting_approval')${holdRunClause}`,
+      )
       .all(cutoff) as { id: string }[];
     db.transaction(() => {
       if (oldRuns.length) {
@@ -24,12 +39,16 @@ export function runRetentionSweepWith(
           delCp.run(r.id);
           delInb.run(r.id);
         }
-        db.prepare("DELETE FROM runs WHERE finished_at IS NOT NULL AND finished_at < ? AND status NOT IN ('running','waiting_approval')").run(cutoff);
+        db.prepare(
+          `DELETE FROM runs WHERE finished_at IS NOT NULL AND finished_at < ? AND status NOT IN ('running','waiting_approval')${holdRunClause}`,
+        ).run(cutoff);
       }
       db.prepare('DELETE FROM auth_sessions WHERE expires_at < ?').run(ts);
-      db.prepare("DELETE FROM approvals WHERE status<>'pending' AND COALESCE(resolved_at, created_at) < ?").run(cutoff);
-      db.prepare('DELETE FROM routine_runs WHERE finished_at IS NOT NULL AND finished_at < ?').run(cutoff);
-      db.prepare("DELETE FROM cdp_recordings WHERE status<>'recording' AND updated_at < ?").run(cutoff);
+      db.prepare(
+        `DELETE FROM approvals WHERE status<>'pending' AND COALESCE(resolved_at, created_at) < ?${holdApprovalClause}`,
+      ).run(cutoff);
+      db.prepare(`DELETE FROM routine_runs WHERE finished_at IS NOT NULL AND finished_at < ?${holdRoutineClause}`).run(cutoff);
+      db.prepare("DELETE FROM cdp_recordings WHERE status<>'recording' AND COALESCE(finished_at, started_at) < ?").run(cutoff);
     })();
     pruneRunSpool(14);
     pruneDvrArtifacts(cutoff);

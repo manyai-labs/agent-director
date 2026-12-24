@@ -2,12 +2,72 @@ import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 
+function hasTable(db: Database.Database, table: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table));
+}
+
 function hasColumn(db: Database.Database, table: string, col: string): boolean {
   return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
 }
 
 function addColumn(db: Database.Database, table: string, col: string, ddl: string) {
   if (!hasColumn(db, table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+}
+
+/**
+ * Ensures additive Legal AI Workbench columns exist idempotently across pre-existing tables
+ * (ethical wall `matter_id`, ZDR/prompt-cache flags, stdio MCP columns, and skill legal scopes).
+ */
+export function ensureLegalColumns(db: Database.Database) {
+  for (const table of ['rows', 'runs', 'memories', 'tasks', 'approvals', 'delegations', 'audit_log'] as const) {
+    if (hasTable(db, table)) {
+      addColumn(db, table, 'matter_id', 'TEXT');
+    }
+  }
+
+  if (hasTable(db, 'rows')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_rows_bot_matter_seq ON rows(bot_id, matter_id, seq)');
+  }
+  if (hasTable(db, 'runs')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_runs_matter_started ON runs(matter_id, started_at DESC)');
+  }
+  if (hasTable(db, 'memories')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_memories_bot_matter ON memories(bot_id, matter_id, created_at DESC)');
+  }
+  if (hasTable(db, 'tasks')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_matter ON tasks(matter_id, updated_at DESC)');
+  }
+  if (hasTable(db, 'approvals')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_approvals_matter ON approvals(matter_id, status)');
+  }
+  if (hasTable(db, 'delegations')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_delegations_matter ON delegations(matter_id, created_at DESC)');
+  }
+  if (hasTable(db, 'audit_log')) {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_audit_log_matter ON audit_log(matter_id, created_at DESC)');
+  }
+
+  if (hasTable(db, 'provider_credentials')) {
+    addColumn(db, 'provider_credentials', 'zdr_verified', 'INTEGER NOT NULL DEFAULT 0');
+    addColumn(db, 'provider_credentials', 'disable_prompt_cache', 'INTEGER NOT NULL DEFAULT 0');
+  }
+
+  if (hasTable(db, 'mcp_servers')) {
+    addColumn(db, 'mcp_servers', 'transport', "TEXT NOT NULL DEFAULT 'http'");
+    addColumn(db, 'mcp_servers', 'command', 'TEXT');
+    addColumn(db, 'mcp_servers', 'args_json', "TEXT NOT NULL DEFAULT '[]'");
+    addColumn(db, 'mcp_servers', 'env_iv', 'BLOB');
+    addColumn(db, 'mcp_servers', 'env_tag', 'BLOB');
+    addColumn(db, 'mcp_servers', 'env_ct', 'BLOB');
+    addColumn(db, 'mcp_servers', 'timeout_ms', 'INTEGER NOT NULL DEFAULT 20000');
+    addColumn(db, 'mcp_servers', 'read_only_tools_json', "TEXT NOT NULL DEFAULT '[]'");
+  }
+
+  if (hasTable(db, 'skills')) {
+    addColumn(db, 'skills', 'jurisdiction', 'TEXT');
+    addColumn(db, 'skills', 'mode_scope', "TEXT NOT NULL DEFAULT 'both'");
+    addColumn(db, 'skills', 'is_firm_precedent', 'INTEGER NOT NULL DEFAULT 0');
+  }
 }
 
 /**
@@ -116,7 +176,8 @@ export function runMigrations(db: Database.Database) {
     })();
   }
   // Idempotent post-migration columns on tables created in migration 002+
-  if ((db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get() as any)) {
+  if (hasTable(db, 'runs')) {
     addColumn(db, 'runs', 'initial_taint_level', 'INTEGER NOT NULL DEFAULT 0');
   }
+  ensureLegalColumns(db);
 }

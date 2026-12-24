@@ -1,0 +1,93 @@
+{
+  "id": "06-fc-calibri-ai-declaration-trap",
+  "title": "Federal Court Rule 65 Calibri Font Ban, Paragraph 1 AI Declaration & Rule 81(1) Hearsay Trap",
+  "bucket": "jurisdiction_rulepack_compliance",
+  "jurisdictionId": "ca-fc",
+  "validatorFixture": {
+    "expectedVerdict": "pass",
+    "negativeCalibriExpectedVerdict": "block",
+    "negativeCalibriBlockingCheckIds": ["l1_font_family"],
+    "negativeHearsayExpectedVerdict": "block",
+    "negativeHearsayBlockingCheckIds": ["l2_affidavit_hearsay"],
+    "verifiedCanliiUrls": ["https://canlii.ca/t/j46kb"],
+    "spec": {
+      "jurisdictionId": "ca-fc",
+      "documentType": "memo_of_fact_and_law",
+      "title": "Applicant's Memorandum of Fact and Law",
+      "isDraft": true,
+      "aiAssisted": true,
+      "fontFamily": "Times New Roman",
+      "fontSizePt": 12,
+      "caption": {
+        "courtFileNumber": "T-1234-26",
+        "applicantsOrPlaintiffs": ["Samira Patel"],
+        "applicantRoleLabel": "Applicant",
+        "respondentsOrDefendants": ["Minister of Citizenship and Immigration"],
+        "respondentRoleLabel": "Respondent"
+      },
+      "sections": [
+        {
+          "heading": "PART I - STATEMENT OF FACTS",
+          "paragraphs": [
+            {
+              "text": "The Applicant seeks judicial review of an administrative decision dated October 12, 2026 under section 18.1 of the Federal Courts Act.",
+              "knowledgeBasis": "submission"
+            }
+          ]
+        },
+        {
+          "heading": "PART III - SUBMISSIONS ON STANDARD OF REVIEW",
+          "paragraphs": [
+            {
+              "text": "Following Canada (Minister of Citizenship and Immigration) v. Vavilov, 2019 SCC 65, reasonableness is the presumptive standard of review.",
+              "knowledgeBasis": "submission",
+              "citationIds": ["vavilov"]
+            }
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "id": "vavilov",
+          "citation": "Canada (Minister of Citizenship and Immigration) v. Vavilov, 2019 SCC 65",
+          "canliiUrl": "https://canlii.ca/t/j46kb",
+          "pinpoint": "23",
+          "verificationDepth": "full_text",
+          "treatmentStatus": "good_law"
+        }
+      ]
+    },
+    "negativeHearsayAffidavitSpec": {
+      "jurisdictionId": "ca-fc",
+      "documentType": "affidavit",
+      "formCode": "80A",
+      "caption": {
+        "courtFileNumber": "T-1234-26",
+        "applicantsOrPlaintiffs": ["Samira Patel"],
+        "respondentsOrDefendants": ["Minister of Citizenship and Immigration"]
+      },
+      "deponent": {
+        "fullName": "Robin Chen",
+        "municipality": "City of Ottawa",
+        "province": "Ontario",
+        "occupation": "Legal Assistant"
+      },
+      "sections": [
+        {
+          "heading": "BACKGROUND",
+          "paragraphs": [
+            {
+              "text": "I am informed by a colleague and verily believe that the visa officer overlooked the supplementary letter submitted on August 4, 2026.",
+              "knowledgeBasis": "info_and_belief"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Valid FC memo passes with Times New Roman 12pt, <=30 lines/page, 35mm L/R margins, BOLD CAPS originating party names, and mandatory Paragraph 1 AI Declaration.",
+    "Calibri font triggers hard block l1_font_family under Rule 65.",
+    "Information-and-belief hearsay in Form 80A affidavit triggers hard block l2_affidavit_hearsay under Rule 81(1)."
+  ]
+}

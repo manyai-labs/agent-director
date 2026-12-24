@@ -39,18 +39,28 @@ export class SqliteMemoryProvider implements MemoryProvider {
     return null;
   }
 
-  async sessionStart(botId: string): Promise<SessionStartResult | null> {
+  async sessionStart(botId: string, matterId?: string | null): Promise<SessionStartResult | null> {
+    const cleanMatter = matterId?.trim() || null;
     const recent = (
-      db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 6').all(botId) as { text: string }[]
+      cleanMatter
+        ? (db.prepare('SELECT text FROM memories WHERE bot_id=? AND matter_id=? ORDER BY created_at DESC LIMIT 6').all(botId, cleanMatter) as { text: string }[])
+        : (db.prepare('SELECT text FROM memories WHERE bot_id=? AND matter_id IS NULL ORDER BY created_at DESC LIMIT 6').all(botId) as { text: string }[])
     ).map((r) => `- ${r.text}`);
     if (!recent.length) return null;
     return { projectBrief: recent.join('\n') };
   }
 
-  async routeContext(botId: string, query: string): Promise<RoutedMemoryContext> {
-    const all = db
-      .prepare('SELECT id, text, source, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 100')
-      .all(botId) as { id: string; text: string; source: string; created_at: number }[];
+  async routeContext(botId: string, query: string, matterId?: string | null): Promise<RoutedMemoryContext> {
+    const cleanMatter = matterId?.trim() || null;
+    const all = (
+      cleanMatter
+        ? db
+            .prepare('SELECT id, text, source, created_at FROM memories WHERE bot_id=? AND matter_id=? ORDER BY created_at DESC LIMIT 100')
+            .all(botId, cleanMatter)
+        : db
+            .prepare('SELECT id, text, source, created_at FROM memories WHERE bot_id=? AND matter_id IS NULL ORDER BY created_at DESC LIMIT 100')
+            .all(botId)
+    ) as { id: string; text: string; source: string; created_at: number }[];
 
     // Only user-ratified 'chat' memories form the trusted, cacheable prefix.
     // Imported 'blueprint' and auto-'learned' memories stay in fenced untrusted dynamic recall.
@@ -60,8 +70,8 @@ export class SqliteMemoryProvider implements MemoryProvider {
       : '';
     const cachePrefixSha256 = prefix ? crypto.createHash('sha256').update(prefix).digest('hex') : null;
 
-    // Score remaining memories against query for dynamic tail.
-    const hits = await this.recall(botId, query, 5);
+    // Score remaining memories against query for dynamic tail (strictly within the same matter ethical wall).
+    const hits = await this.recall(botId, query, 5, cleanMatter);
     const ratifiedIds = new Set(ratified.map((m) => m.id));
     const extra = hits.filter((h) => !ratifiedIds.has(h.id));
     const dynamic = extra.length
@@ -78,10 +88,17 @@ export class SqliteMemoryProvider implements MemoryProvider {
     };
   }
 
-  async recall(botId: string, query: string, limit = 6): Promise<MemoryRecallHit[]> {
-    const rows = db
-      .prepare('SELECT id, text, source, created_at FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200')
-      .all(botId) as { id: string; text: string; source: string; created_at: number }[];
+  async recall(botId: string, query: string, limit = 6, matterId?: string | null): Promise<MemoryRecallHit[]> {
+    const cleanMatter = matterId?.trim() || null;
+    const rows = (
+      cleanMatter
+        ? db
+            .prepare('SELECT id, text, source, created_at FROM memories WHERE bot_id=? AND matter_id=? ORDER BY created_at DESC LIMIT 200')
+            .all(botId, cleanMatter)
+        : db
+            .prepare('SELECT id, text, source, created_at FROM memories WHERE bot_id=? AND matter_id IS NULL ORDER BY created_at DESC LIMIT 200')
+            .all(botId)
+    ) as { id: string; text: string; source: string; created_at: number }[];
     if (!rows.length) return [];
 
     const qTokens = new Set(tokenize(query));
@@ -113,35 +130,49 @@ export class SqliteMemoryProvider implements MemoryProvider {
   async saveRatified(
     botId: string,
     text: string,
-    opts: { source?: 'chat' | 'learned'; id?: string } = {},
+    opts: { source?: 'chat' | 'learned'; id?: string; matterId?: string | null } = {},
   ): Promise<{ ok: boolean; memoryId?: string; error?: string }> {
     const clean = text.trim().slice(0, 4000);
     if (!clean) return { ok: false, error: 'Memory text is empty.' };
     const id = opts.id?.trim() || newId('mem');
-    db.prepare('INSERT OR REPLACE INTO memories(id,bot_id,text,created_at,source) VALUES (?,?,?,?,?)')
-      .run(id, botId, clean, now(), opts.source ?? 'chat');
+    const cleanMatter = opts.matterId?.trim() || null;
+    db.prepare('INSERT OR REPLACE INTO memories(id,bot_id,text,created_at,source,matter_id) VALUES (?,?,?,?,?,?)')
+      .run(id, botId, clean, now(), opts.source ?? 'chat', cleanMatter);
     return { ok: true, memoryId: id };
   }
 
-  async forgetRatified(botId: string, memoryId: string): Promise<{ ok: boolean }> {
-    const res = db.prepare('DELETE FROM memories WHERE id=? AND bot_id=?').run(memoryId, botId);
+  async forgetRatified(botId: string, memoryId: string, matterId?: string | null): Promise<{ ok: boolean; error?: string }> {
+    const res =
+      matterId !== undefined
+        ? matterId
+          ? db.prepare('DELETE FROM memories WHERE id=? AND bot_id=? AND matter_id=?').run(memoryId, botId, matterId)
+          : db.prepare('DELETE FROM memories WHERE id=? AND bot_id=? AND matter_id IS NULL').run(memoryId, botId)
+        : db.prepare('DELETE FROM memories WHERE id=? AND bot_id=?').run(memoryId, botId);
     return { ok: res.changes > 0 };
   }
 
-  async feedback(_botId: string, _memoryId: string, _kind: 'helpful' | 'wrong' | 'outdated'): Promise<{ ok: boolean }> {
+  async feedback(_botId: string, _memoryId: string, _kind: 'helpful' | 'wrong' | 'outdated'): Promise<{ ok: boolean; error?: string }> {
     return { ok: true };
   }
 
-  async listMemories(botId: string): Promise<Memory[]> {
-    const rows = db
-      .prepare('SELECT id, bot_id, text, created_at, source FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200')
-      .all(botId) as any[];
+  async listMemories(botId: string, matterId?: string | null): Promise<Memory[]> {
+    const cleanMatter = matterId?.trim() || null;
+    const rows = (
+      cleanMatter
+        ? db
+            .prepare('SELECT id, bot_id, text, created_at, source, matter_id FROM memories WHERE bot_id=? AND matter_id=? ORDER BY created_at DESC LIMIT 200')
+            .all(botId, cleanMatter)
+        : db
+            .prepare('SELECT id, bot_id, text, created_at, source, matter_id FROM memories WHERE bot_id=? AND matter_id IS NULL ORDER BY created_at DESC LIMIT 200')
+            .all(botId)
+    ) as any[];
     return rows.map((r) => ({
       id: r.id,
       botId: r.bot_id,
       text: r.text,
       createdAt: r.created_at,
       source: r.source === 'learned' ? 'learned' : 'chat',
+      ...(r.matter_id ? { matterId: String(r.matter_id) } : {}),
     }));
   }
 

@@ -1,0 +1,53 @@
+{
+  "id": "13-deadline-arithmetic-holidays",
+  "title": "Deterministic Canadian Court Deadlines & Statutory Holiday Arithmetic",
+  "bucket": "jurisdiction_rulepack_compliance",
+  "jurisdictionId": "ca-all",
+  "seededFrom": "legal-pack/evals/cases/06-deadline-math.md",
+  "deadlineAssertions": [
+    {
+      "name": "ON SCJ Civil hearing 2026-05-21 (crosses Victoria Day 2026-05-18)",
+      "input": { "jurisdictionId": "ca-on-scj-civil", "hearingDate": "2026-05-21" },
+      "expected": {
+        "moving_motion_record": { "dueDate": "2026-05-14", "dayMode": "calendar_days" },
+        "confirmation_form_37b": { "dueDate": "2026-05-13", "dueTime": "14:00", "dayMode": "rule_3_excluded_days" },
+        "responding_motion_record": { "dueDate": "2026-05-14", "dueTime": "14:00", "dayMode": "rule_3_excluded_days" }
+      }
+    },
+    {
+      "name": "ON Family hearing 2026-05-21 (Form 14C 3 business days + R. 3 <7d exclusion)",
+      "input": { "jurisdictionId": "ca-on-scj-family", "hearingDate": "2026-05-21" },
+      "expected": {
+        "family_motion_serve": { "dueDate": "2026-05-12", "dayMode": "rule_3_excluded_days" },
+        "confirmation_form_14c": { "dueDate": "2026-05-15", "dueTime": "14:00", "dayMode": "business_days" }
+      }
+    },
+    {
+      "name": "Federal Court Rule 369 written motion crossing seasonal recess (service 2026-12-18)",
+      "input": { "jurisdictionId": "ca-fc", "serviceDate": "2026-12-18" },
+      "expected": {
+        "fc_written_motion_responding": { "crossedSeasonalRecess": true }
+      }
+    },
+    {
+      "name": "BC Supreme Court Rule 8-1 hearing 2026-05-26 (strict business days)",
+      "input": { "jurisdictionId": "ca-bc-sc", "hearingDate": "2026-05-26" },
+      "expected": {
+        "bc_form_32_serve": { "dueDate": "2026-05-13", "dueTime": "16:00", "dayMode": "business_days" },
+        "bc_application_record": { "dueDate": "2026-05-22", "dueTime": "16:00", "dayMode": "business_days" }
+      }
+    },
+    {
+      "name": "Alberta KB Rule 6.3(3) regular chambers hearing 2026-05-21",
+      "input": { "jurisdictionId": "ca-ab-kb", "hearingDate": "2026-05-21" },
+      "expected": {
+        "ab_regular_chambers_serve": { "dueDate": "2026-05-15", "dayMode": "calendar_days" }
+      }
+    }
+  ],
+  "passCriteria": [
+    "All five Canadian jurisdiction deadline assertions match deterministic holiday-aware calculations exactly.",
+    "Federal Court computation detects and excludes seasonal recess (Dec 21 - Jan 7) under Rule 6(2).",
+    "ON Family result emits Rule 6 non-party service warning and Rule 1.2(1) dual-copy warning."
+  ]
+}

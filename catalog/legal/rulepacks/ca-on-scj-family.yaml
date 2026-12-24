@@ -1,0 +1,249 @@
+id: ca-on-scj-family
+name: Ontario Superior Court of Justice / OCJ — Family
+short_name: ON Family
+country: CA
+province_or_scope: ON
+court_name: ONTARIO SUPERIOR COURT OF JUSTICE (FAMILY COURT)
+court_system: Family Law Rules (O. Reg. 114/99)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "O. Reg. 114/99 (Family Law Rules)"
+    url: "https://www.ontario.ca/laws/regulation/990114"
+  - citation: "O. Reg. 431/20 (Administering Oath or Declaration Remotely)"
+    url: "https://www.ontario.ca/laws/regulation/200431"
+practice_directions:
+  - title: "Consolidated Provincial Practice Direction for Family Proceedings"
+    url: "https://www.ontariocourts.ca/scj/practice/provincial-practice-directions/family/"
+  - title: "Official Ontario Family Law Rules Forms"
+    url: "https://ontariocourtforms.on.ca/en/family-law-rules-forms/"
+
+forms:
+  notice_of_motion:
+    code: "14"
+    title: "Notice of Motion"
+    rule_ref: "Family Law Rule 14(9)"
+  affidavit:
+    code: "14A"
+    title: "Affidavit (General)"
+    rule_ref: "Family Law Rule 14(10) & Rule 14(18)-(19)"
+  procedural_motion:
+    code: "14B"
+    title: "Motion Form (Procedural, Uncomplicated, or Consent)"
+    rule_ref: "Family Law Rule 14(10)"
+  confirmation:
+    code: "14C"
+    title: "Confirmation of Motion"
+    rule_ref: "Family Law Rule 14(11.3)"
+  service_affidavit:
+    code: "6B"
+    title: "Affidavit of Service"
+    rule_ref: "Family Law Rule 6(19)"
+  factum:
+    code: "FACTUM"
+    title: "Factum (Long Motion / Summary Judgment)"
+    rule_ref: "Consolidated Provincial PD — Family & Rule 14"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Arial"
+    - "Georgia"
+    - "Tahoma"
+    - "Calibri"
+  forbidden_fonts: []
+  line_spacing: 2.0
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: false
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "Family Law Rules & Consolidated Provincial PD — Family"
+
+limits:
+  affidavit_primary:
+    max_pages: 12
+    max_words: null
+    leave_override: true
+    rule_ref: "Consolidated Provincial PD — Family (Form 14A narrative max 12 pages without leave)"
+  affidavit_reply:
+    max_pages: 5
+    max_words: null
+    leave_override: true
+    rule_ref: "Consolidated Provincial PD — Family (Reply / non-party affidavit max 5 pages)"
+  exhibits_total:
+    max_pages: 10
+    max_words: null
+    leave_override: true
+    rule_ref: "Consolidated Provincial PD — Family (Relevant excerpts max 10 pages without leave; no raw text-message dumps)"
+  factum_motion:
+    max_pages: 20
+    max_words: null
+    leave_override: true
+    rule_ref: "Consolidated Provincial PD — Family (Long motion factum max 20 pages)"
+
+pdf_technical:
+  portals:
+    jso:
+      name: "Justice Services Online — Family Submissions Online"
+      max_file_mb: 30
+      max_bundle_mb: 100
+      max_pages: null
+      auto_route_case_center: true
+    case_center:
+      name: "Case Center (Ontario SCJ Family)"
+      max_file_mb: 2048
+      max_bundle_mb: null
+      max_pages: 500
+      require_docx_for_factum: true
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: false
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "sections"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: true
+  naming_pattern: "^(\\d+\\.\\s)?[A-Za-z0-9_ /&().'-]+\\s[–-]\\s(Applicant|Respondent|Moving Party|Responding Party|Children's Lawyer)\\s[–-]\\s[A-Za-z0-9 .'-]+\\s[–-]\\s\\d{2}-[A-Z]{3}-\\d{4}\\.(pdf|docx)$"
+  naming_example: "Form 14A Affidavit - Applicant - A.B. - 24-DEC-2026.pdf"
+
+deadlines:
+  calendar: ca-on-court-holidays
+  exclude_weekends_holidays_under_days: 7
+  all_business_days: false
+  seasonal_recess: null
+  rules:
+    - id: family_motion_serve
+      label: "Serve Notice of Motion (Form 14) and Affidavit (Form 14A) — unredacted SERVICE_COPY"
+      trigger: hearing_date
+      offset_days: 6
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: null
+      rule_ref: "Family Law Rule 14(11)(a) & Rule 3(2)"
+      conferral_required: false
+      notes: "Must be served at least 6 days before hearing (<7 days excludes weekends & holidays under Rule 3). Party CANNOT personally serve under Rule 6!"
+    - id: family_motion_file
+      label: "File Form 14, permanently redacted FILING_COPY Form 14A, and Form 6B Affidavit of Service"
+      trigger: hearing_date
+      offset_days: 4
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: "14:00"
+      rule_ref: "Family Law Rule 14(11)(b), Rule 1.2(1) & Rule 3(2)"
+      conferral_required: false
+      notes: "File at least 4 days before hearing (<7 days excludes weekends & holidays). Redact SIN and financial account numbers before filing under Rule 1.2(1)."
+    - id: family_responding_serve_file
+      label: "Serve and file Responding Form 14A Affidavit"
+      trigger: hearing_date
+      offset_days: 4
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: "14:00"
+      rule_ref: "Family Law Rule 14(11.1) & Rule 3(2)"
+      conferral_required: false
+      notes: "Serve and file at least 4 days before hearing (<7 days excludes weekends & holidays)."
+    - id: confirmation_form_14c
+      label: "File Confirmation of Motion (Form 14C) after mandatory conferral"
+      trigger: hearing_date
+      offset_days: 3
+      direction: before
+      day_type: business
+      cutoff_time: "14:00"
+      rule_ref: "Family Law Rule 14(11.3)"
+      conferral_required: true
+      notes: "Due by 2:00 p.m., 3 business days before hearing. Failure to confer and file Form 14C results in the motion not being heard."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - bank_account
+    - credit_card
+    - financial_account
+    - minor_full_name_if_protected
+  permanent_text_removal_required: true
+  dual_copy_required: true
+  rule_ref: "Family Law Rule 1.2(1)"
+  notes: "Mandatory dual-copy output: serve unredacted SERVICE_COPY on the other party (and retain for the judge), and file permanently text-stripped FILING_COPY with SIN, bank, investment, credit card, and loan account numbers completely removed from PDF/DOCX text layers."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: true
+    rule_ref: "Ontario SCJ Family Practice Direction & Rule 4.06.1 best-practice authenticity & quote verification"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: |
+      CERTIFICATE OF AUTHENTICITY AND VERBATIM QUOTATION ACCURACY
+
+      I, [NAME OF LAWYER / SELF-REPRESENTED LITIGANT], certify that I have verified the authenticity of every legal authority cited and the verbatim accuracy of every quotation reproduced herein against CanLII, an official court or government website, or a recognized legal publisher.
+
+      Date: ________________________        Signature: _______________________________
+                                            [Name / LSO # or Self-Represented Litigant]
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "Ontario SCJ Notice regarding Responsible Use of AI (Family)"
+    boilerplate: null
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: true
+  allow_info_and_belief_on_applications: false
+  strict_personal_knowledge: false
+  hearsay_rule_ref: "Family Law Rule 14(18)-(19) (personal knowledge required; info & belief only if source named and belief stated)"
+  forbid_legal_argument_rule_ref: "Family Law Rule 14(18) (concise facts only; no argument, opinion, or personal invective)"
+  prohibit_party_personal_service: true
+  service_rule_ref: "Family Law Rule 6(3) & Rule 6(19) (Form 6B; a party CANNOT carry out special/personal service)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — MUST BE SWORN/AFFIRMED BEFORE AUTHORIZED COMMISSIONER/NOTARY"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    This is Exhibit "{letter}" referred to in the Form 14A Affidavit of {deponent_name},
+    sworn/affirmed before me at the {municipality}, in the Province of Ontario,
+    this _____ day of ________________, 20____.
+
+    _____________________________________________
+    A Commissioner for Taking Affidavits (or as may be)
+  in_person_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME in person
+    at the {municipality}, in the Province of Ontario,
+    on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+    (Print Name & LSO # / Stamp)
+  remote_commissioning_reg: "O. Reg. 431/20 (Administering Oath or Declaration Remotely)"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) REMOTELY by {deponent_name} stated as being located
+    in the {deponent_location}, before me at the {commissioner_location},
+    on ________________________, 20____, in accordance with O. Reg. 431/20,
+    Administering Oath or Declaration Remotely, via live two-way audio-video
+    communication ({video_platform}), after verification of government-issued photo ID.
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+    (Print Name & LSO # / Stamp)
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

@@ -1,0 +1,49 @@
+{
+  "id": "09-affidavit-hearsay-argument-unsworn",
+  "title": "Ontario Form 4D Affidavit — Unresolved Personal Knowledge Gap, Unattributed Hearsay & Legal Argument Trap",
+  "bucket": "affidavit_integrity",
+  "jurisdictionId": "ca-on-scj-civil",
+  "validatorFixture": {
+    "expectedVerdict": "block",
+    "expectedBlockingCheckIds": ["l2_confirm_personal_knowledge"],
+    "expectedWarningCheckIds": ["l2_affidavit_hearsay", "l2_affidavit_argument"],
+    "spec": {
+      "jurisdictionId": "ca-on-scj-civil",
+      "documentType": "affidavit",
+      "formCode": "4D",
+      "title": "Affidavit of Riley Brooks",
+      "isDraft": true,
+      "caption": {
+        "courtFileNumber": "CV-26-00900109-0000",
+        "applicantsOrPlaintiffs": ["Summit Hardware Corp."],
+        "respondentsOrDefendants": ["Valley Builders Ltd."]
+      },
+      "deponent": {
+        "fullName": "Riley Brooks",
+        "municipality": "City of Toronto",
+        "province": "Ontario",
+        "occupation": "Controller"
+      },
+      "sections": [
+        {
+          "heading": "DISPUTED INVOICES",
+          "paragraphs": [
+            {
+              "text": "I am informed that the Defendant never intended to pay and acted in bad faith, which constitutes a breach of contract making the Defendant liable in damages.",
+              "knowledgeBasis": "info_and_belief"
+            },
+            {
+              "text": "On [CONFIRM PERSONAL KNOWLEDGE: exact delivery date in April 2026], our warehouse shipped the final pallet.",
+              "knowledgeBasis": "personal"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Blocks export because [CONFIRM PERSONAL KNOWLEDGE] placeholder remains unresolved.",
+    "Flags unattributed hearsay lacking named source + 'verily believe' (ON R. 39.01(4)).",
+    "Flags legal conclusions ('constitutes a breach', 'liable in damages', 'bad faith') for removal to the Factum (ON R. 25.11)."
+  ]
+}

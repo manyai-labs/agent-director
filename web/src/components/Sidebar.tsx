@@ -1,5 +1,8 @@
 import { memo, useCallback, useMemo, useState } from 'react';
+import { Scale } from 'lucide-react';
 import { useConfigUI } from '../configStore';
+import { useLegalStore } from '../legalStore';
+import { formatJurisdictionLabel } from '../lib/legalApi';
 import { TasksIsland } from './config/TasksWidgets';
 import type { Bot } from '@shared/types';
 import { BotAvatarFor } from '../avatar/BotAvatar';
@@ -94,6 +97,11 @@ export function Sidebar() {
     }
   }, []);
   const setModal = useStore((s) => s.setModal);
+  const matters = useLegalStore((s) => s.matters);
+  const activeMatterId = useLegalStore((s) => s.activeMatterId);
+  const jurisdictions = useLegalStore((s) => s.jurisdictions);
+  const selectMatter = useLegalStore((s) => s.selectMatter);
+  const setCreateMatterOpen = useLegalStore((s) => s.setCreateMatterOpen);
   const [accountMenu, setAccountMenu] = useState(false);
   const logout = async () => {
     try { localStorage.removeItem('bothq.selectedBot'); } catch { /* ignore */ }
@@ -132,6 +140,36 @@ export function Sidebar() {
           )}
         </div>
       </div>
+
+      {!collapsed && (
+        <div className="px-3 pb-2 shrink-0">
+          <div className="flex items-center gap-1.5 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] px-2 py-1">
+            <Scale size={13} className="shrink-0 text-[var(--wb-ink-subtle)]" aria-hidden />
+            <select
+              aria-label="Active legal matter"
+              className="flex-1 min-w-0 bg-transparent border-0 outline-none text-xs text-[var(--wb-ink)] truncate cursor-pointer"
+              value={activeMatterId ?? ''}
+              onChange={(e) => selectMatter(e.target.value || null)}
+            >
+              <option value="">None (General)</option>
+              {matters.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.title} · {formatJurisdictionLabel(m.jurisdiction, jurisdictions)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="cfg-icon-btn !w-6 !h-6"
+              onClick={() => setCreateMatterOpen(true)}
+              aria-label="New Matter"
+              title="New Legal Matter"
+            >
+              <Icon name="plus" size={12} opacity={0.75} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="sidebar__scroll">
         <TasksIsland />

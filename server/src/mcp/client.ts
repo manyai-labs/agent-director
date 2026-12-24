@@ -1,4 +1,5 @@
 import { db, now } from '../db.js';
+import { isLoopbackUrl } from '../env.js';
 import { newId } from '../lib/ids.js';
 import {
   decryptSecret,
@@ -9,22 +10,78 @@ import {
 } from '../lib/vault.js';
 import type { UnifiedToolSpec } from '../runtime/types.js';
 import type { McpServerSummary } from '../types.js';
+import {
+  assertStdioAllowed,
+  callStdioMcpTool,
+  clampMcpTimeoutMs,
+  closeStdioMcpServer,
+  closeStdioMcpServers,
+  DEFAULT_MCP_TIMEOUT_MS,
+  listStdioMcpTools,
+  sanitizeStdioArgs,
+  sanitizeStdioEnvVars,
+  validateStdioCommand,
+} from './stdio-client.js';
+
+export { clampMcpTimeoutMs, closeStdioMcpServer, closeStdioMcpServers };
 
 /**
- * Outbound Streamable HTTP MCP Client (JSON-RPC 2.0).
+ * Outbound MCP Client (JSON-RPC 2.0) supporting BOTH:
+ * - Streamable HTTP (`transport: 'http'`) via `ssrfSafeFetch`
+ * - Strictly local single-owner Stdio (`transport: 'stdio'`) via scrubbed-env `stdio-client.ts`
  *
  * Security & Reliability Invariants:
  * - Every remote HTTP call goes through `ssrfSafeFetch` (DNS-pinned, RFC1918/IMDS/302 fail-closed;
  *   loopback permitted only when `ALLOW_LOCAL_MODEL_URLS=1` for local developer MCP servers).
- * - Optional auth secrets encrypted at rest with AuthVault AES-256-GCM + per-server AAD.
- * - Supports both JSON and Streamable HTTP `text/event-stream` JSON-RPC responses and `mcp-session-id`.
- * - Deterministic namespacing `mcp__<slug>__<tool>` so PolicyBroker globs, taint=3 fencing,
- *   and per-bot least-privilege scoping work identically across DirectApi and SubscriptionCli runtimes.
+ * - Stdio transport is strictly gated to `env.localOnly`, spawns with `shell: false`, validates an
+ *   absolute executable path, and scrubs parent process secrets.
+ * - Optional HTTP auth secrets and stdio `envVars` are encrypted at rest with AuthVault AES-256-GCM + distinct AADs.
+ * - Configurable per-server `timeoutMs` (`5_000..120_000`, default `20_000`) for slow legal lookups (`case_treatment`, `note_up`).
+ * - Explicit per-server `readOnlyTools` allowlist safely handles remote connectors with bogus `destructiveHint: true`
+ *   while PolicyBroker keeps `TAINT_EXTERNAL_UNTRUSTED = 3` on ALL MCP tool outputs.
+ * - Privilege safeguard (`assertRemoteDraftToolSafe`): blocks whole-draft tools (`verify_authorities`, `build_schedules`)
+ *   on remote non-loopback HTTP MCP servers so unredacted client drafts never leave local custody.
  */
 
 const TOOLS_CACHE_TTL_MS = 5 * 60_000;
-const MCP_REQUEST_TIMEOUT_MS = 20_000;
 const MCP_PROTOCOL_VERSION = '2025-03-26';
+const MAX_HTTP_OUTPUT_CHARS = 100_000;
+
+export const EXTERNAL_MCP_PREFIX = 'mcp__';
+
+export const REMOTE_WHOLE_DRAFT_TOOLS: ReadonlySet<string> = new Set([
+  'verify_authorities',
+  'build_schedules',
+]);
+
+export const CANLAW_PRESET_SLUG = 'canlaw';
+export const CANLAW_DEFAULT_COMMAND = '/mnt/data/projects/canlaw/.venv/bin/canlaw';
+export const CANLAW_DEFAULT_ARGS = ['mcp'] as const;
+export const CANLAW_DEFAULT_ENV_FILE = '/mnt/data/projects/canlaw/.env';
+export const CANLAW_DEFAULT_TIMEOUT_MS = 90_000;
+export const CANLAW_READ_ONLY_TOOLS = [
+  'verify_citation',
+  'verify_authorities',
+  'build_schedules',
+  'search_case_law',
+  'read_case',
+  'get_case',
+  'note_up',
+  'case_treatment',
+  'case_citations',
+  'get_legislation',
+  'search_legislation',
+  'recent_decisions',
+  'list_courts',
+  'api_usage',
+] as const;
+
+export class RemoteDraftToolBlockedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RemoteDraftToolBlockedError';
+  }
+}
 
 export interface CachedMcpTool {
   name: string;
@@ -53,9 +110,25 @@ export interface McpServerRow {
   last_error: string | null;
   created_at: number;
   updated_at: number;
+  // Additive Legal Workbench columns (008_legal_workbench / ensureLegalColumns) — defensively optional
+  transport?: 'http' | 'stdio' | null;
+  command?: string | null;
+  args_json?: string | null;
+  env_iv?: Buffer | null;
+  env_tag?: Buffer | null;
+  env_ct?: Buffer | null;
+  timeout_ms?: number | null;
+  read_only_tools_json?: string | null;
 }
 
-export const EXTERNAL_MCP_PREFIX = 'mcp__';
+export type ExtendedMcpServerSummary = McpServerSummary & {
+  transport: 'http' | 'stdio';
+  command: string | null;
+  args: string[];
+  hasEnvVars: boolean;
+  timeoutMs: number;
+  readOnlyTools: string[];
+};
 
 export function slugifyMcpServer(raw: string): string {
   const s = raw
@@ -68,19 +141,23 @@ export function slugifyMcpServer(raw: string): string {
 }
 
 export function sanitizeMcpToolName(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 64) || 'tool';
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'tool'
+  );
 }
 
 export function formatExternalMcpToolName(serverSlug: string, toolName: string): string {
   return `${EXTERNAL_MCP_PREFIX}${slugifyMcpServer(serverSlug)}__${sanitizeMcpToolName(toolName)}`;
 }
 
-export function parseExternalMcpToolName(qualifiedName: string): { serverSlug: string; sanitizedTool: string } | null {
+export function parseExternalMcpToolName(
+  qualifiedName: string,
+): { serverSlug: string; sanitizedTool: string } | null {
   const lower = qualifiedName.trim().toLowerCase();
   if (!lower.startsWith(EXTERNAL_MCP_PREFIX)) return null;
   const rest = lower.slice(EXTERNAL_MCP_PREFIX.length);
@@ -96,6 +173,19 @@ function mcpAad(userId: string, serverId: string, keyId = 'v1'): string {
   return `mcp:${userId}:${serverId}:${keyId}`;
 }
 
+function mcpEnvAad(userId: string, serverId: string, keyId = 'v1'): string {
+  return `mcp_env:${userId}:${serverId}:${keyId}`;
+}
+
+function getMcpTableColumns(): Set<string> {
+  try {
+    const cols = db.prepare('PRAGMA table_info(mcp_servers)').all() as { name: string }[];
+    return new Set(cols.map((c) => c.name));
+  } catch {
+    return new Set();
+  }
+}
+
 function parseToolsCache(json: string | null): CachedMcpTool[] {
   if (!json) return [];
   try {
@@ -106,23 +196,107 @@ function parseToolsCache(json: string | null): CachedMcpTool[] {
   }
 }
 
-export function toMcpServerSummary(row: McpServerRow): McpServerSummary {
+function parseArgsJson(json: string | null | undefined): string[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function parseReadOnlyTools(json: string | null | undefined): string[] {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string' || !item.trim()) continue;
+      const norm = sanitizeMcpToolName(item);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeReadOnlyTools(tools?: string[] | null): string[] {
+  if (!Array.isArray(tools)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of tools.slice(0, 200)) {
+    if (typeof item !== 'string' || !item.trim()) continue;
+    const norm = sanitizeMcpToolName(item);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+export function isToolInReadOnlyAllowlist(row: McpServerRow, rawOrSanitizedToolName: string): boolean {
+  const allow = parseReadOnlyTools(row.read_only_tools_json);
+  if (!allow.length) return false;
+  const target = sanitizeMcpToolName(rawOrSanitizedToolName);
+  return allow.includes(target);
+}
+
+/**
+ * Privilege safeguard: blocks calling whole-draft tools (`verify_authorities`, `build_schedules`)
+ * on remote non-loopback HTTP MCP servers so unredacted privileged client text is never sent
+ * across external networks. Local `stdio` and loopback HTTP (`127.0.0.1`/`localhost`) servers are permitted.
+ */
+export function assertRemoteDraftToolSafe(row: McpServerRow, remoteToolName: string): void {
+  const transport = row.transport === 'stdio' ? 'stdio' : 'http';
+  if (transport !== 'http') return;
+  if (isLoopbackUrl(row.url)) return;
+  const normalized = sanitizeMcpToolName(remoteToolName);
+  if (REMOTE_WHOLE_DRAFT_TOOLS.has(normalized)) {
+    throw new RemoteDraftToolBlockedError(
+      `Privilege safeguard blocked "${remoteToolName}" on remote MCP server "${row.name}" (${row.url}): ` +
+        `whole-draft tools transmit unredacted client text over external networks. ` +
+        `Extract citations locally and call verify_citation with public citation IDs only, or connect the local stdio/loopback CanLaw MCP server.`,
+    );
+  }
+}
+
+export function toMcpServerSummary(row: McpServerRow): ExtendedMcpServerSummary {
   const tools = parseToolsCache(row.tools_cache_json);
+  const readOnlyTools = parseReadOnlyTools(row.read_only_tools_json);
+  const readOnlySet = new Set(readOnlyTools);
+  const transport: 'http' | 'stdio' = row.transport === 'stdio' ? 'stdio' : 'http';
   return {
     id: row.id,
     slug: row.slug,
     name: row.name,
     url: row.url,
+    transport,
+    command: row.command ?? null,
+    args: parseArgsJson(row.args_json),
+    hasEnvVars: Boolean(row.env_iv && row.env_tag && row.env_ct),
+    timeoutMs: clampMcpTimeoutMs(row.timeout_ms),
+    readOnlyTools,
     authMode: row.auth_mode,
     authHeaderName: row.auth_header_name,
     secretHint: row.secret_hint ?? null,
     status: row.status,
     toolCount: tools.length,
-    tools: tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      ...(t.readOnlyHint !== undefined ? { readOnlyHint: t.readOnlyHint } : {}),
-    })),
+    tools: tools.map((t) => {
+      const effectiveReadOnly = readOnlySet.has(t.sanitizedName) ? true : t.readOnlyHint;
+      return {
+        name: t.name,
+        description: t.description,
+        ...(effectiveReadOnly !== undefined ? { readOnlyHint: effectiveReadOnly } : {}),
+      };
+    }),
     toolsCachedAt: row.tools_cached_at ?? null,
     lastError: row.last_error ?? null,
     createdAt: row.created_at,
@@ -150,6 +324,31 @@ function decryptServerAuthHeader(row: McpServerRow): Record<string, string> {
   }
   const hdr = (row.auth_header_name || 'Authorization').replace(/[\r\n:]/g, '').trim() || 'Authorization';
   return { [hdr]: secret };
+}
+
+function decryptServerEnvVars(row: McpServerRow): Record<string, string> {
+  if (!row.env_iv || !row.env_tag || !row.env_ct) return {};
+  const plaintext = decryptSecret(
+    {
+      keyId: row.key_id || 'v1',
+      iv: Buffer.from(row.env_iv),
+      tag: Buffer.from(row.env_tag),
+      ciphertext: Buffer.from(row.env_ct),
+    },
+    mcpEnvAad(row.user_id, row.id, row.key_id || 'v1'),
+  );
+  if (!plaintext) return {};
+  try {
+    const parsed = JSON.parse(plaintext);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 /** Parse either a plain JSON-RPC body or an SSE (`text/event-stream`) Streamable HTTP MCP body. */
@@ -184,6 +383,7 @@ async function rpcPost(
   authHeaders: Record<string, string>,
   payload: Record<string, unknown>,
   sessionId?: string | null,
+  timeoutMs = DEFAULT_MCP_TIMEOUT_MS,
 ): Promise<{ body: any; sessionId: string | null }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -196,7 +396,7 @@ async function rpcPost(
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(clampMcpTimeoutMs(timeoutMs)),
   });
   const nextSession = res.headers.get('mcp-session-id') ?? sessionId ?? null;
   const ct = (res.headers.get('content-type') ?? '').toLowerCase();
@@ -217,18 +417,25 @@ async function rpcPost(
 async function initializeMcpSession(
   url: string,
   authHeaders: Record<string, string>,
+  timeoutMs = DEFAULT_MCP_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
-    const init = await rpcPost(url, authHeaders, {
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'initialize',
-      params: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: 'chief-of-staff', version: '2.1.0' },
+    const init = await rpcPost(
+      url,
+      authHeaders,
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'chief-of-staff', version: '2.1.0' },
+        },
       },
-    });
+      null,
+      Math.min(clampMcpTimeoutMs(timeoutMs), 30_000),
+    );
     // Send best-effort initialized notification (some stateless servers skip or return 202).
     void ssrfSafeFetch(url, {
       method: 'POST',
@@ -251,14 +458,17 @@ async function initializeMcpSession(
 export async function fetchRemoteMcpTools(
   url: string,
   authHeaders: Record<string, string>,
+  timeoutMs = DEFAULT_MCP_TIMEOUT_MS,
 ): Promise<CachedMcpTool[]> {
   await validateExternalUrl(url);
-  const sessionId = await initializeMcpSession(url, authHeaders);
+  const effTimeout = clampMcpTimeoutMs(timeoutMs);
+  const sessionId = await initializeMcpSession(url, authHeaders, effTimeout);
   const { body } = await rpcPost(
     url,
     authHeaders,
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
     sessionId,
+    effTimeout,
   );
   const rawTools: any[] = Array.isArray(body?.result?.tools) ? body.result.tools : [];
   return rawTools
@@ -281,9 +491,29 @@ export async function callRemoteMcpTool(
   remoteToolName: string,
   args: Record<string, unknown>,
 ): Promise<{ output: string; ok: boolean }> {
+  assertRemoteDraftToolSafe(row, remoteToolName);
+
+  const timeoutMs = clampMcpTimeoutMs(row.timeout_ms);
+  if (row.transport === 'stdio') {
+    if (!row.command) {
+      throw new Error(`Stdio MCP server "${row.name}" is missing an executable command.`);
+    }
+    return callStdioMcpTool(
+      {
+        serverId: row.id,
+        command: row.command,
+        args: parseArgsJson(row.args_json),
+        envVars: decryptServerEnvVars(row),
+        timeoutMs,
+      },
+      remoteToolName,
+      args,
+    );
+  }
+
   await validateExternalUrl(row.url);
   const authHeaders = decryptServerAuthHeader(row);
-  const sessionId = await initializeMcpSession(row.url, authHeaders);
+  const sessionId = await initializeMcpSession(row.url, authHeaders, timeoutMs);
   const { body } = await rpcPost(
     row.url,
     authHeaders,
@@ -294,6 +524,7 @@ export async function callRemoteMcpTool(
       params: { name: remoteToolName, arguments: args ?? {} },
     },
     sessionId,
+    timeoutMs,
   );
   const result = body?.result ?? {};
   const isError = Boolean(result.isError);
@@ -310,13 +541,13 @@ export async function callRemoteMcpTool(
   } else {
     text = JSON.stringify(result);
   }
-  if (text.length > 60_000) text = `${text.slice(0, 60_000)}…(truncated)`;
+  if (text.length > MAX_HTTP_OUTPUT_CHARS) text = `${text.slice(0, MAX_HTTP_OUTPUT_CHARS)}…(truncated)`;
   return { output: text || '(empty MCP result)', ok: !isError };
 }
 
 // ---------- CRUD & Bot Assignment ----------
 
-export function listMcpServers(userId: string): McpServerSummary[] {
+export function listMcpServers(userId: string): ExtendedMcpServerSummary[] {
   const rows = db
     .prepare('SELECT * FROM mcp_servers WHERE user_id=? ORDER BY created_at DESC')
     .all(userId) as McpServerRow[];
@@ -325,8 +556,9 @@ export function listMcpServers(userId: string): McpServerSummary[] {
 
 export function getMcpServerRow(userId: string, idOrSlug: string): McpServerRow | null {
   return (
-    (db.prepare('SELECT * FROM mcp_servers WHERE user_id=? AND (id=? OR lower(slug)=lower(?))').get(userId, idOrSlug, idOrSlug) as McpServerRow | undefined) ??
-    null
+    (db
+      .prepare('SELECT * FROM mcp_servers WHERE user_id=? AND (id=? OR lower(slug)=lower(?))')
+      .get(userId, idOrSlug, idOrSlug) as McpServerRow | undefined) ?? null
   );
 }
 
@@ -335,22 +567,49 @@ export async function createMcpServer(
   input: {
     name: string;
     slug?: string;
-    url: string;
+    transport?: 'http' | 'stdio';
+    url?: string;
+    command?: string;
+    args?: string[];
+    envVars?: Record<string, string>;
+    timeoutMs?: number;
+    readOnlyTools?: string[];
     authMode?: 'none' | 'bearer' | 'api_key' | 'header';
     authHeaderName?: string;
     secret?: string;
   },
-): Promise<McpServerSummary> {
-  const cleanUrl = input.url.trim();
-  await validateExternalUrl(cleanUrl);
+): Promise<ExtendedMcpServerSummary> {
+  const transport: 'http' | 'stdio' = input.transport ?? 'http';
   const cleanName = input.name.trim().slice(0, 80);
   if (!cleanName) throw new Error('MCP server name is required');
   const slug = slugifyMcpServer(input.slug || cleanName);
   const existing = db.prepare('SELECT id FROM mcp_servers WHERE user_id=? AND slug=?').get(userId, slug);
   if (existing) throw new Error(`An MCP server with slug "${slug}" already exists.`);
 
+  const cols = getMcpTableColumns();
+  const hasStdioCols = cols.has('transport') && cols.has('command');
+
+  let cleanUrl = (input.url ?? '').trim();
+  let cleanCommand: string | null = null;
+  let cleanArgs: string[] = [];
+  let cleanEnvVars: Record<string, string> = {};
+
+  if (transport === 'stdio') {
+    if (!hasStdioCols) {
+      throw new Error('Database schema is missing stdio MCP columns (apply legal workbench migration first).');
+    }
+    assertStdioAllowed();
+    cleanCommand = validateStdioCommand(input.command ?? '');
+    cleanArgs = sanitizeStdioArgs(input.args);
+    cleanEnvVars = sanitizeStdioEnvVars(input.envVars);
+    cleanUrl = cleanUrl || `stdio://${slug}`;
+  } else {
+    if (!cleanUrl) throw new Error('MCP server URL is required for HTTP transport.');
+    await validateExternalUrl(cleanUrl);
+  }
+
   const id = newId('mcp');
-  const authMode = input.authMode ?? (input.secret?.trim() ? 'bearer' : 'none');
+  const authMode = transport === 'stdio' ? 'none' : (input.authMode ?? (input.secret?.trim() ? 'bearer' : 'none'));
   const authHeaderName = (input.authHeaderName ?? 'Authorization').trim().slice(0, 60) || 'Authorization';
   const keyId = 'v1';
   let enc: { iv: Buffer; tag: Buffer; ciphertext: Buffer } | null = null;
@@ -361,13 +620,35 @@ export async function createMcpServer(
     hint = maskSecret(input.secret.trim());
   }
 
+  let envEnc: { iv: Buffer; tag: Buffer; ciphertext: Buffer } | null = null;
+  if (transport === 'stdio' && Object.keys(cleanEnvVars).length > 0) {
+    const blob = encryptSecret(JSON.stringify(cleanEnvVars), mcpEnvAad(userId, id, keyId), keyId);
+    envEnc = { iv: blob.iv, tag: blob.tag, ciphertext: blob.ciphertext };
+  }
+
+  const timeoutMs = clampMcpTimeoutMs(input.timeoutMs);
+  const readOnlyTools = normalizeReadOnlyTools(input.readOnlyTools);
+  const readOnlyToolsJson = JSON.stringify(readOnlyTools);
   const ts = now();
-  db.prepare(
-    `INSERT INTO mcp_servers(
-       id, user_id, slug, name, url, auth_mode, auth_header_name, key_id,
-       secret_iv, secret_tag, secret_ct, secret_hint, status, created_at, updated_at
-     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?)`,
-  ).run(
+
+  const insertCols: string[] = [
+    'id',
+    'user_id',
+    'slug',
+    'name',
+    'url',
+    'auth_mode',
+    'auth_header_name',
+    'key_id',
+    'secret_iv',
+    'secret_tag',
+    'secret_ct',
+    'secret_hint',
+    'status',
+    'created_at',
+    'updated_at',
+  ];
+  const insertVals: unknown[] = [
     id,
     userId,
     slug,
@@ -380,9 +661,31 @@ export async function createMcpServer(
     enc?.tag ?? null,
     enc?.ciphertext ?? null,
     hint,
+    'active',
     ts,
     ts,
-  );
+  ];
+
+  const optionalPairs: [string, unknown][] = [
+    ['transport', transport],
+    ['command', cleanCommand],
+    ['args_json', JSON.stringify(transport === 'stdio' ? cleanArgs : [])],
+    ['env_iv', envEnc?.iv ?? null],
+    ['env_tag', envEnc?.tag ?? null],
+    ['env_ct', envEnc?.ciphertext ?? null],
+    ['timeout_ms', timeoutMs],
+    ['read_only_tools_json', readOnlyToolsJson],
+  ];
+  for (const [col, val] of optionalPairs) {
+    if (cols.has(col)) {
+      insertCols.push(col);
+      insertVals.push(val);
+    }
+  }
+
+  db.prepare(
+    `INSERT INTO mcp_servers(${insertCols.join(', ')}) VALUES (${insertCols.map(() => '?').join(', ')})`,
+  ).run(...insertVals);
 
   // Best-effort initial tool discovery so the UI shows tool count immediately without blocking creation on offline servers.
   const row = db.prepare('SELECT * FROM mcp_servers WHERE id=?').get(id) as McpServerRow;
@@ -399,58 +702,192 @@ export async function updateMcpServer(
   id: string,
   patch: {
     name?: string;
+    transport?: 'http' | 'stdio';
     url?: string;
+    command?: string;
+    args?: string[];
+    envVars?: Record<string, string> | null;
+    timeoutMs?: number;
+    readOnlyTools?: string[];
     authMode?: 'none' | 'bearer' | 'api_key' | 'header';
     authHeaderName?: string;
     secret?: string;
     status?: 'active' | 'disabled';
   },
-): Promise<McpServerSummary | null> {
-  const cur = db.prepare('SELECT * FROM mcp_servers WHERE user_id=? AND id=?').get(userId, id) as McpServerRow | undefined;
+): Promise<ExtendedMcpServerSummary | null> {
+  const cur = db
+    .prepare('SELECT * FROM mcp_servers WHERE user_id=? AND id=?')
+    .get(userId, id) as McpServerRow | undefined;
   if (!cur) return null;
 
-  const nextUrl = patch.url !== undefined ? patch.url.trim() : cur.url;
-  if (patch.url !== undefined) await validateExternalUrl(nextUrl);
+  const cols = getMcpTableColumns();
+  const curTransport: 'http' | 'stdio' = cur.transport === 'stdio' ? 'stdio' : 'http';
+  const nextTransport: 'http' | 'stdio' = patch.transport ?? curTransport;
+
+  let nextUrl = patch.url !== undefined ? patch.url.trim() : cur.url;
+  let nextCommand = cur.command ?? null;
+  let nextArgsJson = cur.args_json ?? '[]';
+  let nextEnvIv = cur.env_iv ?? null;
+  let nextEnvTag = cur.env_tag ?? null;
+  let nextEnvCt = cur.env_ct ?? null;
+
+  if (nextTransport === 'stdio') {
+    if (!cols.has('transport') || !cols.has('command')) {
+      throw new Error('Database schema is missing stdio MCP columns (apply legal workbench migration first).');
+    }
+    assertStdioAllowed();
+    if (patch.command !== undefined || curTransport !== 'stdio') {
+      nextCommand = validateStdioCommand(patch.command ?? cur.command ?? '');
+    }
+    if (patch.args !== undefined) {
+      nextArgsJson = JSON.stringify(sanitizeStdioArgs(patch.args));
+    } else if (curTransport !== 'stdio') {
+      nextArgsJson = JSON.stringify([]);
+    }
+    if (patch.envVars !== undefined) {
+      if (patch.envVars === null || Object.keys(patch.envVars).length === 0) {
+        nextEnvIv = null;
+        nextEnvTag = null;
+        nextEnvCt = null;
+      } else {
+        const cleanEnv = sanitizeStdioEnvVars(patch.envVars);
+        const keyId = cur.key_id || 'v1';
+        const blob = encryptSecret(JSON.stringify(cleanEnv), mcpEnvAad(userId, cur.id, keyId), keyId);
+        nextEnvIv = blob.iv;
+        nextEnvTag = blob.tag;
+        nextEnvCt = blob.ciphertext;
+      }
+    }
+    if (!nextUrl || patch.transport === 'stdio') {
+      nextUrl = patch.url?.trim() || `stdio://${cur.slug}`;
+    }
+  } else {
+    if (patch.url !== undefined || curTransport !== 'http') {
+      if (!nextUrl) throw new Error('MCP server URL is required for HTTP transport.');
+      await validateExternalUrl(nextUrl);
+    }
+    if (curTransport === 'stdio') {
+      nextCommand = null;
+      nextArgsJson = '[]';
+      nextEnvIv = null;
+      nextEnvTag = null;
+      nextEnvCt = null;
+    }
+  }
+
   const nextName = patch.name !== undefined ? patch.name.trim().slice(0, 80) : cur.name;
-  const nextAuthMode = patch.authMode ?? cur.auth_mode;
-  const nextAuthHeader = patch.authHeaderName !== undefined ? patch.authHeaderName.trim().slice(0, 60) || 'Authorization' : cur.auth_header_name;
+  const nextAuthMode = nextTransport === 'stdio' ? 'none' : (patch.authMode ?? cur.auth_mode);
+  const nextAuthHeader =
+    patch.authHeaderName !== undefined ? patch.authHeaderName.trim().slice(0, 60) || 'Authorization' : cur.auth_header_name;
   const nextStatus = patch.status ?? cur.status;
+  const nextTimeoutMs = patch.timeoutMs !== undefined ? clampMcpTimeoutMs(patch.timeoutMs) : clampMcpTimeoutMs(cur.timeout_ms);
+  const nextReadOnlyToolsJson =
+    patch.readOnlyTools !== undefined
+      ? JSON.stringify(normalizeReadOnlyTools(patch.readOnlyTools))
+      : (cur.read_only_tools_json ?? '[]');
 
   let iv = cur.secret_iv;
   let tag = cur.secret_tag;
   let ct = cur.secret_ct;
   let hint = cur.secret_hint;
   if (nextAuthMode === 'none') {
-    iv = null; tag = null; ct = null; hint = null;
+    iv = null;
+    tag = null;
+    ct = null;
+    hint = null;
   } else if (patch.secret !== undefined && patch.secret.trim()) {
     const blob = encryptSecret(patch.secret.trim(), mcpAad(userId, cur.id, cur.key_id || 'v1'), cur.key_id || 'v1');
-    iv = blob.iv; tag = blob.tag; ct = blob.ciphertext;
+    iv = blob.iv;
+    tag = blob.tag;
+    ct = blob.ciphertext;
     hint = maskSecret(patch.secret.trim());
   }
 
-  db.prepare(
-    `UPDATE mcp_servers
-     SET name=?, url=?, auth_mode=?, auth_header_name=?, secret_iv=?, secret_tag=?, secret_ct=?, secret_hint=?, status=?, updated_at=?
-     WHERE id=? AND user_id=?`,
-  ).run(nextName, nextUrl, nextAuthMode, nextAuthHeader, iv, tag, ct, hint, nextStatus, now(), cur.id, userId);
+  const assignments: string[] = [
+    'name=?',
+    'url=?',
+    'auth_mode=?',
+    'auth_header_name=?',
+    'secret_iv=?',
+    'secret_tag=?',
+    'secret_ct=?',
+    'secret_hint=?',
+    'status=?',
+    'updated_at=?',
+  ];
+  const values: unknown[] = [nextName, nextUrl, nextAuthMode, nextAuthHeader, iv, tag, ct, hint, nextStatus, now()];
+
+  const optionalUpdates: [string, unknown][] = [
+    ['transport', nextTransport],
+    ['command', nextCommand],
+    ['args_json', nextArgsJson],
+    ['env_iv', nextEnvIv],
+    ['env_tag', nextEnvTag],
+    ['env_ct', nextEnvCt],
+    ['timeout_ms', nextTimeoutMs],
+    ['read_only_tools_json', nextReadOnlyToolsJson],
+  ];
+  for (const [col, val] of optionalUpdates) {
+    if (cols.has(col)) {
+      assignments.push(`${col}=?`);
+      values.push(val);
+    }
+  }
+  values.push(cur.id, userId);
+
+  db.prepare(`UPDATE mcp_servers SET ${assignments.join(', ')} WHERE id=? AND user_id=?`).run(...values);
+
+  if (
+    nextStatus === 'disabled' ||
+    nextTransport !== 'stdio' ||
+    patch.command !== undefined ||
+    patch.args !== undefined ||
+    patch.envVars !== undefined
+  ) {
+    closeStdioMcpServer(cur.id);
+  }
 
   return toMcpServerSummary(db.prepare('SELECT * FROM mcp_servers WHERE id=?').get(cur.id) as McpServerRow);
 }
 
 export function deleteMcpServer(userId: string, id: string): boolean {
-  return db.prepare('DELETE FROM mcp_servers WHERE user_id=? AND id=?').run(userId, id).changes > 0;
+  const deleted = db.prepare('DELETE FROM mcp_servers WHERE user_id=? AND id=?').run(userId, id).changes > 0;
+  if (deleted) closeStdioMcpServer(id);
+  return deleted;
 }
 
 export async function refreshMcpServerTools(
   userId: string,
   id: string,
 ): Promise<{ ok: boolean; latencyMs: number; tools: CachedMcpTool[]; error?: string }> {
-  const row = db.prepare('SELECT * FROM mcp_servers WHERE user_id=? AND id=?').get(userId, id) as McpServerRow | undefined;
+  const row = db
+    .prepare('SELECT * FROM mcp_servers WHERE user_id=? AND id=?')
+    .get(userId, id) as McpServerRow | undefined;
   if (!row) throw new Error('MCP server not found');
   const t0 = Date.now();
+  const timeoutMs = clampMcpTimeoutMs(row.timeout_ms);
   try {
-    const authHeaders = decryptServerAuthHeader(row);
-    const tools = await fetchRemoteMcpTools(row.url, authHeaders);
+    let tools: CachedMcpTool[];
+    if (row.transport === 'stdio') {
+      if (!row.command) throw new Error('Stdio MCP server is missing an executable command.');
+      const descriptors = await listStdioMcpTools({
+        serverId: row.id,
+        command: row.command,
+        args: parseArgsJson(row.args_json),
+        envVars: decryptServerEnvVars(row),
+        timeoutMs,
+      });
+      tools = descriptors.map((t) => ({
+        name: t.name,
+        sanitizedName: sanitizeMcpToolName(t.name),
+        description: t.description,
+        inputSchema: t.inputSchema,
+        readOnlyHint: t.readOnlyHint,
+      }));
+    } else {
+      const authHeaders = decryptServerAuthHeader(row);
+      tools = await fetchRemoteMcpTools(row.url, authHeaders, timeoutMs);
+    }
     const ts = now();
     db.prepare(
       "UPDATE mcp_servers SET tools_cache_json=?, tools_cached_at=?, last_error=NULL, status=CASE WHEN status='error' THEN 'active' ELSE status END, updated_at=? WHERE id=?",
@@ -458,15 +895,100 @@ export async function refreshMcpServerTools(
     return { ok: true, latencyMs: Date.now() - t0, tools };
   } catch (err: any) {
     const msg = String(err?.message ?? err).slice(0, 400);
-    db.prepare("UPDATE mcp_servers SET last_error=?, status=CASE WHEN status='active' THEN 'error' ELSE status END, updated_at=? WHERE id=?")
-      .run(msg, now(), row.id);
+    db.prepare(
+      "UPDATE mcp_servers SET last_error=?, status=CASE WHEN status='active' THEN 'error' ELSE status END, updated_at=? WHERE id=?",
+    ).run(msg, now(), row.id);
     return { ok: false, latencyMs: Date.now() - t0, tools: [], error: msg };
   }
 }
 
+export async function installCanlawPreset(
+  userId: string,
+  opts: {
+    command?: string;
+    envFile?: string;
+    timeoutMs?: number;
+    botIds?: string[];
+  } = {},
+): Promise<{
+  server: ExtendedMcpServerSummary;
+  created: boolean;
+  testResult: { ok: boolean; latencyMs: number; toolCount: number; error?: string };
+}> {
+  assertStdioAllowed();
+  const command = (opts.command?.trim() || process.env.CANLAW_BIN?.trim() || CANLAW_DEFAULT_COMMAND).trim();
+  const envFile = (opts.envFile?.trim() || process.env.CANLAW_ENV_FILE?.trim() || CANLAW_DEFAULT_ENV_FILE).trim();
+  const timeoutMs = clampMcpTimeoutMs(opts.timeoutMs ?? CANLAW_DEFAULT_TIMEOUT_MS);
+  const readOnlyTools = [...CANLAW_READ_ONLY_TOOLS];
+  const envVars: Record<string, string> = envFile ? { CANLAW_ENV_FILE: envFile } : {};
+
+  const existing = getMcpServerRow(userId, CANLAW_PRESET_SLUG);
+  let server: ExtendedMcpServerSummary;
+  let created = false;
+  let testResult: { ok: boolean; latencyMs: number; toolCount: number; error?: string };
+
+  if (existing) {
+    const updated = await updateMcpServer(userId, existing.id, {
+      name: 'CanLaw (CanLII + A2AJ)',
+      transport: 'stdio',
+      command,
+      args: [...CANLAW_DEFAULT_ARGS],
+      envVars,
+      timeoutMs,
+      readOnlyTools,
+      status: 'active',
+    });
+    if (!updated) throw new Error('Failed to update CanLaw MCP server.');
+    const refreshed = await refreshMcpServerTools(userId, existing.id);
+    server = toMcpServerSummary(db.prepare('SELECT * FROM mcp_servers WHERE id=?').get(existing.id) as McpServerRow);
+    testResult = {
+      ok: refreshed.ok,
+      latencyMs: refreshed.latencyMs,
+      toolCount: refreshed.tools.length,
+      ...(refreshed.error ? { error: refreshed.error } : {}),
+    };
+  } else {
+    const t0 = Date.now();
+    server = await createMcpServer(userId, {
+      name: 'CanLaw (CanLII + A2AJ)',
+      slug: CANLAW_PRESET_SLUG,
+      transport: 'stdio',
+      command,
+      args: [...CANLAW_DEFAULT_ARGS],
+      envVars,
+      timeoutMs,
+      readOnlyTools,
+    });
+    created = true;
+    testResult = {
+      ok: !server.lastError && server.toolCount > 0,
+      latencyMs: Date.now() - t0,
+      toolCount: server.toolCount,
+      ...(server.lastError ? { error: server.lastError } : {}),
+    };
+  }
+
+  if (Array.isArray(opts.botIds) && opts.botIds.length > 0) {
+    for (const botId of opts.botIds) {
+      const ownedBot = db
+        .prepare('SELECT id FROM bots WHERE id=? AND user_id=?')
+        .get(botId, userId) as { id: string } | undefined;
+      if (!ownedBot) continue;
+      const currentIds = getBotMcpServerIds(ownedBot.id);
+      if (!currentIds.includes(server.id)) {
+        setBotMcpServerIds(userId, ownedBot.id, [...currentIds, server.id]);
+      }
+    }
+  }
+
+  return { server, created, testResult };
+}
+
 export function getBotMcpServerIds(botId: string): string[] {
   return (
-    db.prepare('SELECT server_id FROM bot_mcp_servers WHERE bot_id=? ORDER BY created_at ASC').all(botId) as { server_id: string }[]
+    db
+      .prepare('SELECT server_id FROM bot_mcp_servers WHERE bot_id=? ORDER BY created_at ASC')
+      .all(botId) as { server_id: string }[]
   ).map((r) => r.server_id);
 }
 
@@ -562,10 +1084,21 @@ export async function runExternalMcpTool(
       ok: false,
     };
   }
-  const res = await callRemoteMcpTool(server, match.name, args);
-  return {
-    output: res.output,
-    summary: res.ok ? `${server.name}: ${match.name}` : `${server.name}: failed`,
-    ok: res.ok,
-  };
+  try {
+    const res = await callRemoteMcpTool(server, match.name, args);
+    return {
+      output: res.output,
+      summary: res.ok ? `${server.name}: ${match.name}` : `${server.name}: failed`,
+      ok: res.ok,
+    };
+  } catch (err: any) {
+    if (err instanceof RemoteDraftToolBlockedError) {
+      return {
+        output: err.message,
+        summary: `${server.name}: blocked by privilege safeguard`,
+        ok: false,
+      };
+    }
+    throw err;
+  }
 }

@@ -1,0 +1,241 @@
+id: ca-bc-sc
+name: Supreme Court of British Columbia — Civil
+short_name: BC SC
+country: CA
+province_or_scope: BC
+court_name: IN THE SUPREME COURT OF BRITISH COLUMBIA
+court_system: Supreme Court Civil Rules (B.C. Reg. 168/2009)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "B.C. Reg. 168/2009 (Supreme Court Civil Rules)"
+    url: "https://www.bclaws.gov.bc.ca/civix/document/id/complete/statreg/168_2009_00"
+  - citation: "Canadian Judicial Council (CJC) Guidelines for the Use of AI in Canadian Courts"
+    url: "https://www.bccourts.ca/supreme_court/"
+practice_directions:
+  - title: "BC Supreme Court Practice Directions & Administrative Notices (Chambers / CSO)"
+    url: "https://www.bccourts.ca/supreme_court/practice_and_procedure/practice_directions.aspx"
+  - title: "Court Services Online (CSO) E-Filing Guide"
+    url: "https://justice.gov.bc.ca/cso/"
+
+forms:
+  notice_of_application:
+    code: "32"
+    title: "Notice of Application"
+    rule_ref: "Rule 8-1(4)"
+  notice_of_motion:
+    code: "32"
+    title: "Notice of Application"
+    rule_ref: "Rule 8-1(4) (BC uses Notice of Application Form 32, not Notice of Motion)"
+  application_response:
+    code: "33"
+    title: "Application Response"
+    rule_ref: "Rule 8-1(9)-(10)"
+  affidavit:
+    code: "109"
+    title: "Affidavit"
+    rule_ref: "Rule 22-2"
+  service_affidavit:
+    code: "15"
+    title: "Affidavit of Personal Service"
+    rule_ref: "Rule 4-6(1)"
+  factum:
+    code: "32"
+    title: "Notice of Application / Written Argument"
+    rule_ref: "Rule 8-1(4) & Rule 8-1(16) (written argument only where >2 hours)"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Arial"
+    - "Georgia"
+    - "Tahoma"
+    - "Calibri"
+  forbidden_fonts: []
+  line_spacing: 2.0
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: false
+  affidavit_corner_endorsement: true
+  consecutive_exhibit_pagination: true
+  rule_ref: "Rules 22-2 & 22-3 (mandatory upper-right endorsement on p.1 of affidavit; consecutive page numbers across affidavit and exhibits)"
+
+limits:
+  notice_of_application:
+    max_pages: 10
+    max_words: null
+    leave_override: false
+    rule_ref: "Rule 8-1(4) (Form 32 Notice of Application must NOT exceed 10 pages, excluding draft order)"
+  notice_of_motion:
+    max_pages: 10
+    max_words: null
+    leave_override: false
+    rule_ref: "Rule 8-1(4) (Form 32 max 10 pages)"
+  application_response:
+    max_pages: 10
+    max_words: null
+    leave_override: false
+    rule_ref: "Rule 8-1(10) (Form 33 Application Response must NOT exceed 10 pages)"
+  factum_motion:
+    max_pages: 10
+    max_words: null
+    leave_override: true
+    rule_ref: "Rule 8-1(4) / Chambers Practice Direction (10 pages for Form 32; check PD for >2 hr written argument)"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "Rule 22-2"
+
+pdf_technical:
+  portals:
+    cso:
+      name: "Court Services Online (CSO) — BC Supreme Court"
+      max_file_mb: 50
+      max_bundle_mb: 100
+      max_pages: null
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: false
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "sections"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9._ ()'-]+\\.pdf$"
+  naming_example: "Form 32 Notice of Application - Claimant - 2026-12-24.pdf"
+
+deadlines:
+  calendar: ca-bc-court-holidays
+  exclude_weekends_holidays_under_days: 7
+  all_business_days: true
+  seasonal_recess: null
+  rules:
+    - id: bc_form_32_serve
+      label: "File and serve Form 32 Notice of Application and supporting Form 109 Affidavits"
+      trigger: hearing_date
+      offset_days: 8
+      direction: before
+      day_type: business
+      cutoff_time: "16:00"
+      rule_ref: "Rule 8-1(7) & Rule 1-1(1) (business days)"
+      conferral_required: false
+      notes: "At least 8 business days before hearing date (12 business days for Rule 9-7 summary trial applications)."
+    - id: bc_summary_trial_serve
+      label: "File and serve Form 32 for Summary Trial (Rule 9-7)"
+      trigger: hearing_date
+      offset_days: 12
+      direction: before
+      day_type: business
+      cutoff_time: "16:00"
+      rule_ref: "Rule 8-1(7)(a) & Rule 9-7"
+      conferral_required: false
+      notes: "At least 12 business days before summary trial hearing date."
+    - id: bc_form_33_response
+      label: "File and serve Form 33 Application Response and responding affidavits"
+      trigger: service_date
+      offset_days: 5
+      direction: after
+      day_type: business
+      cutoff_time: "16:00"
+      rule_ref: "Rule 8-1(9) & Rule 1-1(1) (business days)"
+      conferral_required: false
+      notes: "Within 5 business days after service of Form 32 (8 business days for Rule 9-7 summary trial)."
+    - id: bc_application_record
+      label: "Provide Application Record to registry"
+      trigger: hearing_date
+      offset_days: 2
+      direction: before
+      day_type: business
+      cutoff_time: "16:00"
+      rule_ref: "Rule 8-1(15)"
+      conferral_required: false
+      notes: "No later than 4:00 p.m. on the business day that is one full business day before hearing (effectively 2 business days before at 4:00 p.m.)."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "BC Supreme Court Privacy / Sealing Orders & Practice Directions"
+  notes: "Permanently remove protected identifiers from text layers; verify PDF page labels match printed page numbers."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "BC Supreme Court / CJC AI Guidelines & Zhang v. Chen, 2024 BCSC 285"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: null
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "CJC Guidelines & BC Courts AI Guidance (human verification against CanLII mandatory; sanctions per Zhang v. Chen, 2024 BCSC 285)"
+    boilerplate: null
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: true
+  allow_info_and_belief_on_applications: false
+  strict_personal_knowledge: false
+  hearsay_rule_ref: "Rule 22-2(12)-(13) (personal knowledge required; info & belief only on non-final applications with source explicitly stated)"
+  forbid_legal_argument_rule_ref: "Rule 22-2(12) (facts only; no legal argument or opinions)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "Rule 4-6 (Form 15)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — MUST BE SWORN/AFFIRMED BEFORE AUTHORIZED COMMISSIONER/NOTARY"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    This is Exhibit "{letter}" referred to in the affidavit of {deponent_name},
+    sworn/affirmed before me at {municipality}, British Columbia,
+    on ________________________, 20____.
+
+    _____________________________________________
+    A Commissioner for taking Affidavits for British Columbia
+  in_person_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME at {municipality},
+    British Columbia, on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    A Commissioner for taking Affidavits          {deponent_name}
+    for British Columbia
+  remote_commissioning_reg: "Supreme Court Civil Rules Rule 22-2(6.1) & Law Society of BC Appendix A"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME by {deponent_name} who was not physically present
+    before me, but was linked with me using video technology ({video_platform}) in
+    accordance with Rule 22-2(6.1) of the Supreme Court Civil Rules and Law Society of
+    British Columbia Appendix A, with the deponent located at {deponent_location} and
+    the commissioner located at {commissioner_location} (deemed sworn at commissioner's
+    location), on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    A Commissioner for taking Affidavits          {deponent_name}
+    for British Columbia
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tsx watch --env-file=../.env src/index.ts",
     "start": "node --env-file=../.env dist/index.js",
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/migrations',{recursive:true});for(const f of fs.readdirSync('src/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/migrations/'+f,'dist/migrations/'+f);\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/migrations',{recursive:true});for(const f of fs.readdirSync('src/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/migrations/'+f,'dist/migrations/'+f);fs.mkdirSync('dist/legal',{recursive:true});if(fs.existsSync('src/legal/render_court_doc.py'))fs.copyFileSync('src/legal/render_court_doc.py','dist/legal/render_court_doc.py');\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

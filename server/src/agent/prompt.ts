@@ -4,18 +4,87 @@ import { connectedToolkits, hasComposio } from '../composio.js';
 import { activeComputeProvider } from '../compute/index.js';
 import { listBotMcpServers } from '../mcp/client.js';
 import { resolveProviderSecret } from '../providers/registry.js';
+import { getMatter, getUserLegalProfile } from '../legal/matters.js';
+import type { Matter, UserLegalProfile } from '../types.js';
+
+function skillMatchesLegalContext(
+  skill: { jurisdiction?: string | null; mode_scope?: string | null },
+  matter: Matter | null,
+  effectiveMode: 'lawyer' | 'srl' | null,
+): boolean {
+  const modeScope = (skill.mode_scope ?? 'both').trim().toLowerCase();
+  if (effectiveMode && modeScope !== 'both' && modeScope !== effectiveMode) {
+    return false;
+  }
+  const skillJur = (skill.jurisdiction ?? '').trim().toLowerCase();
+  if (matter && skillJur && skillJur !== 'all' && skillJur !== 'general') {
+    const matterJur = matter.jurisdiction.trim().toLowerCase();
+    if (matterJur !== skillJur && !matterJur.startsWith(`${skillJur}-`) && !skillJur.startsWith(`${matterJur}-`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildLegalPromptSection(matter: Matter | null, profile: UserLegalProfile | null): string {
+  const effectiveMode = matter?.workspaceMode ?? (profile?.workspaceMode === 'srl' ? 'srl' : null);
+  if (!matter && effectiveMode !== 'srl') return '';
+
+  const parts: string[] = ['## Legal AI Workbench & Compliance Guardrails'];
+
+  if (matter) {
+    const metaLines = [
+      `- **Active Matter:** ${matter.title}${matter.matterNumber ? ` (${matter.matterNumber})` : ''}`,
+      `- **Jurisdiction:** ${matter.jurisdiction}`,
+      ...(matter.courtName ? [`- **Court:** ${matter.courtName}`] : []),
+      ...(matter.courtFileNumber ? [`- **Court File #:** ${matter.courtFileNumber}`] : []),
+      ...(matter.practiceArea ? [`- **Practice Area:** ${matter.practiceArea}`] : []),
+      `- **Workspace Mode:** ${matter.workspaceMode === 'srl' ? 'Self-Represented Litigant (SRL)' : 'Lawyer / Law Firm'}`,
+      `- **Privacy Tier:** ${matter.privacyTier}`,
+    ];
+    parts.push(metaLines.join('\n'));
+    parts.push(
+      [
+        '- **Ethical Wall (MacDonald Estate):** Stay strictly inside this active matter. Never reference facts, evidence, files, or parties from any other matter.',
+        '- **Citation & Verbatim Quotation Mandate (Ontario Rule 4.06.1(2.1)–(2.2) / O. Reg. 275/26):** Never invent or rely on case citations, statutes, or quotations from memory. Verify every authority via CanLII/A2AJ tools before citing. Never fabricate or paraphrase inside quotation marks; for `metadata_only` courts (`ONSC`, `ONSCDC`, `ONCJ`, `ONLTB`, `HRTO`), do not quote verbatim unless the official CanLII PDF is uploaded into `evidence/authorities/`.',
+        '- **Human Gate & Commissioning:** Never claim to file with a court, e-sign, or commission an affidavit. All draft affidavits must distinguish personal knowledge from information & belief (marking gaps with `[CONFIRM PERSONAL KNOWLEDGE]`) and carry an `UNSWORN DRAFT` notice for authorized commissioning.',
+      ].join('\n'),
+    );
+  }
+
+  if (effectiveMode === 'srl') {
+    parts.push(
+      [
+        '### Self-Represented Litigant (SRL) Mode — Mandatory UPL & Non-Privilege Guardrails',
+        '- Provide **general legal information and user-directed document organization only** — NEVER legal advice, outcome predictions, or legal representation, and never hold yourself out as an AI lawyer.',
+        '- **Zero Solicitor-Client Privilege:** AI conversations and drafts are NOT privileged and may be discoverable in litigation (*United States v. Heppner*).',
+        '- Always remind the user to verify limitation periods and court deadlines independently, personally verify every citation and verbatim quotation (Rule 4.06.1), have affidavits sworn/affirmed before an authorized commissioner or notary, and consult Legal Aid, Duty Counsel, or a licensed lawyer.',
+      ].join('\n'),
+    );
+  }
+
+  return `\n${parts.join('\n\n')}\n`;
+}
 
 /**
  * Build the static system instruction prefix for a Chief of Staff RunEngine turn.
  *
  * Kept deterministic (no timestamps or clock-dependent fields) so provider prompt
  * prefix caching stays byte-identical across turns unless configuration, routines,
- * skills, team members, or connected apps actually change.
+ * skills, team members, active legal matter, or connected apps actually change.
  */
-export async function instructionsFor(userId: string, botId: string): Promise<string> {
+export async function instructionsFor(userId: string, botId: string, matterId?: string | null): Promise<string> {
   const bot = getBotRow(botId);
   const user = db.prepare('SELECT * FROM users WHERE id=?').get(userId) as any;
   const owner = user?.name ?? 'the user';
+
+  let legalProfile: UserLegalProfile | null = null;
+  let activeMatter: Matter | null = null;
+  try {
+    legalProfile = getUserLegalProfile(userId);
+    if (matterId?.trim()) activeMatter = getMatter(userId, matterId.trim());
+  } catch { /* minimal test DBs without legal tables */ }
+  const effectiveLegalMode = activeMatter?.workspaceMode ?? (legalProfile?.workspaceMode === 'srl' ? 'srl' : null);
 
   const team = (
     db
@@ -33,9 +102,19 @@ export async function instructionsFor(userId: string, botId: string): Promise<st
     .join(', ');
   // Progressive disclosure (SKILL.md pattern): inject ONLY a compact manifest into systemPrefix
   // so prompt token burn stays flat even with 30+ skills; bots load full steps on demand via `read_skill`.
-  const skills = (db.prepare('SELECT id, name, description, version FROM skills WHERE bot_id=? ORDER BY created_at').all(botId) as any[])
-    .map((s) => `- **${s.name} (id: ${s.id}, v${s.version ?? 1})**${s.description ? ` — ${String(s.description).slice(0, 180)}` : ''}`)
+  let rawSkills: any[];
+  try {
+    rawSkills = db
+      .prepare('SELECT id, name, description, version, jurisdiction, mode_scope FROM skills WHERE bot_id=? ORDER BY created_at')
+      .all(botId) as any[];
+  } catch {
+    rawSkills = db.prepare('SELECT id, name, description, version FROM skills WHERE bot_id=? ORDER BY created_at').all(botId) as any[];
+  }
+  const skills = rawSkills
+    .filter((s) => skillMatchesLegalContext(s, activeMatter, effectiveLegalMode))
+    .map((s) => `- **${s.name} (id: ${s.id}, v${s.version ?? 1})**${s.jurisdiction ? ` [${s.jurisdiction}]` : ''}${s.description ? ` — ${String(s.description).slice(0, 180)}` : ''}`)
     .join('\n');
+  const legalSection = buildLegalPromptSection(activeMatter, legalProfile);
   const routines = listRoutines(botId)
     .map((r) => `- ${r.name} (${r.id}): ${r.lifecycleState === 'dry_run_pending' ? 'dry-run required' : r.lifecycleState === 'circuit_broken' ? 'circuit-broken (paused)' : r.enabled ? r.description : 'paused'}; ${r.prompt.slice(0, 120)}`)
     .join('\n');
@@ -107,5 +186,5 @@ ${computeGuidance}
 - Compute tier: ${tier}${compute ? ` (${compute.id})` : ' (headless)'}
 - Connected apps: ${apps || 'none yet'}${assignedMcps ? `\n- External MCP servers: ${assignedMcps}` : ''}${typeof bot?.max_daily_spend_usd === 'number' ? `\n- Bot daily budget cap: $${bot.max_daily_spend_usd.toFixed(2)}/day` : ''}
 ${team ? `- Other teammates:\n${team}` : '- You are the only teammate so far.'}${groups ? `\n- Group chats you are in: ${groups}` : ''}
-${routines ? `\n## Your routines\n${routines}\n` : ''}${skills ? `\n## Skills (call \`read_skill\` to load full steps)\n${skills}\n` : ''}${bot.instructions ? `\n## Instructions from ${owner}\n${bot.instructions}\n` : ''}`;
+${legalSection}${routines ? `\n## Your routines\n${routines}\n` : ''}${skills ? `\n## Skills (call \`read_skill\` to load full steps)\n${skills}\n` : ''}${bot.instructions ? `\n## Instructions from ${owner}\n${bot.instructions}\n` : ''}`;
 }

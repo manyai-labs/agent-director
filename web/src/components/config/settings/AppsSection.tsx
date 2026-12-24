@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { McpAccessTokenSummary, McpServerSummary, Toolkit } from '@shared/types';
 import { useConfigUI } from '../../../configStore';
 import { configApi, type IntegrationsResponse } from '../../../lib/configApi';
+import { legalApi } from '../../../lib/legalApi';
 import { useStore } from '../../../store';
 import { ToolkitLogo } from '../../ToolkitLogo';
 import { ConfirmButton } from '../ui';
@@ -18,7 +19,11 @@ export function AppsSection() {
   const [savingKey, setSavingKey] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
   const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'http' | 'stdio'>('http');
   const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpArgs, setMcpArgs] = useState('');
+  const [mcpTimeoutMs, setMcpTimeoutMs] = useState('20000');
   const [mcpAuthMode, setMcpAuthMode] = useState<'none' | 'bearer' | 'api_key'>('none');
   const [mcpSecret, setMcpSecret] = useState('');
   const [mcpBusy, setMcpBusy] = useState<string | null>(null);
@@ -114,25 +119,69 @@ export function AppsSection() {
 
   const addMcpServer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mcpName.trim() || !mcpUrl.trim() || mcpBusy) return;
+    const isStdio = mcpTransport === 'stdio';
+    if (!mcpName.trim() || (isStdio ? !mcpCommand.trim() : !mcpUrl.trim()) || mcpBusy) return;
     setMcpBusy('add');
     setError(null);
     setNotice(null);
     try {
-      const { server } = await configApi.createMcpServer({
-        name: mcpName.trim(),
-        url: mcpUrl.trim(),
-        authMode: mcpAuthMode,
-        ...(mcpAuthMode !== 'none' && mcpSecret.trim() ? { secret: mcpSecret.trim() } : {}),
-      });
+      const parsedTimeout = Number(mcpTimeoutMs);
+      const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout >= 5_000 ? Math.min(120_000, Math.round(parsedTimeout)) : undefined;
+      const parsedArgs = mcpArgs
+        .split(/[\s,]+/)
+        .map((a) => a.trim())
+        .filter(Boolean);
+      const { server } = await configApi.createMcpServer(
+        isStdio
+          ? {
+              name: mcpName.trim(),
+              transport: 'stdio',
+              command: mcpCommand.trim(),
+              args: parsedArgs,
+              timeoutMs: timeoutMs ?? 60_000,
+              authMode: 'none',
+            }
+          : {
+              name: mcpName.trim(),
+              transport: 'http',
+              url: mcpUrl.trim(),
+              timeoutMs,
+              authMode: mcpAuthMode,
+              ...(mcpAuthMode !== 'none' && mcpSecret.trim() ? { secret: mcpSecret.trim() } : {}),
+            },
+      );
       setMcpName('');
       setMcpUrl('');
+      setMcpCommand('');
+      setMcpArgs('');
+      setMcpTimeoutMs('20000');
       setMcpSecret('');
       setMcpAuthMode('none');
+      setMcpTransport('http');
       setNotice(`Added MCP server "${server.name}" (${server.toolCount} tools discovered). Assign it to teammates in Bot Settings → Permissions.`);
       load();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
+  const addCanlawPreset = async () => {
+    if (mcpBusy) return;
+    setMcpBusy('preset:canlaw');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await legalApi.installCanlawPreset();
+      const toolsNote = res.server?.toolCount !== undefined ? ` (${res.server.toolCount} tools)` : '';
+      setNotice(
+        res.message ||
+          `Configured local CanLaw MCP${res.server ? ` ("${res.server.name}"${toolsNote})` : ''}. Assign it to your CanLII Researcher teammate in Bot Settings → Permissions.`,
+      );
+      load();
+    } catch (err) {
+      setError((err as Error).message || 'Could not install CanLaw MCP preset.');
     } finally {
       setMcpBusy(null);
     }
@@ -291,20 +340,32 @@ export function AppsSection() {
       <section className="cfg-section">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="cfg-section__label">External MCP Servers · {mcpServers.length}</div>
-          {!mcpServers.some((s) => s.slug === 'botdirectory') && (
-            <button
-              type="button"
-              className="cfg-btn cfg-btn--secondary text-xs"
-              disabled={mcpBusy !== null}
-              onClick={addBotDirectoryPreset}
-            >
-              {mcpBusy === 'preset' ? 'Connecting…' : '+ Add BotDirectory MCP'}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!mcpServers.some((s) => s.slug === 'canlaw') && (
+              <button
+                type="button"
+                className="cfg-btn cfg-btn--secondary text-xs"
+                disabled={mcpBusy !== null}
+                onClick={addCanlawPreset}
+              >
+                {mcpBusy === 'preset:canlaw' ? 'Connecting…' : '+ Add CanLaw MCP'}
+              </button>
+            )}
+            {!mcpServers.some((s) => s.slug === 'botdirectory') && (
+              <button
+                type="button"
+                className="cfg-btn cfg-btn--secondary text-xs"
+                disabled={mcpBusy !== null}
+                onClick={addBotDirectoryPreset}
+              >
+                {mcpBusy === 'preset' ? 'Connecting…' : '+ Add BotDirectory MCP'}
+              </button>
+            )}
+          </div>
         </div>
         <div className="cfg-card p-4 space-y-3">
           <div className="text-xs text-[var(--wb-ink-subtle)]">
-            Connect any Streamable HTTP MCP server (no Composio key required). External MCP calls are SSRF-guarded, taint-3 fenced, and approval-gated via PolicyBroker.
+            Connect any Streamable HTTP MCP server or owner-local Stdio MCP binary (no Composio key required). External MCP calls are SSRF-guarded, taint-3 fenced, and approval-gated via PolicyBroker.
           </div>
           <form onSubmit={addMcpServer} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <input
@@ -314,25 +375,70 @@ export function AppsSection() {
               value={mcpName}
               onChange={(e) => setMcpName(e.target.value)}
             />
-            <input
-              className="text-input font-mono"
-              placeholder="https://api.botdirectory.ai/mcp"
-              aria-label="MCP server URL"
-              value={mcpUrl}
-              onChange={(e) => setMcpUrl(e.target.value)}
-            />
             <select
               className="text-input"
-              aria-label="MCP auth mode"
-              value={mcpAuthMode}
-              onChange={(e) => setMcpAuthMode(e.target.value as 'none' | 'bearer' | 'api_key')}
+              aria-label="MCP transport"
+              value={mcpTransport}
+              onChange={(e) => {
+                const next = e.target.value as 'http' | 'stdio';
+                setMcpTransport(next);
+                if (next === 'stdio' && mcpTimeoutMs === '20000') setMcpTimeoutMs('90000');
+              }}
             >
-              <option value="none">No auth (public MCP)</option>
-              <option value="bearer">Bearer token (encrypted in vault)</option>
-              <option value="api_key">X-API-Key header (encrypted in vault)</option>
+              <option value="http">Transport: Streamable HTTP</option>
+              <option value="stdio">Transport: Local Stdio (Owner local-only)</option>
             </select>
+            {mcpTransport === 'stdio' ? (
+              <>
+                <input
+                  className="text-input font-mono"
+                  placeholder="Executable path (e.g. /mnt/data/projects/canlaw/.venv/bin/canlaw)"
+                  aria-label="MCP stdio command"
+                  value={mcpCommand}
+                  onChange={(e) => setMcpCommand(e.target.value)}
+                />
+                <input
+                  className="text-input font-mono"
+                  placeholder="Arguments (e.g. mcp)"
+                  aria-label="MCP stdio args"
+                  value={mcpArgs}
+                  onChange={(e) => setMcpArgs(e.target.value)}
+                />
+              </>
+            ) : (
+              <>
+                <input
+                  className="text-input font-mono"
+                  placeholder="https://api.botdirectory.ai/mcp"
+                  aria-label="MCP server URL"
+                  value={mcpUrl}
+                  onChange={(e) => setMcpUrl(e.target.value)}
+                />
+                <select
+                  className="text-input"
+                  aria-label="MCP auth mode"
+                  value={mcpAuthMode}
+                  onChange={(e) => setMcpAuthMode(e.target.value as 'none' | 'bearer' | 'api_key')}
+                >
+                  <option value="none">No auth (public MCP)</option>
+                  <option value="bearer">Bearer token (encrypted in vault)</option>
+                  <option value="api_key">X-API-Key header (encrypted in vault)</option>
+                </select>
+              </>
+            )}
+            <input
+              type="number"
+              min={5000}
+              max={120000}
+              step={1000}
+              className="text-input font-mono"
+              placeholder="Timeout ms (5000–120000)"
+              aria-label="MCP timeout milliseconds"
+              value={mcpTimeoutMs}
+              onChange={(e) => setMcpTimeoutMs(e.target.value)}
+            />
             <div className="flex items-center gap-2">
-              {mcpAuthMode !== 'none' && (
+              {mcpTransport === 'http' && mcpAuthMode !== 'none' && (
                 <input
                   type="password"
                   autoComplete="off"
@@ -343,7 +449,15 @@ export function AppsSection() {
                   onChange={(e) => setMcpSecret(e.target.value)}
                 />
               )}
-              <button type="submit" className="cfg-btn cfg-btn--primary" disabled={mcpBusy !== null || !mcpName.trim() || !mcpUrl.trim()}>
+              <button
+                type="submit"
+                className="cfg-btn cfg-btn--primary"
+                disabled={
+                  mcpBusy !== null ||
+                  !mcpName.trim() ||
+                  (mcpTransport === 'stdio' ? !mcpCommand.trim() : !mcpUrl.trim())
+                }
+              >
                 {mcpBusy === 'add' ? 'Adding…' : 'Add MCP'}
               </button>
             </div>
@@ -357,11 +471,18 @@ export function AppsSection() {
                     <div className="cfg-row__title">
                       <span>{s.name}</span>
                       <code className="cfg-code">mcp__{s.slug}__*</code>
+                      {s.transport === 'stdio' && <span className="wb-pill">stdio</span>}
                       <span className={`wb-pill ${s.status === 'active' ? 'wb-pill--ok' : s.status === 'error' ? 'wb-pill--warn' : ''}`}>
                         {s.status} · {s.toolCount} tool{s.toolCount === 1 ? '' : 's'}
                       </span>
                     </div>
-                    <div className="cfg-row__sub font-mono truncate">{s.url}{s.secretHint ? ` · key ${s.secretHint}` : ''}</div>
+                    <div className="cfg-row__sub font-mono truncate">
+                      {s.transport === 'stdio'
+                        ? `${s.command ?? ''}${s.args?.length ? ` ${s.args.join(' ')}` : ''}`
+                        : s.url}
+                      {s.timeoutMs ? ` · ${Math.round(s.timeoutMs / 1000)}s timeout` : ''}
+                      {s.secretHint ? ` · key ${s.secretHint}` : ''}
+                    </div>
                     {s.lastError && <div className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">{s.lastError}</div>}
                   </div>
                   <div className="flex items-center gap-1.5">

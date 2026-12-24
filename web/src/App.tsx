@@ -8,12 +8,15 @@ import { Sidebar } from './components/Sidebar';
 import { SignIn } from './components/SignIn';
 import { ConfigLayer } from './components/config/ConfigLayer';
 import { useConfigUI } from './configStore';
+import { useLegalStore } from './legalStore';
 
 const ComputerViewer = lazy(() => import('./components/ComputerViewer').then((m) => ({ default: m.ComputerViewer })));
 const ConnectAppsModal = lazy(() => import('./components/modals/ConnectAppsModal').then((m) => ({ default: m.ConnectAppsModal })));
 const CreateBotModal = lazy(() => import('./components/modals/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const CreateGroupModal = lazy(() => import('./components/modals/CreateGroupModal').then((m) => ({ default: m.CreateGroupModal })));
+const CreateMatterModal = lazy(() => import('./components/modals/CreateMatterModal').then((m) => ({ default: m.CreateMatterModal })));
 const SearchModal = lazy(() => import('./components/modals/SearchModal').then((m) => ({ default: m.SearchModal })));
+const SrlOnboardingModal = lazy(() => import('./components/modals/SrlOnboardingModal').then((m) => ({ default: m.SrlOnboardingModal })));
 const TasksView = lazy(() => import('./components/config/TasksView').then((m) => ({ default: m.TasksView })));
 
 class ErrorBoundary extends Component<{ children: ReactNode; label?: string; fullScreen?: boolean }, { error: Error | null }> {
@@ -64,6 +67,10 @@ function Shell() {
   const selectedBotId = useStore((s) => s.selectedBotId);
   const hasBot = !!selectedBotId;
   const view = useConfigUI((s) => s.view);
+  const legalProfile = useLegalStore((s) => s.profile);
+  const legalJurisdictions = useLegalStore((s) => s.jurisdictions);
+  const createMatterOpen = useLegalStore((s) => s.createMatterOpen);
+  const srlModalOpen = useLegalStore((s) => s.srlModalOpen);
 
   useEffect(() => {
     const st = useStore.getState();
@@ -89,6 +96,7 @@ function Shell() {
 
     st.loadBots().catch(console.error);
     st.loadComputer().catch(console.error);
+    useLegalStore.getState().loadLegalContext().catch(() => {});
     const stop = startEvents();
     const handleConnected = () => {
       const s = useStore.getState();
@@ -182,6 +190,29 @@ function Shell() {
         {modal === 'group' && <CreateGroupModal />}
         {modal === 'search' && <SearchModal />}
         {modal === 'apps' && <ConnectAppsModal />}
+        {createMatterOpen && (
+          <CreateMatterModal
+            workspaceMode={legalProfile?.workspaceMode ?? 'lawyer'}
+            defaultJurisdiction={legalProfile?.defaultJurisdiction ?? 'ca-on-scj-civil'}
+            jurisdictions={legalJurisdictions}
+            onCreated={(matter) => {
+              const ls = useLegalStore.getState();
+              ls.addMatter(matter, true);
+              ls.setCreateMatterOpen(false);
+            }}
+            onClose={() => useLegalStore.getState().setCreateMatterOpen(false)}
+          />
+        )}
+        {srlModalOpen && (
+          <SrlOnboardingModal
+            onAccepted={(profile) => {
+              const ls = useLegalStore.getState();
+              ls.setProfile(profile);
+              ls.setSrlModalOpen(false);
+            }}
+            onCancel={() => useLegalStore.getState().setSrlModalOpen(false)}
+          />
+        )}
       </Suspense>
       {viewerOpen && (
         <ErrorBoundary label="Computer Viewer">

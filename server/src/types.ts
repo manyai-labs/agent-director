@@ -58,6 +58,7 @@ export interface Row {
   kind: RowKind;
   body: RowBody;
   createdAt: number;
+  matterId?: string | null;
 }
 
 export type RowKind = 'message' | 'tool-call' | 'card' | 'event' | 'notice';
@@ -69,6 +70,16 @@ export type RowBody =
   | EventBody
   | NoticeBody;
 
+export interface CitationAuditBadge {
+  raw: string;
+  canonical: string;
+  status: 'verified_full_text' | 'metadata_only' | 'unverified' | 'caution' | 'overturned';
+  canliiUrl?: string | null;
+  court?: string | null;
+  treatmentStatus?: string;
+  note?: string;
+}
+
 export interface MessageBody {
   type: 'message';
   role: 'user' | 'assistant';
@@ -77,6 +88,7 @@ export interface MessageBody {
   /** Set when a message came from another bot, a routine or a voice call rather than the user typing. */
   from?: { kind: 'bot' | 'routine' | 'voice'; id: string; name: string };
   citations?: { url: string; title?: string }[];
+  citationAudit?: CitationAuditBadge[];
 }
 
 export interface ToolCallBody {
@@ -173,6 +185,34 @@ export type CardBody =
       verdict: 'ready' | 'warnings' | 'failed';
       notes?: string;
       status: 'pending' | 'activated' | 'dismissed';
+    }
+  | {
+      type: 'card';
+      card: 'filing_check';
+      checkId: string;
+      matterId: string;
+      artifactPath: string;
+      docxPath?: string | null;
+      pdfPath?: string | null;
+      serviceCopyPath?: string | null;
+      jurisdiction: string;
+      formCode: string;
+      verdict: 'pass' | 'warn' | 'block';
+      checks: {
+        id: string;
+        layer: 1 | 2 | 3;
+        category: string;
+        severity: 'pass' | 'warn' | 'block';
+        ruleRef?: string;
+        message: string;
+        detail?: string;
+      }[];
+      citationAudit?: Record<string, unknown>;
+      quoteAudit?: Record<string, unknown>;
+      piiFindings?: { category: string; count: number; locations: { start: number; end: number }[] }[];
+      metadataOnlyWarnings?: string[];
+      attestedByUserAt?: number | null;
+      status: 'pending' | 'attested' | 'blocked';
     };
 
 export interface EventBody {
@@ -230,6 +270,11 @@ export interface McpServerSummary {
   slug: string;
   name: string;
   url: string;
+  transport?: 'http' | 'stdio';
+  command?: string | null;
+  args?: string[];
+  timeoutMs?: number;
+  readOnlyTools?: string[];
   authMode: 'none' | 'bearer' | 'api_key' | 'header';
   authHeaderName: string;
   secretHint: string | null;
@@ -238,6 +283,22 @@ export interface McpServerSummary {
   tools: { name: string; description: string; readOnlyHint?: boolean }[];
   toolsCachedAt: number | null;
   lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProviderCredential {
+  id: string;
+  providerId: string;
+  authMode: 'api_key' | 'oauth' | 'cli_sub';
+  label: string;
+  baseUrl: string | null;
+  keyHint: string | null;
+  status: string;
+  expiresAt: number | null;
+  lastCheckedAt: number | null;
+  zdrVerified?: boolean;
+  disablePromptCache?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -353,13 +414,14 @@ export interface DelegationRecord {
   outputFiles: string[];
   status: 'pending' | 'running' | 'completed' | 'failed' | 'timed_out' | 'cancelled';
   childTaintLevel: number;
+  matterId?: string | null;
   createdAt: number;
   completedAt: number | null;
 }
 
-export interface Task { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'done'; note: string; updatedAt: number }
+export interface Task { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'done'; note: string; updatedAt: number; matterId?: string | null }
 
-export interface Memory { id: string; botId: string; text: string; createdAt: number; source?: 'chat' | 'learned' }
+export interface Memory { id: string; botId: string; text: string; createdAt: number; source?: 'chat' | 'learned'; matterId?: string | null }
 
 export type SkillSource = 'manual' | 'agent' | 'chief' | 'ali-memory' | 'demo' | 'blueprint';
 
@@ -371,6 +433,9 @@ export interface Skill {
   body: string;
   version?: number;
   source?: SkillSource;
+  jurisdiction?: string | null;
+  modeScope?: 'lawyer' | 'srl' | 'both';
+  isFirmPrecedent?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -450,3 +515,140 @@ export type ServerEvent =
   | { type: 'connections' }
   | { type: 'run_update'; botId: string; runId: string; status: string; summary?: string }
   | { type: 'ping' };
+
+// ---------- Legal AI Workbench ----------
+
+export type LegalWorkspaceMode = 'lawyer' | 'srl';
+export type LegalPrivacyTier = 'standard_cloud' | 'zero_retention_cloud' | 'strict_local';
+export type EvidenceSourceOrigin = 'client_provided' | 'opposing_discovery_r30_1' | 'crown_disclosure' | 'public_record';
+export type CitationVerificationDepth = 'full_text' | 'metadata_only' | 'unverified';
+export type FilingCheckVerdict = 'pass' | 'warn' | 'block';
+
+export interface UserLegalProfile {
+  userId: string;
+  workspaceMode: LegalWorkspaceMode;
+  defaultJurisdiction: string;
+  firmName: string;
+  barNumber: string;
+  srlDisclaimerAckAt: number | null;
+  srlDisclaimerVersion: string | null;
+  updatedAt: number;
+}
+
+export interface Matter {
+  id: string;
+  userId: string;
+  matterNumber: string;
+  title: string;
+  jurisdiction: string;
+  courtName: string;
+  courtFileNumber: string;
+  practiceArea: string;
+  workspaceMode: LegalWorkspaceMode;
+  privacyTier: LegalPrivacyTier;
+  qcLaw25PiaAttestedAt: number | null;
+  status: string;
+  conflictStatus: string;
+  conflictCheckedAt: number | null;
+  legalHold: boolean;
+  spoolEnabled: boolean;
+  metadata: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MatterParty {
+  id: string;
+  matterId: string;
+  role: string;
+  fullName: string;
+  normalizedName: string;
+  aliases: string[];
+  isMinor: boolean;
+  redactInFilings: boolean;
+  createdAt: number;
+}
+
+export interface MatterEvidence {
+  id: string;
+  matterId: string;
+  exhibitLabel: string;
+  relPath: string;
+  sha256: string;
+  mimeType: string;
+  byteSize: number;
+  pageCount: number | null;
+  ocrTextPath: string | null;
+  sourceOrigin: EvidenceSourceOrigin;
+  publicationBan: Record<string, unknown> | null;
+  taintLevel: number;
+  createdAt: number;
+}
+
+export interface MatterCitation {
+  id: string;
+  matterId: string;
+  runId: string | null;
+  stepId: string | null;
+  rawCitation: string;
+  canonicalCitation: string;
+  citationType: string;
+  sourceTool: string;
+  canliiUrl: string | null;
+  court: string | null;
+  decisionDate: string | null;
+  treatmentStatus: string;
+  verificationDepth: CitationVerificationDepth;
+  cachedTextPath: string | null;
+  pinpointParagraphs: number[];
+  payloadSha256: string | null;
+  verifiedAt: number;
+}
+
+export interface FilingCheckItem {
+  id: string;
+  layer: 1 | 2 | 3;
+  category: string;
+  severity: FilingCheckVerdict;
+  ruleRef?: string;
+  message: string;
+  detail?: string;
+}
+
+export interface MatterFilingCheck {
+  id: string;
+  matterId: string;
+  artifactPath: string;
+  jurisdiction: string;
+  formCode: string;
+  verdict: FilingCheckVerdict;
+  checks: FilingCheckItem[];
+  citationAudit: Record<string, unknown>;
+  quoteAudit: Record<string, unknown>;
+  piiFindings: { category: string; count: number; locations: { start: number; end: number }[] }[];
+  attestedByUserAt: number | null;
+  createdAt: number;
+}
+
+export interface MatterDeadline {
+  id: string;
+  matterId: string;
+  title: string;
+  ruleRef: string;
+  dueAt: number;
+  status: string;
+  routineId: string | null;
+  notes: string;
+  createdAt: number;
+}
+
+export interface MatterTimeEntry {
+  id: string;
+  matterId: string;
+  userId: string;
+  runId: string | null;
+  durationMinutes: number;
+  description: string;
+  billable: boolean;
+  createdAt: number;
+}

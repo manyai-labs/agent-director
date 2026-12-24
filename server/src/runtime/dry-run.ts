@@ -3,6 +3,7 @@ import { hub } from '../lib/hub.js';
 import { LOOKUP_META_TOOLS } from '../composio.js';
 import {
   evaluatePolicy,
+  isReadOnlyMcpTool,
   recordAudit,
   SAFE_READ_ONLY_TOOLS,
 } from '../policy/broker.js';
@@ -43,11 +44,102 @@ export interface DryRunSummaryReport {
   recordedAt: number;
 }
 
-/** True when a tool has any external or persistent effect and MUST be simulated (never executed) in dry-run mode. */
-export function shouldSimulateInDryRun(toolName: string): boolean {
+export interface DryRunToolContext {
+  botId?: string | null;
+  userId?: string | null;
+  replayMode?: 'live_shadow' | 'vcr_fixtures';
+  vcrFixtures?: Record<string, string>;
+  args?: unknown;
+  allowReadOnlyMcp?: boolean;
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => stableJson(v)).join(',')}]`;
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(rec[k])}`).join(',')}}`;
+}
+
+function primaryArgKeyValues(args: unknown): string[] {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return [];
+  const rec = args as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of ['citation', 'query', 'name', 'text', 'path', 'id', 'court']) {
+    const v = rec[key];
+    if (typeof v === 'string' && v.trim()) {
+      out.push(v.trim());
+    }
+  }
+  return out;
+}
+
+/**
+ * Look up a deterministic VCR replay fixture for `(toolName, args)` in `vcrFixtures`.
+ * Supports exact `tool:canonicalJson`, `tool:primaryArg`, exact `tool`, and unqualified MCP tool fallbacks.
+ */
+export function findVcrFixture(
+  toolName: string,
+  args?: unknown,
+  vcrFixtures?: Record<string, string>,
+): string | null {
+  if (!vcrFixtures) return null;
+  const raw = toolName.trim();
+  const lower = raw.toLowerCase();
+  const argJson = args !== undefined ? stableJson(args) : '';
+  const argVals = primaryArgKeyValues(args);
+
+  const prefixes = [raw, lower];
+  if (lower.startsWith('mcp__')) {
+    const rest = lower.slice(5);
+    const sep = rest.indexOf('__');
+    if (sep > 0 && sep < rest.length - 2) {
+      prefixes.push(rest.slice(sep + 2));
+    }
+  }
+
+  const candidates: string[] = [];
+  for (const p of prefixes) {
+    if (argJson) candidates.push(`${p}:${argJson}`);
+    for (const v of argVals) {
+      candidates.push(`${p}:${v}`);
+      candidates.push(`${p}:${v.toLowerCase()}`);
+    }
+    candidates.push(p);
+  }
+
+  for (const key of candidates) {
+    if (Object.prototype.hasOwnProperty.call(vcrFixtures, key) && typeof vcrFixtures[key] === 'string') {
+      return vcrFixtures[key];
+    }
+  }
+  return null;
+}
+
+/**
+ * True when a tool has any external or persistent effect and MUST be simulated (never executed) in dry-run mode.
+ * Verified read-only MCP tools (via explicit `read_only_tools_json` allowlist) and matched VCR replay fixtures
+ * return `false` so shadow/eval runs get real or replayed evidence instead of empty stubs.
+ */
+export function shouldSimulateInDryRun(toolName: string, ctx?: DryRunToolContext): boolean {
   const lower = toolName.trim().toLowerCase();
   if (SAFE_READ_ONLY_TOOLS.has(lower)) return false;
   if (LOOKUP_META_TOOLS.has(toolName.trim().toUpperCase())) return false;
+
+  if (ctx?.vcrFixtures && findVcrFixture(toolName, ctx.args, ctx.vcrFixtures) !== null) {
+    return false;
+  }
+
+  if (lower.startsWith('mcp__')) {
+    // In deterministic offline VCR replay mode, unmatched MCP calls stay simulated rather than hitting live servers.
+    if (ctx?.replayMode === 'vcr_fixtures') return true;
+    if (ctx?.botId && ctx.allowReadOnlyMcp !== false && isReadOnlyMcpTool(ctx.botId, lower)) {
+      return false;
+    }
+    return true;
+  }
+
   return true;
 }
 

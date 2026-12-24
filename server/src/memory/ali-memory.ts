@@ -43,6 +43,25 @@ export function botProjectKey(botId: string): string {
   return `bothq:bot:${botId}`;
 }
 
+export function matterProjectKey(matterId: string): string {
+  return `bothq:matter:${matterId}`;
+}
+
+/**
+ * Matter-scoped ethical wall axis for Ali Memory:
+ * when a legal `matterId` is active, ALL requests scope exclusively to `bothq:matter:<matterId>`
+ * with `project_only: true` so zero cross-matter or global memories ever bleed across matters.
+ */
+export function projectKeyFor(botId: string, matterId?: string | null): string {
+  const cleanMatter = matterId?.trim();
+  return cleanMatter ? matterProjectKey(cleanMatter) : botProjectKey(botId);
+}
+
+function prefixCacheKey(botId: string, matterId?: string | null): string {
+  const cleanMatter = matterId?.trim();
+  return cleanMatter ? `${botId}::${cleanMatter}` : botId;
+}
+
 export function isAliMemoryEligible(user: { id: string; email: string } | null | undefined): boolean {
   if (!user || !env.aliMemoryUrl || !env.localOnly) return false;
   if (!isLoopbackUrl(env.aliMemoryUrl)) return false;
@@ -97,9 +116,17 @@ export class AliMemoryProvider implements MemoryProvider {
     return this.isAvailable() ? `${this.cfg.baseUrl}/dashboard` : null;
   }
 
-  invalidatePrefix(botId?: string) {
-    if (botId) this.prefixCache.delete(botId);
-    else this.prefixCache.clear();
+  invalidatePrefix(botId?: string, matterId?: string | null) {
+    if (botId && matterId?.trim()) {
+      this.prefixCache.delete(prefixCacheKey(botId, matterId));
+    } else if (botId) {
+      this.prefixCache.delete(botId);
+      for (const k of [...this.prefixCache.keys()]) {
+        if (k.startsWith(`${botId}::`)) this.prefixCache.delete(k);
+      }
+    } else {
+      this.prefixCache.clear();
+    }
   }
 
   isCircuitOpen(): boolean {
@@ -171,18 +198,18 @@ export class AliMemoryProvider implements MemoryProvider {
     return { ok: res.ok, status: res.status, data };
   }
 
-  async sessionStart(botId: string, sessionId?: string): Promise<SessionStartResult | null> {
-    if (!this.isAvailable() || this.circuitOpen()) return sqliteMemory.sessionStart(botId);
+  async sessionStart(botId: string, sessionId?: string, matterId?: string | null): Promise<SessionStartResult | null> {
+    if (!this.isAvailable() || this.circuitOpen()) return sqliteMemory.sessionStart(botId, matterId);
     try {
       const r = await this.request('/api/session-start', {
         method: 'POST',
         scope: 'ro',
-        body: { project: botProjectKey(botId), client: 'bothq', ...(sessionId ? { session_id: sessionId } : {}) },
+        body: { project: projectKeyFor(botId, matterId), client: 'bothq', ...(sessionId ? { session_id: sessionId } : {}) },
         timeoutMs: 1500,
       });
       if (!r.ok) {
         this.noteFailure(r.status);
-        return sqliteMemory.sessionStart(botId);
+        return sqliteMemory.sessionStart(botId, matterId);
       }
       this.noteSuccess();
       const d = r.data ?? {};
@@ -193,16 +220,17 @@ export class AliMemoryProvider implements MemoryProvider {
       };
     } catch {
       this.noteFailure();
-      return sqliteMemory.sessionStart(botId);
+      return sqliteMemory.sessionStart(botId, matterId);
     }
   }
 
-  async routeContext(botId: string, query: string): Promise<RoutedMemoryContext> {
-    const cachedPrefix = this.prefixCache.get(botId);
+  async routeContext(botId: string, query: string, matterId?: string | null): Promise<RoutedMemoryContext> {
+    const cacheKey = prefixCacheKey(botId, matterId);
+    const cachedPrefix = this.prefixCache.get(cacheKey);
     const prefixFresh = cachedPrefix && Date.now() - cachedPrefix.at < PREFIX_TTL_MS;
 
     if (!this.isAvailable() || this.circuitOpen()) {
-      const fb = await sqliteMemory.routeContext(botId, query);
+      const fb = await sqliteMemory.routeContext(botId, query, matterId);
       if (cachedPrefix?.prefix) {
         return { ...fb, prefix: cachedPrefix.prefix, cachePrefixSha256: cachedPrefix.sha };
       }
@@ -215,7 +243,7 @@ export class AliMemoryProvider implements MemoryProvider {
         scope: 'ro',
         body: {
           query: query.trim() || 'context',
-          project: botProjectKey(botId),
+          project: projectKeyFor(botId, matterId),
           project_only: true,
           include_brief: true,
           max_skills: 3,
@@ -225,7 +253,7 @@ export class AliMemoryProvider implements MemoryProvider {
       });
       if (!r.ok) {
         this.noteFailure(r.status);
-        const fb = await sqliteMemory.routeContext(botId, query);
+        const fb = await sqliteMemory.routeContext(botId, query, matterId);
         return cachedPrefix?.prefix ? { ...fb, prefix: cachedPrefix.prefix, cachePrefixSha256: cachedPrefix.sha } : fb;
       }
 
@@ -234,7 +262,7 @@ export class AliMemoryProvider implements MemoryProvider {
       const renderedPrefix = renderPrefixObject(d.prefix) || (prefixFresh ? cachedPrefix.prefix : '');
       const sha = typeof d.cache_prefix_sha256 === 'string' ? d.cache_prefix_sha256 : cachedPrefix?.sha ?? null;
       if (renderedPrefix) {
-        this.prefixCache.set(botId, { at: Date.now(), prefix: renderedPrefix, sha });
+        this.prefixCache.set(cacheKey, { at: Date.now(), prefix: renderedPrefix, sha });
       }
 
       const dynRaw = typeof d.dynamic?.rendered === 'string' ? d.dynamic.rendered.trim() : '';
@@ -253,23 +281,23 @@ export class AliMemoryProvider implements MemoryProvider {
       };
     } catch {
       this.noteFailure();
-      const fb = await sqliteMemory.routeContext(botId, query);
+      const fb = await sqliteMemory.routeContext(botId, query, matterId);
       return cachedPrefix?.prefix ? { ...fb, prefix: cachedPrefix.prefix, cachePrefixSha256: cachedPrefix.sha } : fb;
     }
   }
 
-  async recall(botId: string, query: string, limit = 6): Promise<MemoryRecallHit[]> {
-    if (!this.isAvailable() || this.circuitOpen()) return sqliteMemory.recall(botId, query, limit);
+  async recall(botId: string, query: string, limit = 6, matterId?: string | null): Promise<MemoryRecallHit[]> {
+    if (!this.isAvailable() || this.circuitOpen()) return sqliteMemory.recall(botId, query, limit, matterId);
     try {
       const r = await this.request('/api/recall', {
         method: 'POST',
         scope: 'ro',
-        body: { query: query.trim(), project: botProjectKey(botId), project_only: true, limit },
+        body: { query: query.trim(), project: projectKeyFor(botId, matterId), project_only: true, limit },
         timeoutMs: 2500,
       });
       if (!r.ok) {
         this.noteFailure(r.status);
-        return sqliteMemory.recall(botId, query, limit);
+        return sqliteMemory.recall(botId, query, limit, matterId);
       }
       this.noteSuccess();
       const list: any[] = Array.isArray(r.data?.results) ? r.data.results : [];
@@ -281,11 +309,15 @@ export class AliMemoryProvider implements MemoryProvider {
       }));
     } catch {
       this.noteFailure();
-      return sqliteMemory.recall(botId, query, limit);
+      return sqliteMemory.recall(botId, query, limit, matterId);
     }
   }
 
-  async saveRatified(botId: string, text: string, opts?: { source?: 'chat' | 'learned' }): Promise<{ ok: boolean; memoryId?: string; error?: string }> {
+  async saveRatified(
+    botId: string,
+    text: string,
+    opts?: { source?: 'chat' | 'learned'; matterId?: string | null },
+  ): Promise<{ ok: boolean; memoryId?: string; error?: string }> {
     const clean = text.trim();
     if (!clean) return { ok: false, error: 'Memory text is empty.' };
     if (!this.isAvailable() || !this.cfg.rwToken) {
@@ -295,10 +327,10 @@ export class AliMemoryProvider implements MemoryProvider {
       const r = await this.request('/api/command', {
         method: 'POST',
         scope: 'rw',
-        body: { command: 'remember', text: clean.slice(0, 2000), project: botProjectKey(botId) },
+        body: { command: 'remember', text: clean.slice(0, 2000), project: projectKeyFor(botId, opts?.matterId) },
         timeoutMs: 4000,
       });
-      this.invalidatePrefix(botId);
+      this.invalidatePrefix(botId, opts?.matterId);
       if (r.ok && r.data?.ok) {
         const remoteId = String(r.data.document_id ?? r.data.memory_id ?? r.data.id ?? '').trim();
         // Mirror into SQLite using Ali Memory's canonical `doc_<32 hex>` document_id so forget/feedback/delete match 1:1.
@@ -315,30 +347,30 @@ export class AliMemoryProvider implements MemoryProvider {
     }
   }
 
-  async forgetRatified(botId: string, memoryId: string): Promise<{ ok: boolean; error?: string }> {
+  async forgetRatified(botId: string, memoryId: string, matterId?: string | null): Promise<{ ok: boolean; error?: string }> {
     if (!this.isAvailable() || !this.cfg.rwToken || !/^doc_[0-9a-f]{32}$/.test(memoryId)) {
-      return sqliteMemory.forgetRatified(botId, memoryId);
+      return sqliteMemory.forgetRatified(botId, memoryId, matterId);
     }
     // Delete remotely from Ali Memory FIRST so a remote refusal/error does not silently diverge the local SQLite mirror.
     try {
       const r = await this.request('/api/command', {
         method: 'POST',
         scope: 'rw',
-        body: { command: 'forget', id: memoryId, project: botProjectKey(botId) },
+        body: { command: 'forget', id: memoryId, project: projectKeyFor(botId, matterId) },
         timeoutMs: 4000,
       });
-      this.invalidatePrefix(botId);
+      this.invalidatePrefix(botId, matterId);
       if (!r.ok || !r.data?.ok) {
         return { ok: false, error: String(r.data?.error ?? r.data?.reason ?? `Ali Memory forget failed (HTTP ${r.status})`) };
       }
-      await sqliteMemory.forgetRatified(botId, memoryId);
+      await sqliteMemory.forgetRatified(botId, memoryId, matterId);
       return { ok: true };
     } catch (e: any) {
       return { ok: false, error: String(e?.message ?? 'Ali Memory forget failed') };
     }
   }
 
-  async feedback(botId: string, memoryId: string, kind: 'helpful' | 'wrong' | 'outdated'): Promise<{ ok: boolean; error?: string }> {
+  async feedback(botId: string, memoryId: string, kind: 'helpful' | 'wrong' | 'outdated', matterId?: string | null): Promise<{ ok: boolean; error?: string }> {
     if (!this.isAvailable() || !this.cfg.rwToken) return sqliteMemory.feedback(botId, memoryId, kind);
     if (!/^doc_[0-9a-f]{32}$/.test(memoryId)) {
       return { ok: false, error: 'This legacy local memory is not indexed in Ali Memory (re-save it to submit Ali Memory feedback).' };
@@ -346,18 +378,18 @@ export class AliMemoryProvider implements MemoryProvider {
     const r = await this.request('/api/command', {
       method: 'POST',
       scope: 'rw',
-      body: { command: kind, id: memoryId, project: botProjectKey(botId) },
+      body: { command: kind, id: memoryId, project: projectKeyFor(botId, matterId) },
       timeoutMs: 4000,
     });
-    this.invalidatePrefix(botId);
+    this.invalidatePrefix(botId, matterId);
     if (!r.ok || !r.data?.ok) {
       return { ok: false, error: String(r.data?.error ?? r.data?.reason ?? `Ali Memory feedback failed (HTTP ${r.status})`) };
     }
     return { ok: true };
   }
 
-  async listMemories(botId: string): Promise<Memory[]> {
-    return sqliteMemory.listMemories(botId);
+  async listMemories(botId: string, matterId?: string | null): Promise<Memory[]> {
+    return sqliteMemory.listMemories(botId, matterId);
   }
 
   async studioInbox(botId?: string, limit = 25): Promise<StudioInboxPayload> {
@@ -475,7 +507,7 @@ export class AliMemoryProvider implements MemoryProvider {
 
 export const aliMemory = new AliMemoryProvider();
 
-export function memoryProviderFor(user: { id: string; email: string } | null | undefined): MemoryProvider {
+export function memoryProviderFor(user: { id: string; email: string } | null | undefined): AliMemoryProvider | typeof sqliteMemory {
   if (isAliMemoryEligible(user) && aliMemory.isAvailable()) return aliMemory;
   return sqliteMemory;
 }

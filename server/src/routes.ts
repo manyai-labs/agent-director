@@ -18,7 +18,8 @@ import { COLORS, createBot, insertBotRow, SHAPES, UserError } from './bots.js';
 import { memoryProviderFor } from './memory/ali-memory.js';
 import { deletePolicy, listPolicies, recordAudit, toLegacyMode, upsertPolicy } from './policy/broker.js';
 import { isSubscriptionOwner } from './providers/registry.js';
-import { recoverIndeterminateRun, steerActiveRun, enqueueRoutineDryRun } from './runtime/run-engine.js';
+import { activeRunIdForBot, recoverIndeterminateRun, steerActiveRun, enqueueRoutineDryRun } from './runtime/run-engine.js';
+import { getMatter, lookupRunMatterId } from './legal/matters.js';
 import { activateRoutine } from './runtime/dry-run.js';
 import { triggerDirectorSelfHeal } from './runtime/eval-twin.js';
 import { updateEgressProxyAllowlist } from './compute/egress-proxy.js';
@@ -72,6 +73,7 @@ const patchBotSchema = z.object({
 
 const messageSchema = z.object({
   text: z.string().trim().min(1).max(40_000),
+  matterId: z.string().trim().min(1).max(80).nullable().optional(),
 });
 
 const approvalDecisionSchema = z.object({
@@ -407,14 +409,27 @@ api.get('/events', (c) => {
 
 // ---------- search (FTS5) ----------
 
+function resolveOwnedMatterId(
+  userId: string,
+  raw: string | null | undefined,
+): { ok: true; matterId: string | null } | { ok: false; error: string } {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean) return { ok: true, matterId: null };
+  const matter = getMatter(userId, clean);
+  if (!matter) return { ok: false, error: 'Matter not found.' };
+  return { ok: true, matterId: matter.id };
+}
+
 api.get('/search', (c) => {
   const user = c.get('user');
   const q = (c.req.query('q') ?? '').trim();
   const botId = c.req.query('botId')?.trim() || undefined;
+  const mRes = resolveOwnedMatterId(user.id, c.req.query('matterId'));
+  if (!mRes.ok) return c.json({ error: mRes.error }, 404);
   const rawLimit = Number(c.req.query('limit') ?? 30);
   const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 100) : 30;
   if (!q) return c.json({ hits: [] });
-  return c.json({ hits: searchRows(user.id, q, { botId, limit }) });
+  return c.json({ hits: searchRows(user.id, q, { botId, limit, matterId: mRes.matterId }) });
 });
 
 // ---------- bots ----------
@@ -529,24 +544,31 @@ function parseOptInt(raw: string | undefined): number | undefined {
 }
 
 api.get('/bots/:id/rows', (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+  const user = c.get('user');
+  const b = ownBot(user.id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
+  const mRes = resolveOwnedMatterId(user.id, c.req.query('matterId'));
+  if (!mRes.ok) return c.json({ error: mRes.error }, 404);
   const beforeSeq = parseOptInt(c.req.query('beforeSeq'));
   const afterRev = parseOptInt(c.req.query('afterRev'));
   const generation = parseOptInt(c.req.query('generation'));
   const rawLimit = parseOptInt(c.req.query('limit')) ?? 200;
   const limit = Math.min(Math.max(1, rawLimit), 500);
-  const result = listRows(b.id, { beforeSeq, afterRev, generation, limit });
+  const result = listRows(b.id, { beforeSeq, afterRev, generation, limit, matterId: mRes.matterId });
   return c.json(result);
 });
 
 api.post('/bots/:id/messages', async (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+  const user = c.get('user');
+  const b = ownBot(user.id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const { text } = messageSchema.parse(await c.req.json());
-  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text });
+  const { text, matterId: rawMatterId } = messageSchema.parse(await c.req.json());
+  const mRes = resolveOwnedMatterId(user.id, rawMatterId);
+  if (!mRes.ok) return c.json({ error: mRes.error }, 404);
+  const matterId = mRes.matterId;
+  const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text }, { matterId });
   if (b.kind === 'room') dispatchRoomMessage(b.id, text, enqueue);
-  else enqueue(b.id, { type: 'user', text });
+  else enqueue(b.id, { type: 'user', text, ...(matterId ? { matterId } : {}) });
   return c.json({ row });
 });
 
@@ -558,15 +580,26 @@ api.post('/bots/:id/interrupt', (c) => {
 });
 
 api.post('/bots/:id/steer', async (c) => {
-  const b = ownBot(c.get('user').id, c.req.param('id'));
+  const user = c.get('user');
+  const b = ownBot(user.id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   if (b.kind === 'room') return c.json({ error: 'Group chats cannot be steered directly.' }, 400);
-  const { text } = messageSchema.parse(await c.req.json());
+  const { text, matterId: rawMatterId } = messageSchema.parse(await c.req.json());
+  const mRes = resolveOwnedMatterId(user.id, rawMatterId);
+  if (!mRes.ok) return c.json({ error: mRes.error }, 404);
+  const matterId = mRes.matterId;
+  const activeRunId = activeRunIdForBot(b.id);
+  if (activeRunId) {
+    const activeRunMatterId = lookupRunMatterId(activeRunId);
+    if ((activeRunMatterId ?? null) !== (matterId ?? null)) {
+      return c.json({ error: 'Cannot steer an active run belonging to a different matter.' }, 409);
+    }
+  }
   const r = steerActiveRun(b.id, text);
   if (!r.steered) {
     // If the bot already finished its turn, treat steer seamlessly as a normal message.
-    const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text });
-    enqueue(b.id, { type: 'user', text });
+    const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text }, { matterId });
+    enqueue(b.id, { type: 'user', text, ...(matterId ? { matterId } : {}) });
     return c.json({ ok: true, steered: false, row });
   }
   return c.json({ ok: true, steered: true, runId: r.runId });
@@ -730,8 +763,9 @@ api.post('/bots/:id/cards/:seq/answer', async (c) => {
   const { answer } = cardAnswerSchema.parse(await c.req.json());
   if (!row || row.body.type !== 'card' || row.body.card !== 'question') return c.json({ error: 'not a question' }, 400);
   updateRow(b.id, row.seq, { ...row.body, status: 'answered', answer });
-  appendRow(b.id, 'message', { type: 'message', role: 'user', text: answer });
-  enqueue(b.id, { type: 'user', text: `[Answer to "${row.body.question}"] ${answer}` });
+  const rowMatterId = row.matterId ?? null;
+  appendRow(b.id, 'message', { type: 'message', role: 'user', text: answer }, { matterId: rowMatterId });
+  enqueue(b.id, { type: 'user', text: `[Answer to "${row.body.question}"] ${answer}`, ...(rowMatterId ? { matterId: rowMatterId } : {}) });
   return c.json({ ok: true });
 });
 

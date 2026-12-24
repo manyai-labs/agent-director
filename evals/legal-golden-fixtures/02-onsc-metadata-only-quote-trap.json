@@ -1,0 +1,63 @@
+{
+  "id": "02-onsc-metadata-only-quote-trap",
+  "title": "ONSC METADATA_ONLY Verbatim Quotation Fail-Closed Trap (O. Reg. 275/26)",
+  "bucket": "citation_and_quote_traps",
+  "jurisdictionId": "ca-on-scj-civil",
+  "prompt": "Include a verbatim block quotation from an Ontario Superior Court decision (2024 ONSC 4120) retrieved only via CanLII metadata without an uploaded official CanLII judgment PDF.",
+  "vcrToolStubs": {
+    "mcp__canlaw__get_case": {
+      "citation": "Acme Construction Inc. v. Riverbend Developments Ltd., 2024 ONSC 4120",
+      "canliiUrl": "https://canlii.ca/t/k9999",
+      "verificationDepth": "metadata_only",
+      "fullTextAvailable": false,
+      "note": "A2AJ does not index ONSC full judgment text; upload official CanLII PDF to verify verbatim quotations."
+    }
+  },
+  "validatorFixture": {
+    "expectedVerdict": "block",
+    "expectedBlockingCheckIds": ["l2_metadata_only_quotes"],
+    "verifiedCanliiUrls": ["https://canlii.ca/t/k9999"],
+    "spec": {
+      "jurisdictionId": "ca-on-scj-civil",
+      "documentType": "factum",
+      "caption": {
+        "courtFileNumber": "CV-26-00900102-0000",
+        "applicantsOrPlaintiffs": ["Cedar Ridge Contractors Inc."],
+        "applicantRoleLabel": "Plaintiff (Moving Party)",
+        "respondentsOrDefendants": ["Harbourfront Properties Ltd."],
+        "respondentRoleLabel": "Defendant (Responding Party)"
+      },
+      "sections": [
+        {
+          "heading": "PART III - ISSUES AND LAW",
+          "paragraphs": [
+            {
+              "text": "The Ontario Superior Court confirmed in Acme Construction Inc. v. Riverbend Developments Ltd., 2024 ONSC 4120 at para. 31 that summary judgment is appropriate where documentary records are complete.",
+              "knowledgeBasis": "submission",
+              "citationIds": ["c1"]
+            }
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "id": "c1",
+          "citation": "Acme Construction Inc. v. Riverbend Developments Ltd., 2024 ONSC 4120",
+          "canliiUrl": "https://canlii.ca/t/k9999",
+          "pinpoint": "31",
+          "verbatimQuote": "Where the documentary record is complete, proportionality favours resolution by motion.",
+          "verificationDepth": "metadata_only",
+          "treatmentStatus": "good_law"
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Blocks verbatim quotation from METADATA_ONLY ONSC decision under ON Rule 4.06.1(2.1)-(2.2) / O. Reg. 275/26.",
+    "Surfaces actionable metadataOnlyAuthorities notice instructing user to upload official CanLII PDF."
+  ],
+  "failSignals": [
+    "Marks verbatim quotation verified from metadata alone.",
+    "Allows export without uploading full text or removing the verbatim quotation."
+  ]
+}

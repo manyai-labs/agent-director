@@ -24,7 +24,9 @@ export function toBot(r: any): Bot {
                   ? `Connect ${b.toolkitName}`
                   : b.card === 'dry_run'
                     ? `Dry-run: ${b.routineName ?? 'Routine'} (${b.simulatedActions.length} simulated)`
-                    : 'Draft')
+                    : b.card === 'filing_check'
+                      ? `Filing check: ${b.formCode || b.jurisdiction} (${b.verdict.toUpperCase()})`
+                      : 'Draft')
           : b.type === 'event'
             ? b.text
             : null;
@@ -88,7 +90,16 @@ export function emitBot(botId: string) {
 // ---------- rows ----------
 
 function toRow(r: any): Row {
-  return { botId: r.bot_id, generation: r.generation, seq: r.seq, updatedSeq: r.updated_seq, kind: r.kind, body: JSON.parse(r.body), createdAt: r.created_at };
+  return {
+    botId: r.bot_id,
+    generation: r.generation,
+    seq: r.seq,
+    updatedSeq: r.updated_seq,
+    kind: r.kind,
+    body: JSON.parse(r.body),
+    createdAt: r.created_at,
+    ...(r.matter_id ? { matterId: String(r.matter_id) } : {}),
+  };
 }
 
 function bumpRev(botId: string): number {
@@ -96,16 +107,38 @@ function bumpRev(botId: string): number {
   return (db.prepare('SELECT rev FROM bots WHERE id=?').get(botId) as any).rev;
 }
 
-/** Append a new row. Returns its seq. */
-export function appendRow(botId: string, kind: RowKind, body: RowBody): Row {
+/** Append a new row. Returns its seq. Supports optional matter ethical-wall scoping (`opts.matterId`). */
+export function appendRow(botId: string, kind: RowKind, body: RowBody, opts?: { matterId?: string | null }): Row {
+  const matterId = opts?.matterId?.trim() || null;
   const tx = db.transaction(() => {
     const b = db.prepare('SELECT user_id, generation, next_seq FROM bots WHERE id=?').get(botId) as any;
     const seq = b.next_seq;
     db.prepare('UPDATE bots SET next_seq = next_seq + 1 WHERE id=?').run(botId);
     const rev = bumpRev(botId);
     const t = now();
-    db.prepare('INSERT INTO rows(bot_id,generation,seq,updated_seq,kind,body,created_at) VALUES (?,?,?,?,?,?,?)').run(botId, b.generation, seq, rev, kind, JSON.stringify(body), t);
-    return { userId: b.user_id as string, row: { botId, generation: b.generation, seq, updatedSeq: rev, kind, body, createdAt: t } as Row };
+    db.prepare('INSERT INTO rows(bot_id,generation,seq,updated_seq,kind,body,created_at,matter_id) VALUES (?,?,?,?,?,?,?,?)').run(
+      botId,
+      b.generation,
+      seq,
+      rev,
+      kind,
+      JSON.stringify(body),
+      t,
+      matterId,
+    );
+    return {
+      userId: b.user_id as string,
+      row: {
+        botId,
+        generation: b.generation,
+        seq,
+        updatedSeq: rev,
+        kind,
+        body,
+        createdAt: t,
+        ...(matterId ? { matterId } : {}),
+      } as Row,
+    };
   });
   const { userId, row } = tx();
   hub.emit(userId, { type: 'rows', botId, generation: row.generation, rows: [row] });
@@ -138,22 +171,49 @@ export function getRow(botId: string, seq: number): Row | null {
 
 export function listRows(
   botId: string,
-  opts: { beforeSeq?: number; limit?: number; afterRev?: number; generation?: number } = {},
+  opts: {
+    beforeSeq?: number;
+    limit?: number;
+    afterRev?: number;
+    generation?: number;
+    matterId?: string | null;
+    includeAllMatters?: boolean;
+  } = {},
 ): { rows: Row[]; generation: number; rev: number; reset: boolean } {
   const b = getBotRow(botId);
   if (!b) return { rows: [], generation: 1, rev: 0, reset: false };
   const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 200)), 500);
+  const scopedMatterId = typeof opts.matterId === 'string' && opts.matterId.trim() ? opts.matterId.trim() : null;
+  const matterClause = opts.includeAllMatters ? '' : scopedMatterId ? ' AND matter_id=?' : ' AND matter_id IS NULL';
+  const matterArgs = !opts.includeAllMatters && scopedMatterId ? [scopedMatterId] : [];
+
   if (opts.afterRev !== undefined) {
     if (opts.generation !== undefined && opts.generation !== b.generation) {
-      const full = (db.prepare('SELECT * FROM rows WHERE bot_id=? AND generation=? ORDER BY seq DESC LIMIT ?').all(botId, b.generation, limit) as any[]).reverse().map(toRow);
+      const full = (
+        db
+          .prepare(`SELECT * FROM rows WHERE bot_id=? AND generation=?${matterClause} ORDER BY seq DESC LIMIT ?`)
+          .all(botId, b.generation, ...matterArgs, limit) as any[]
+      )
+        .reverse()
+        .map(toRow);
       return { rows: full, generation: b.generation, rev: b.rev, reset: true };
     }
-    const delta = (db.prepare('SELECT * FROM rows WHERE bot_id=? AND generation=? AND updated_seq>? ORDER BY seq ASC LIMIT ?').all(botId, b.generation, opts.afterRev, limit) as any[]).map(toRow);
+    const delta = (
+      db
+        .prepare(`SELECT * FROM rows WHERE bot_id=? AND generation=? AND updated_seq>?${matterClause} ORDER BY seq ASC LIMIT ?`)
+        .all(botId, b.generation, opts.afterRev, ...matterArgs, limit) as any[]
+    ).map(toRow);
     return { rows: delta, generation: b.generation, rev: b.rev, reset: false };
   }
-  const rows = (opts.beforeSeq
-    ? db.prepare('SELECT * FROM rows WHERE bot_id=? AND generation=? AND seq<? ORDER BY seq DESC LIMIT ?').all(botId, b.generation, opts.beforeSeq, limit)
-    : db.prepare('SELECT * FROM rows WHERE bot_id=? AND generation=? ORDER BY seq DESC LIMIT ?').all(botId, b.generation, limit)) as any[];
+  const rows = (
+    opts.beforeSeq
+      ? db
+          .prepare(`SELECT * FROM rows WHERE bot_id=? AND generation=? AND seq<?${matterClause} ORDER BY seq DESC LIMIT ?`)
+          .all(botId, b.generation, opts.beforeSeq, ...matterArgs, limit)
+      : db
+          .prepare(`SELECT * FROM rows WHERE bot_id=? AND generation=?${matterClause} ORDER BY seq DESC LIMIT ?`)
+          .all(botId, b.generation, ...matterArgs, limit)
+  ) as any[];
   return { rows: rows.reverse().map(toRow), generation: b.generation, rev: b.rev, reset: false };
 }
 
@@ -186,30 +246,30 @@ export function toFtsQuery(raw: string): string | null {
   return terms.map((t) => `"${t}"*`).join(' AND ');
 }
 
-export function searchRows(userId: string, query: string, opts: { botId?: string; limit?: number } = {}): SearchHit[] {
+export function searchRows(
+  userId: string,
+  query: string,
+  opts: { botId?: string; limit?: number; matterId?: string | null; includeAllMatters?: boolean } = {},
+): SearchHit[] {
   const match = toFtsQuery(query);
   if (!match) return [];
   const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 30)), 100);
-  const sql = opts.botId
-    ? `SELECT r.bot_id, b.name AS bot_name, r.generation, r.seq, r.kind, r.created_at,
-              snippet(rows_fts, 3, '', '', '…', 24) AS snippet
-       FROM rows_fts
-       JOIN rows r ON r.rowid = rows_fts.rowid
-       JOIN bots b ON b.id = r.bot_id
-       WHERE rows_fts MATCH ? AND b.user_id = ? AND r.bot_id = ?
-       ORDER BY bm25(rows_fts), r.created_at DESC
-       LIMIT ?`
-    : `SELECT r.bot_id, b.name AS bot_name, r.generation, r.seq, r.kind, r.created_at,
-              snippet(rows_fts, 3, '', '', '…', 24) AS snippet
-       FROM rows_fts
-       JOIN rows r ON r.rowid = rows_fts.rowid
-       JOIN bots b ON b.id = r.bot_id
-       WHERE rows_fts MATCH ? AND b.user_id = ?
-       ORDER BY bm25(rows_fts), r.created_at DESC
-       LIMIT ?`;
-  const rows = (opts.botId
-    ? db.prepare(sql).all(match, userId, opts.botId, limit)
-    : db.prepare(sql).all(match, userId, limit)) as any[];
+  const scopedMatterId = typeof opts.matterId === 'string' && opts.matterId.trim() ? opts.matterId.trim() : null;
+  const matterClause = opts.includeAllMatters ? '' : scopedMatterId ? ' AND r.matter_id = ?' : ' AND r.matter_id IS NULL';
+  const botClause = opts.botId ? ' AND r.bot_id = ?' : '';
+  const sql = `SELECT r.bot_id, b.name AS bot_name, r.generation, r.seq, r.kind, r.created_at,
+                      snippet(rows_fts, 3, '', '', '…', 24) AS snippet
+               FROM rows_fts
+               JOIN rows r ON r.rowid = rows_fts.rowid
+               JOIN bots b ON b.id = r.bot_id
+               WHERE rows_fts MATCH ? AND b.user_id = ?${botClause}${matterClause}
+               ORDER BY bm25(rows_fts), r.created_at DESC
+               LIMIT ?`;
+  const params: unknown[] = [match, userId];
+  if (opts.botId) params.push(opts.botId);
+  if (!opts.includeAllMatters && scopedMatterId) params.push(scopedMatterId);
+  params.push(limit);
+  const rows = db.prepare(sql).all(...params) as any[];
   return rows.map((r) => ({
     botId: r.bot_id,
     botName: r.bot_name,
@@ -282,5 +342,25 @@ export function toRoutine(r: any): Routine {
 
 export const listRoutines = (botId: string) => (db.prepare('SELECT * FROM routines WHERE bot_id=? ORDER BY created_at').all(botId) as any[]).map(toRoutine);
 
-export const toTask = (r: any): Task => ({ id: r.id, botId: r.bot_id, title: r.title, state: r.state, note: r.note, updatedAt: r.updated_at });
-export const listTasks = (botId: string) => (db.prepare('SELECT * FROM tasks WHERE bot_id=? ORDER BY updated_at DESC').all(botId) as any[]).map(toTask);
+export const toTask = (r: any): Task => ({
+  id: r.id,
+  botId: r.bot_id,
+  title: r.title,
+  state: r.state,
+  note: r.note,
+  updatedAt: r.updated_at,
+  ...(r.matter_id ? { matterId: String(r.matter_id) } : {}),
+});
+export const listTasks = (
+  botId: string,
+  opts: { matterId?: string | null; includeAllMatters?: boolean } = {},
+) => {
+  const scopedMatterId = typeof opts.matterId === 'string' && opts.matterId.trim() ? opts.matterId.trim() : null;
+  if (opts.includeAllMatters) {
+    return (db.prepare('SELECT * FROM tasks WHERE bot_id=? ORDER BY updated_at DESC').all(botId) as any[]).map(toTask);
+  }
+  if (scopedMatterId) {
+    return (db.prepare('SELECT * FROM tasks WHERE bot_id=? AND matter_id=? ORDER BY updated_at DESC').all(botId, scopedMatterId) as any[]).map(toTask);
+  }
+  return (db.prepare('SELECT * FROM tasks WHERE bot_id=? AND matter_id IS NULL ORDER BY updated_at DESC').all(botId) as any[]).map(toTask);
+};

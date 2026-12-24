@@ -4,11 +4,13 @@ import { api } from '../lib/api';
 import { botVars } from '../lib/colors';
 import { displayName, sortedRows, useSelectedBot, useStore } from '../store';
 import { useConfigUI } from '../configStore';
+import { useLegalStore } from '../legalStore';
 import { Composer } from './Composer';
 import { Icon } from './Icon';
 import { Menu } from './Menu';
 import { Transcript } from './Transcript';
 import { VoiceCallBar } from './VoiceCallBar';
+import { MatterBanner } from './legal/MatterBanner';
 
 export function ChatView() {
   const bot = useSelectedBot();
@@ -17,6 +19,16 @@ export function ChatView() {
   const detailsOpen = useStore((s) => s.detailsOpen);
   const sseConnected = useStore((s) => s.sseConnected);
   const set = useStore((s) => s.set);
+  const matters = useLegalStore((s) => s.matters);
+  const activeMatterId = useLegalStore((s) => s.activeMatterId);
+  const legalProfile = useLegalStore((s) => s.profile);
+  const legalJurisdictions = useLegalStore((s) => s.jurisdictions);
+  const selectMatter = useLegalStore((s) => s.selectMatter);
+  const setCreateMatterOpen = useLegalStore((s) => s.setCreateMatterOpen);
+  const switchWorkspaceMode = useLegalStore((s) => s.switchWorkspaceMode);
+  const setSrlModalOpen = useLegalStore((s) => s.setSrlModalOpen);
+  const workspaceMode = legalProfile?.workspaceMode ?? 'lawyer';
+  const showMatterBanner = Boolean(activeMatterId) || workspaceMode === 'srl';
   const [menu, setMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [everConnected, setEverConnected] = useState(sseConnected);
@@ -61,6 +73,20 @@ export function ChatView() {
 
   return (
     <main className="chat" style={botVars(bot.avatarColor)}>
+      {showMatterBanner && (
+        <div className="pt-[60px] shrink-0 z-[4]">
+          <MatterBanner
+            matters={matters}
+            activeMatterId={activeMatterId}
+            workspaceMode={workspaceMode}
+            jurisdictions={legalJurisdictions}
+            onSelectMatter={selectMatter}
+            onCreateMatter={() => setCreateMatterOpen(true)}
+            onSwitchMode={(mode) => void switchWorkspaceMode(mode)}
+            onOpenSrlNotice={() => setSrlModalOpen(true)}
+          />
+        </div>
+      )}
       <Transcript bot={bot} rows={rows} live={live} loaded={!!transcript?.loaded} />
       <VoiceCallBar />
       <Composer bot={bot} running={!!live?.isRunning} />

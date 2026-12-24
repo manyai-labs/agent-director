@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Bot, LiveState, MessageBody, Row, ToolCallBody } from '@shared/types';
+import { ExternalLink } from 'lucide-react';
+import type { Bot, CitationAuditBadge, LiveState, MessageBody, Row, ToolCallBody } from '@shared/types';
 import { BotAvatar, BotAvatarFor } from '../avatar/BotAvatar';
 import { isWaitingForYou } from '../lib/phrases';
 import { clock, dividerLabel, duration } from '../lib/time';
@@ -57,12 +58,91 @@ function cornerClass(i: number, n: number) {
   return ' is-mid';
 }
 
+function CitationAuditStrip({ badges }: { badges: CitationAuditBadge[] }) {
+  return (
+    <div className="flex flex-wrap gap-1.5 mt-2 pt-2 border-t border-[var(--wb-border)]" aria-label="Citation verification audit">
+      {badges.map((c, i) => {
+        const label = c.canonical || c.raw;
+        const safeUrl = c.canliiUrl && /^https?:\/\//i.test(c.canliiUrl) ? c.canliiUrl : null;
+        if (c.status === 'verified_full_text') {
+          return safeUrl ? (
+            <a
+              key={`${label}-${i}`}
+              href={safeUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              title={c.note || `Verified on CanLII (${c.court || 'Full text'})`}
+              className="wb-pill wb-pill--ok no-underline hover:underline"
+            >
+              <span>{label}</span>
+              <ExternalLink size={10} />
+            </a>
+          ) : (
+            <span key={`${label}-${i}`} className="wb-pill wb-pill--ok" title={c.note || 'Verified full text'}>
+              {label} · Verified
+            </span>
+          );
+        }
+        if (c.status === 'metadata_only') {
+          return safeUrl ? (
+            <a
+              key={`${label}-${i}`}
+              href={safeUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              title={c.note || 'Metadata only — upload official CanLII PDF to verify quotes'}
+              className="wb-pill wb-pill--warn no-underline hover:underline"
+            >
+              <span>{label} · METADATA ONLY</span>
+              <ExternalLink size={10} />
+            </a>
+          ) : (
+            <span
+              key={`${label}-${i}`}
+              className="wb-pill wb-pill--warn"
+              title={c.note || 'Metadata only — upload official CanLII PDF to verify quotes'}
+            >
+              {label} · METADATA ONLY
+            </span>
+          );
+        }
+        if (c.status === 'caution') {
+          return (
+            <span key={`${label}-${i}`} className="wb-pill wb-pill--warn" title={c.note || 'Negative/cautionary judicial treatment'}>
+              {label} · CAUTION
+            </span>
+          );
+        }
+        if (c.status === 'overturned') {
+          return (
+            <span key={`${label}-${i}`} className="wb-pill wb-pill--danger" title={c.note || 'Overturned authority — do not rely'}>
+              {label} · OVERTURNED
+            </span>
+          );
+        }
+        return (
+          <span
+            key={`${label}-${i}`}
+            className="wb-pill wb-pill--danger"
+            title={c.note || 'Not verified in matter citation store — do not cite without independent check'}
+          >
+            {label} · UNVERIFIED — DO NOT CITE
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 const Bubble = memo(function Bubble({ row, side, pos, highlighted }: { row: Row; side: 'left' | 'right'; pos: string; highlighted?: boolean }) {
   const b = row.body as MessageBody;
   return (
     <div className={`bubble-wrap is-${side}${highlighted ? ' is-search-hit' : ''}`} data-seq={row.seq}>
       <div className={`bubble is-${side === 'right' ? 'user' : 'agent'}${pos}${b.streaming ? ' is-streaming' : ''}`}>
         {side === 'right' ? <div className="bubble__plain">{b.text}</div> : <Markdown text={b.text || ' '} />}
+        {side === 'left' && b.citationAudit && b.citationAudit.length > 0 && (
+          <CitationAuditStrip badges={b.citationAudit} />
+        )}
         {b.citations && b.citations.length > 0 && (
           <div className="bubble__cites">
             {b.citations.filter((c) => /^https?:\/\//i.test(c.url)).slice(0, 6).map((c, i) => {

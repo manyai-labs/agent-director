@@ -44,6 +44,8 @@ export interface SanitizedCredential {
   status: string;
   expiresAt: number | null;
   lastCheckedAt: number | null;
+  zdrVerified?: boolean;
+  disablePromptCache?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -168,8 +170,10 @@ export const api = {
     if (botId) qs.set('botId', botId);
     return req<{ hits: SearchHit[] }>('GET', `/search?${qs.toString()}`);
   },
-  send: (id: string, text: string) => req<{ row: Row }>('POST', `/bots/${id}/messages`, { text }),
-  steer: (id: string, text: string) => req<{ ok: true; steered: boolean; runId?: string }>('POST', `/bots/${id}/steer`, { text }),
+  send: (id: string, text: string, opts?: { matterId?: string | null }) =>
+    req<{ row: Row }>('POST', `/bots/${id}/messages`, opts?.matterId ? { text, matterId: opts.matterId } : { text }),
+  steer: (id: string, text: string, opts?: { matterId?: string | null }) =>
+    req<{ ok: true; steered: boolean; runId?: string }>('POST', `/bots/${id}/steer`, opts?.matterId ? { text, matterId: opts.matterId } : { text }),
   interrupt: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/interrupt`),
   fresh: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/fresh`),
   botRuns: (id: string) => req<{ runs: BotRunRecord[] }>('GET', `/bots/${id}/runs`),
@@ -201,9 +205,27 @@ export const api = {
     return p;
   },
   cliStatus: (fresh = false) => req<{ cliStatus: CliSubscriptionStatus }>('GET', `/providers/cli-status${fresh ? '?fresh=1' : ''}`),
-  createProvider: (p: { providerId: string; authMode?: 'api_key' | 'oauth' | 'cli_sub'; label?: string; baseUrl?: string | null; secret?: string }) =>
+  createProvider: (p: {
+    providerId: string;
+    authMode?: 'api_key' | 'oauth' | 'cli_sub';
+    label?: string;
+    baseUrl?: string | null;
+    secret?: string;
+    zdrVerified?: boolean;
+    disablePromptCache?: boolean;
+  }) =>
     req<{ credential: SanitizedCredential }>('POST', '/providers', p).then((r) => { invalidateProvidersCache(); return r; }),
-  updateProvider: (id: string, p: { label?: string; baseUrl?: string | null; secret?: string; status?: 'active' | 'disabled' }) =>
+  updateProvider: (
+    id: string,
+    p: {
+      label?: string;
+      baseUrl?: string | null;
+      secret?: string;
+      status?: 'active' | 'disabled';
+      zdrVerified?: boolean;
+      disablePromptCache?: boolean;
+    },
+  ) =>
     req<{ credential: SanitizedCredential }>('PATCH', `/providers/${id}`, p).then((r) => { invalidateProvidersCache(); return r; }),
   deleteProvider: (id: string) =>
     req<{ ok: true }>('DELETE', `/providers/${id}`).then((r) => { invalidateProvidersCache(); return r; }),

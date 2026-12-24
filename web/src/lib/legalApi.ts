@@ -1,0 +1,648 @@
+import { ApiError, apiJson } from './http';
+
+// ---------------- Core Legal Workbench Types (self-contained) ----------------
+
+export type WorkspaceMode = 'lawyer' | 'srl';
+
+export type PrivacyTier = 'strict_local' | 'zero_retention_cloud' | 'standard_cloud';
+
+export type JurisdictionId =
+  | 'ca-on-scj-civil'
+  | 'ca-on-scj-family'
+  | 'ca-fc'
+  | 'ca-bc-sc'
+  | 'ca-ab-kb'
+  | (string & {});
+
+export type SourceOrigin =
+  | 'client_provided'
+  | 'opposing_discovery_r30_1'
+  | 'crown_disclosure'
+  | 'public_record';
+
+export type VerificationDepth = 'full_text' | 'metadata_only' | 'unverified';
+
+export type TreatmentStatus =
+  | 'good_law'
+  | 'caution'
+  | 'distinguished'
+  | 'overturned'
+  | 'not_checked'
+  | (string & {});
+
+export type FilingVerdict = 'pass' | 'warn' | 'block';
+
+export type FilingExportVariant = 'docx' | 'filing_copy' | 'service_copy';
+
+export type PartyRole =
+  | 'client'
+  | 'applicant'
+  | 'plaintiff'
+  | 'moving_party'
+  | 'respondent'
+  | 'defendant'
+  | 'opposing_party'
+  | 'opposing_counsel'
+  | 'witness'
+  | 'third_party'
+  | 'minor'
+  | (string & {});
+
+export interface UserLegalProfile {
+  userId: string;
+  workspaceMode: WorkspaceMode;
+  defaultJurisdiction: string;
+  firmName: string | null;
+  barNumber: string | null;
+  srlDisclaimerAckAt: number | null;
+  srlDisclaimerVersion: string | null;
+  updatedAt: number;
+}
+
+export interface Matter {
+  id: string;
+  userId: string;
+  matterNumber: string | null;
+  title: string;
+  jurisdiction: string;
+  courtName: string | null;
+  courtFileNumber: string | null;
+  practiceArea: string | null;
+  workspaceMode: WorkspaceMode;
+  privacyTier: PrivacyTier;
+  qcLaw25PiaAttestedAt: number | null;
+  status: string;
+  conflictStatus: string;
+  conflictCheckedAt: number | null;
+  legalHold: boolean;
+  spoolEnabled: boolean;
+  metadata?: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MatterParty {
+  id: string;
+  matterId: string;
+  role: PartyRole;
+  fullName: string;
+  normalizedName?: string;
+  aliases?: string[];
+  isMinor: boolean;
+  redactInFilings: boolean;
+  createdAt: number;
+}
+
+export interface PublicationBanInfo {
+  active: boolean;
+  statuteRef?: string;
+  note?: string;
+}
+
+export interface MatterEvidence {
+  id: string;
+  matterId: string;
+  exhibitLabel: string | null;
+  relPath: string;
+  filename?: string;
+  sha256: string;
+  mimeType: string;
+  byteSize: number;
+  pageCount: number | null;
+  ocrTextPath: string | null;
+  sourceOrigin: SourceOrigin;
+  publicationBan: PublicationBanInfo | null;
+  taintLevel: number;
+  createdAt: number;
+}
+
+export interface MatterCitation {
+  id: string;
+  matterId: string;
+  runId: string | null;
+  stepId: string | null;
+  rawCitation: string;
+  canonicalCitation: string;
+  citationType: string;
+  sourceTool: string | null;
+  canliiUrl: string | null;
+  court: string | null;
+  decisionDate: string | null;
+  treatmentStatus: TreatmentStatus;
+  verificationDepth: VerificationDepth;
+  cachedTextPath: string | null;
+  pinpointParagraphs: string[];
+  payloadSha256: string | null;
+  verifiedAt: number | null;
+}
+
+export interface FilingCheckItem {
+  id: string;
+  layer: 1 | 2;
+  category?: string;
+  label: string;
+  status: FilingVerdict;
+  ruleRef?: string;
+  detail?: string;
+}
+
+export interface CitationAuditEntry {
+  citation: string;
+  canonicalCitation?: string;
+  status: 'verified' | 'metadata_only' | 'unverified' | 'caution' | 'overturned';
+  canliiUrl?: string | null;
+  court?: string | null;
+  note?: string;
+}
+
+export interface QuoteAuditEntry {
+  citation: string;
+  quotePreview: string;
+  status: 'verified' | 'mismatch' | 'metadata_only_blocked' | 'unverified';
+  pinpoint?: string;
+  detail?: string;
+}
+
+export interface PiiFinding {
+  kind: string;
+  count: number;
+  severity?: 'warn' | 'block';
+  ruleRef?: string;
+  location?: string;
+}
+
+export interface MatterFilingCheck {
+  id: string;
+  matterId: string;
+  artifactPath: string;
+  docxPath?: string | null;
+  filingPdfPath?: string | null;
+  servicePdfPath?: string | null;
+  jurisdiction: string;
+  formCode: string;
+  verdict: FilingVerdict;
+  checks: FilingCheckItem[];
+  citationAudit: CitationAuditEntry[];
+  quoteAudit: QuoteAuditEntry[];
+  piiFindings: PiiFinding[];
+  hasDualCopy?: boolean;
+  attestedByUserAt: number | null;
+  createdAt: number;
+}
+
+export interface MatterDeadline {
+  id: string;
+  matterId: string;
+  title: string;
+  ruleRef: string | null;
+  dueAt: number;
+  status: string;
+  routineId: string | null;
+  notes: string | null;
+  createdAt: number;
+}
+
+export interface ComputedDeadline {
+  title: string;
+  ruleRef: string;
+  dueAt: number;
+  dueDateIso: string;
+  notes?: string;
+}
+
+export interface MatterTimeEntry {
+  id: string;
+  matterId: string;
+  userId: string;
+  runId: string | null;
+  durationMinutes: number;
+  description: string;
+  billable: boolean;
+  createdAt: number;
+}
+
+export interface JurisdictionSummary {
+  id: string;
+  name: string;
+  shortName: string;
+  country: string;
+  courtName: string;
+  rulesCitation?: string;
+  aiPracticeDirection?: string;
+  dualCopyRequired?: boolean;
+  portalName?: string;
+  portalUrl?: string;
+  forms?: { code: string; title: string; maxPages?: number }[];
+}
+
+export interface ConflictCheckMatch {
+  matterId: string;
+  matterTitle: string;
+  matterNumber?: string | null;
+  existingPartyName: string;
+  existingPartyRole: string;
+  queriedName: string;
+  queriedRole?: string;
+  matchType: 'exact' | 'alias' | 'fuzzy';
+  severity: 'high' | 'medium';
+}
+
+export interface ConflictCheckResult {
+  status: 'clear' | 'conflict_detected';
+  checkedAt: number;
+  matches: ConflictCheckMatch[];
+  summary?: string;
+}
+
+export interface CourtDocumentSpecInput {
+  jurisdiction: string;
+  formCode: string;
+  documentType?: string;
+  caption: {
+    courtName: string;
+    courtFileNumber: string;
+    courtLocation?: string;
+    applicants: string[];
+    respondents: string[];
+    title: string;
+  };
+  paragraphs: {
+    number?: number;
+    heading?: string;
+    text: string;
+    knowledgeBasis?: 'personal' | 'info_and_belief' | 'submission';
+    sourceExhibitIds?: string[];
+    sourceCitationIds?: string[];
+  }[];
+  citations?: {
+    citationId?: string;
+    rawCitation: string;
+    pinpoint?: string;
+    verbatimQuotes?: string[];
+  }[];
+  exhibits?: {
+    evidenceId?: string;
+    label: string;
+    description: string;
+    relPath?: string;
+    sha256?: string;
+  }[];
+  juratMode?: 'in_person' | 'remote';
+  deponentName?: string;
+  aiUsed?: boolean;
+  redactPiiForFilingCopy?: boolean;
+}
+
+// ---------------- Request Payload Types ----------------
+
+export interface UpdateProfileInput {
+  workspaceMode?: WorkspaceMode;
+  defaultJurisdiction?: string;
+  firmName?: string | null;
+  barNumber?: string | null;
+  acknowledgeSrlDisclaimer?: boolean;
+  srlDisclaimerVersion?: string;
+}
+
+export interface CreateMatterPartyInput {
+  role: PartyRole;
+  fullName: string;
+  aliases?: string[];
+  isMinor?: boolean;
+  redactInFilings?: boolean;
+}
+
+export interface CreateMatterInput {
+  title: string;
+  matterNumber?: string | null;
+  jurisdiction: string;
+  courtName?: string | null;
+  courtFileNumber?: string | null;
+  practiceArea?: string | null;
+  workspaceMode: WorkspaceMode;
+  privacyTier: PrivacyTier;
+  qcLaw25PiaAttested?: boolean;
+  legalHold?: boolean;
+  parties?: CreateMatterPartyInput[];
+  conflictStatus?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdateMatterInput {
+  title?: string;
+  matterNumber?: string | null;
+  jurisdiction?: string;
+  courtName?: string | null;
+  courtFileNumber?: string | null;
+  practiceArea?: string | null;
+  privacyTier?: PrivacyTier;
+  qcLaw25PiaAttested?: boolean;
+  status?: string;
+  conflictStatus?: string;
+  legalHold?: boolean;
+  spoolEnabled?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UploadEvidenceInput {
+  file: File;
+  sourceOrigin: SourceOrigin;
+  exhibitLabel?: string;
+  publicationBanNote?: string;
+  publicationBanStatute?: string;
+}
+
+// ---------------- Canonical Canadian Jurisdiction Metadata ----------------
+
+export const MAX_EVIDENCE_BYTES = 25 * 1024 * 1024; // 25 MB
+
+export const SRL_DISCLAIMER_VERSION = '2026-09-v1';
+
+export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
+  {
+    id: 'ca-on-scj-civil',
+    name: 'Ontario Superior Court of Justice — Civil',
+    shortName: 'ON SCJ Civil',
+    country: 'CA',
+    courtName: 'Ontario Superior Court of Justice',
+    rulesCitation: 'R.R.O. 1990, Reg. 194 (Rules of Civil Procedure)',
+    aiPracticeDirection: 'Rule 4.06.1(2.1)–(2.2) / O. Reg. 275/26 (Authenticity & Verbatim Quotation Certificate)',
+    dualCopyRequired: false,
+    portalName: 'Justice Services Online (JSO) & Case Center',
+    portalUrl: 'https://www.ontario.ca/page/file-civil-court-documents-online',
+  },
+  {
+    id: 'ca-on-scj-family',
+    name: 'Ontario Superior / Court of Justice — Family',
+    shortName: 'ON Family',
+    country: 'CA',
+    courtName: 'Ontario Superior Court of Justice (Family Court)',
+    rulesCitation: 'O. Reg. 114/99 (Family Law Rules)',
+    aiPracticeDirection: 'Rule 1.2(1) Mandatory Dual-Copy Redaction + O. Reg. 275/26 Authenticity Certificate',
+    dualCopyRequired: true,
+    portalName: 'Justice Services Online — Family Submissions',
+    portalUrl: 'https://www.ontario.ca/page/file-family-court-documents-online',
+  },
+  {
+    id: 'ca-fc',
+    name: 'Federal Court of Canada',
+    shortName: 'Federal Court',
+    country: 'CA',
+    courtName: 'Federal Court',
+    rulesCitation: 'SOR/98-106 (Federal Courts Rules)',
+    aiPracticeDirection: 'May 7, 2024 Notice to Parties & Profession — Mandatory First-Paragraph AI Declaration',
+    dualCopyRequired: false,
+    portalName: 'Federal Court E-Filing Portal',
+    portalUrl: 'https://www.fct-cf.gc.ca/en/pages/representing-yourself/e-filing',
+  },
+  {
+    id: 'ca-bc-sc',
+    name: 'Supreme Court of British Columbia',
+    shortName: 'BC SC',
+    country: 'CA',
+    courtName: 'Supreme Court of British Columbia',
+    rulesCitation: 'B.C. Reg. 168/2009 (Supreme Court Civil Rules)',
+    aiPracticeDirection: 'CJC / BC SC AI Guidance & Rule 22-2(6.1) Remote Commissioning',
+    dualCopyRequired: false,
+    portalName: 'Court Services Online (CSO)',
+    portalUrl: 'https://justice.gov.bc.ca/cso/index.do',
+  },
+  {
+    id: 'ca-ab-kb',
+    name: "Court of King's Bench of Alberta",
+    shortName: 'AB KB',
+    country: 'CA',
+    courtName: "Court of King's Bench of Alberta",
+    rulesCitation: 'Alta Reg 124/2010 (Alberta Rules of Court)',
+    aiPracticeDirection: "Alberta Courts AI & Candour Notice + Mandatory PDF/A & Hyperlinked Bookmarks",
+    dualCopyRequired: false,
+    portalName: "Alberta Court of King's Bench E-Filing",
+    portalUrl: 'https://www.albertacourts.ca/kb',
+  },
+];
+
+export const SOURCE_ORIGIN_META: Record<
+  SourceOrigin,
+  { label: string; shortLabel: string; restricted: boolean; hint: string }
+> = {
+  client_provided: {
+    label: 'Client Provided',
+    shortLabel: 'Client Provided',
+    restricted: false,
+    hint: 'Originals supplied directly by the client or self-represented party.',
+  },
+  opposing_discovery_r30_1: {
+    label: 'Opposing Discovery (R. 30.1)',
+    shortLabel: 'Discovery (R. 30.1)',
+    restricted: true,
+    hint: 'Subject to Deemed Undertaking (ON R. 30.1.01). Hard-blocked from Precedent Libraries, skills, and cross-matter export.',
+  },
+  crown_disclosure: {
+    label: 'Crown Disclosure',
+    shortLabel: 'Crown Disclosure',
+    restricted: true,
+    hint: 'Stinchcombe disclosure strictly restricted to this proceeding. Blocked from cloud sync and cross-matter reuse.',
+  },
+  public_record: {
+    label: 'Public Record',
+    shortLabel: 'Public Record',
+    restricted: false,
+    hint: 'Publicly filed court records, official CanLII PDFs, or statutory publications.',
+  },
+};
+
+export function formatJurisdictionLabel(id: string, list: JurisdictionSummary[] = DEFAULT_JURISDICTIONS): string {
+  const match = list.find((j) => j.id === id);
+  return match ? match.shortName : id;
+}
+
+export function isSafeExternalUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+// ---------------- Typed REST Client ----------------
+
+export const legalApi = {
+  getProfile: () => apiJson<{ profile: UserLegalProfile }>('GET', '/legal/profile'),
+
+  updateProfile: (patch: UpdateProfileInput) =>
+    apiJson<{ profile: UserLegalProfile }>('PATCH', '/legal/profile', patch),
+
+  listJurisdictions: () =>
+    apiJson<{ jurisdictions: JurisdictionSummary[] }>('GET', '/legal/jurisdictions'),
+
+  listMatters: (opts?: { status?: string; workspaceMode?: WorkspaceMode }) => {
+    const qs = new URLSearchParams();
+    if (opts?.status) qs.set('status', opts.status);
+    if (opts?.workspaceMode) qs.set('workspaceMode', opts.workspaceMode);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiJson<{ matters: Matter[] }>('GET', `/legal/matters${suffix}`);
+  },
+
+  createMatter: (body: CreateMatterInput) =>
+    apiJson<{ matter: Matter; parties?: MatterParty[] }>('POST', '/legal/matters', body),
+
+  updateMatter: (matterId: string, patch: UpdateMatterInput) =>
+    apiJson<{ matter: Matter }>('PATCH', `/legal/matters/${encodeURIComponent(matterId)}`, patch),
+
+  deleteMatter: (matterId: string) =>
+    apiJson<{ ok: true }>('DELETE', `/legal/matters/${encodeURIComponent(matterId)}`),
+
+  checkConflicts: (body: {
+    parties: { fullName: string; role: string; aliases?: string[] }[];
+    excludeMatterId?: string;
+  }) => apiJson<ConflictCheckResult>('POST', '/legal/conflicts/check', body),
+
+  listParties: (matterId: string) =>
+    apiJson<{ parties: MatterParty[] }>('GET', `/legal/matters/${encodeURIComponent(matterId)}/parties`),
+
+  addParty: (matterId: string, party: CreateMatterPartyInput) =>
+    apiJson<{ party: MatterParty }>('POST', `/legal/matters/${encodeURIComponent(matterId)}/parties`, party),
+
+  listEvidence: (matterId: string) =>
+    apiJson<{ evidence: MatterEvidence[] }>('GET', `/legal/matters/${encodeURIComponent(matterId)}/evidence`),
+
+  uploadEvidence: async (matterId: string, payload: UploadEvidenceInput): Promise<{ evidence: MatterEvidence }> => {
+    if (payload.file.size > MAX_EVIDENCE_BYTES) {
+      throw new ApiError(413, `File exceeds the 25 MB upload limit (${(payload.file.size / 1024 / 1024).toFixed(1)} MB).`);
+    }
+    const formData = new FormData();
+    formData.append('file', payload.file);
+    formData.append('sourceOrigin', payload.sourceOrigin);
+    if (payload.exhibitLabel?.trim()) {
+      formData.append('exhibitLabel', payload.exhibitLabel.trim());
+    }
+    if (payload.publicationBanNote?.trim() || payload.publicationBanStatute?.trim()) {
+      formData.append(
+        'publicationBan',
+        JSON.stringify({
+          active: true,
+          statuteRef: payload.publicationBanStatute?.trim() || undefined,
+          note: payload.publicationBanNote?.trim() || undefined,
+        }),
+      );
+    }
+
+    const res = await fetch(`/api/legal/matters/${encodeURIComponent(matterId)}/evidence`, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    });
+    if (!res.ok) {
+      let msg = res.statusText || 'Evidence upload failed.';
+      try {
+        const parsed = (await res.json()) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // non-JSON response
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return res.json() as Promise<{ evidence: MatterEvidence }>;
+  },
+
+  listCitations: (matterId: string) =>
+    apiJson<{ citations: MatterCitation[] }>('GET', `/legal/matters/${encodeURIComponent(matterId)}/citations`),
+
+  listDeadlines: (matterId: string) =>
+    apiJson<{ deadlines: MatterDeadline[] }>('GET', `/legal/matters/${encodeURIComponent(matterId)}/deadlines`),
+
+  createDeadline: (
+    matterId: string,
+    body: { title: string; dueAt: number; ruleRef?: string; notes?: string },
+  ) =>
+    apiJson<{ deadline: MatterDeadline }>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/deadlines`,
+      body,
+    ),
+
+  computeDeadlines: (body: {
+    jurisdiction: string;
+    eventType: string;
+    triggerDate: string;
+    matterId?: string;
+    save?: boolean;
+  }) =>
+    apiJson<{ deadlines: ComputedDeadline[]; saved?: MatterDeadline[] }>(
+      'POST',
+      '/legal/deadlines/compute',
+      body,
+    ),
+
+  deadlinesIcsUrl: (matterId: string): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/deadlines.ics`,
+
+  listFilingChecks: (matterId: string) =>
+    apiJson<{ filingChecks: MatterFilingCheck[] }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/filing-checks`,
+    ),
+
+  assembleDocument: (matterId: string, spec: CourtDocumentSpecInput) =>
+    apiJson<{
+      filingCheck: MatterFilingCheck;
+      docxPath?: string;
+      filingPdfPath?: string;
+      servicePdfPath?: string;
+    }>('POST', `/legal/matters/${encodeURIComponent(matterId)}/assemble`, spec),
+
+  validateFiling: (
+    matterId: string,
+    body: {
+      spec?: CourtDocumentSpecInput;
+      artifactPath?: string;
+      formCode?: string;
+      jurisdiction?: string;
+    },
+  ) =>
+    apiJson<{ filingCheck: MatterFilingCheck }>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/validate`,
+      body,
+    ),
+
+  attestFilingCheck: (matterId: string, checkId: string, attested = true) =>
+    apiJson<{ filingCheck: MatterFilingCheck }>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/filing-checks/${encodeURIComponent(checkId)}/attest`,
+      { attested },
+    ),
+
+  exportFilingUrl: (matterId: string, checkId: string, variant: FilingExportVariant): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/filing-checks/${encodeURIComponent(checkId)}/export?variant=${encodeURIComponent(variant)}`,
+
+  listTimeEntries: (matterId: string) =>
+    apiJson<{ entries: MatterTimeEntry[]; totalMinutes?: number; billableMinutes?: number }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/time`,
+    ),
+
+  addTimeEntry: (
+    matterId: string,
+    body: { durationMinutes: number; description: string; billable?: boolean; runId?: string },
+  ) =>
+    apiJson<{ entry: MatterTimeEntry }>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/time`,
+      body,
+    ),
+
+  timeCsvUrl: (matterId: string): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/time.csv`,
+
+  installCanlawPreset: () =>
+    apiJson<{
+      ok: boolean;
+      created?: boolean;
+      server?: { id: string; name: string; slug: string; status: string; toolCount?: number };
+      testResult?: { ok: boolean; latencyMs?: number; error?: string };
+      message?: string;
+    }>('POST', '/mcp-servers/presets/canlaw', {}),
+};

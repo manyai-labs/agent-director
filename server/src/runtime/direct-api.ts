@@ -2,7 +2,10 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { jsonSchema, stepCountIs, streamText, tool, type ModelMessage } from 'ai';
 import { ssrfSafeFetch } from '../lib/vault.js';
+import { shouldDisableAnthropicPromptCache } from '../legal/matters.js';
 import { discoverModels, lookupModelMeta } from '../providers/registry.js';
+
+export { shouldDisableAnthropicPromptCache };
 import type {
   AgentRuntime,
   ModelOption,
@@ -274,8 +277,9 @@ export class DirectApiRuntime implements AgentRuntime {
       }
 
       const coreMessages = toCoreMessages(messages, step === 0 ? req.dynamicContext : '');
+      const disablePromptCache = shouldDisableAnthropicPromptCache(req.userId, req.runId, req.modelRoute as any);
       const systemParam: any =
-        req.modelRoute.wireProtocol === 'anthropic'
+        req.modelRoute.wireProtocol === 'anthropic' && !disablePromptCache
           ? {
               role: 'system',
               content: req.systemPrefix,

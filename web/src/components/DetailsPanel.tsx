@@ -13,9 +13,11 @@ import type { ScreenMode } from './ComputerViewer';
 import { EngineSettings } from './EngineSettings';
 import { MembersCard } from './MembersCard';
 import { useConfigUI, useVersion } from '../configStore';
+import { useActiveMatter, useLegalStore } from '../legalStore';
 import { Glyph } from './config/glyphs';
 import { LibraryTab } from './config/LibraryTab';
 import { BotTasks } from './config/TasksWidgets';
+import { LegalDetailsTabs } from './legal/LegalDetailsTabs';
 
 const ComputerScreen = lazy(() => import('./ComputerViewer').then((m) => ({ default: m.ComputerScreen })));
 const CdpScreen = lazy(() => import('./CdpScreen').then((m) => ({ default: m.CdpScreen })));
@@ -256,7 +258,9 @@ export function DetailsPanel() {
   const viewerOpen = useStore((s) => s.viewerOpen);
   const workbenchWidth = useStore((s) => s.workbenchWidth);
   const set = useStore((s) => s.set);
-  const [tab, setTab] = useState<'activity' | 'runs' | 'tasks' | 'library'>('activity');
+  const activeMatter = useActiveMatter();
+  const legalProfile = useLegalStore((s) => s.profile);
+  const [tab, setTab] = useState<'activity' | 'runs' | 'tasks' | 'library' | 'legal'>('activity');
   const [dragging, setDragging] = useState(false);
   const [hideSuggested, setHideSuggested] = useState(() => lsGet('hideSuggested') === '1');
   const [appsState, setAppsState] = useState<{ configured: boolean; connected: string[] }>({ configured: false, connected: [] });
@@ -268,6 +272,12 @@ export function DetailsPanel() {
       setTab('activity');
     }
   }, [bot?.kind, tab]);
+
+  useEffect(() => {
+    if (!activeMatter && tab === 'legal') {
+      setTab('activity');
+    }
+  }, [activeMatter, tab]);
 
   useEffect(() => {
     let alive = true;
@@ -440,6 +450,9 @@ export function DetailsPanel() {
             {bot.kind !== 'room' && <button type="button" role="tab" aria-selected={tab === 'runs'} className={tab === 'runs' ? 'is-active' : ''} onClick={() => setTab('runs')}>Runs</button>}
             <button type="button" role="tab" aria-selected={tab === 'tasks'} className={tab === 'tasks' ? 'is-active' : ''} onClick={() => setTab('tasks')}>Tasks</button>
             <button type="button" role="tab" aria-selected={tab === 'library'} className={tab === 'library' ? 'is-active' : ''} onClick={() => setTab('library')}>Artifacts</button>
+            {activeMatter && (
+              <button type="button" role="tab" aria-selected={tab === 'legal'} className={tab === 'legal' ? 'is-active' : ''} onClick={() => setTab('legal')}>Legal</button>
+            )}
           </div>
         </div>
 
@@ -494,6 +507,12 @@ export function DetailsPanel() {
           <BotRunsInspector key={bot.id} botId={bot.id} />
         ) : tab === 'tasks' ? (
           <BotTasks bot={bot} />
+        ) : tab === 'legal' && activeMatter ? (
+          <LegalDetailsTabs
+            matter={activeMatter}
+            workspaceMode={legalProfile?.workspaceMode ?? activeMatter.workspaceMode ?? 'lawyer'}
+            onOpenCreateMatter={() => useLegalStore.getState().setCreateMatterOpen(true)}
+          />
         ) : (
           <LibraryTab bot={bot} />
         )}

@@ -997,6 +997,102 @@ routines:
     await page.locator('.tasks-view').getByText(/Structured Delegations/i).first().waitFor({ timeout: 3000 });
   });
 
+  await test('Legal AI Workbench UI: Matter & Conflict Wizard, SRL Clickwrap & Persistent Banner, Legal Details Tabs, CanLaw MCP Preset & ZDR Provider Toggles', async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('main.chat', { timeout: 6000 });
+
+    // 1. Open New Matter modal from Sidebar, select ca-on-scj-civil + strict_local, add parties, run Conflict Check & create
+    await page.getByRole('button', { name: 'New Matter', exact: true }).click();
+    const matterDialog = page.getByRole('dialog', { name: 'Create New Matter' });
+    await matterDialog.waitFor({ timeout: 5000 });
+    await matterDialog.locator('#matter-title').fill('Smith v. Acme — Motion for Summary Judgment');
+    await matterDialog.locator('#matter-jurisdiction').selectOption('ca-on-scj-civil');
+    await matterDialog.getByRole('radio', { name: /Strict Local/i }).click();
+    await matterDialog.getByLabel('Party 1 full name').fill('Jane Smith');
+    await matterDialog.getByLabel('Party 2 full name').fill('Acme Holdings Ltd.');
+
+    const conflictResp = page.waitForResponse(
+      (r) => r.url().includes('/api/legal/') && r.url().includes('conflict') && r.request().method() === 'POST',
+    );
+    await matterDialog.getByRole('button', { name: 'Run Conflict Check' }).click();
+    assert.equal((await conflictResp).status(), 200, 'Conflict check endpoint must return 200');
+    await matterDialog.getByText(/Conflict check clear/i).waitFor({ timeout: 5000 });
+
+    const createMatterResp = page.waitForResponse(
+      (r) => r.url().endsWith('/api/legal/matters') && r.request().method() === 'POST',
+    );
+    await matterDialog.getByRole('button', { name: 'Create Matter', exact: true }).click();
+    const cmStatus = (await createMatterResp).status();
+    assert.ok(cmStatus === 200 || cmStatus === 201, `Create matter must succeed, got ${cmStatus}`);
+    await matterDialog.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 2. Verify <MatterBanner /> renders and DetailsPanel exposes Legal tab while keeping role="tablist" count === 1
+    await page.locator('main.chat').getByText('Smith v. Acme — Motion for Summary Judgment').waitFor({ timeout: 5000 });
+    await page.locator('main.chat').getByText('Strict Local').waitFor({ timeout: 3000 });
+
+    if (!(await page.locator('.details').isVisible().catch(() => false))) {
+      await page.getByRole('button', { name: 'Show details' }).click();
+    }
+    const legalTab = page.locator('.details').getByRole('tab', { name: 'Legal' });
+    await legalTab.waitFor({ timeout: 5000 });
+    await legalTab.click();
+    assert.equal(
+      await page.locator('.details [role="tablist"]').count(),
+      1,
+      'DetailsPanel must preserve role="tablist" count === 1 even when Legal tab is active',
+    );
+
+    const legalSections = page.locator('.details [aria-label="Matter legal sections"]');
+    await legalSections.getByRole('button', { name: /^Evidence/i }).waitFor({ timeout: 3000 });
+    await legalSections.getByRole('button', { name: /^Citations/i }).click();
+    await page.locator('.details').getByText('Verified Authorities').waitFor({ timeout: 3000 });
+    await legalSections.getByRole('button', { name: /^Deadlines/i }).click();
+    await page.locator('.details').getByText('Deterministic Deadline Calculator').waitFor({ timeout: 3000 });
+    await legalSections.getByRole('button', { name: /^Time Log/i }).click();
+    await page.locator('.details').getByText('Log Time Entry').waitFor({ timeout: 3000 });
+
+    // 3. Switch to Self-Rep (SRL) Mode -> SrlOnboardingModal clickwrap -> persistent non-privilege banner
+    await page.locator('main.chat').getByRole('radio', { name: /Self-Rep Mode/i }).click();
+    const srlDialog = page.getByRole('dialog', { name: /Self-Represented Litigant Mode Notice/i });
+    await srlDialog.waitFor({ timeout: 5000 });
+    const srlSubmit = srlDialog.getByRole('button', { name: /I Acknowledge & Enter Self-Rep Mode/i });
+    assert.equal(await srlSubmit.isDisabled(), true, 'SRL submit must remain disabled until all 4 checkboxes are checked');
+    const srlCheckboxes = srlDialog.locator('input[type="checkbox"]');
+    assert.equal(await srlCheckboxes.count(), 4, 'SRL onboarding modal must render 4 required checkboxes');
+    for (let i = 0; i < 4; i++) {
+      await srlCheckboxes.nth(i).check();
+    }
+    assert.equal(await srlSubmit.isDisabled(), false, 'SRL submit must enable once all 4 checkboxes are checked');
+    await srlSubmit.click();
+    await srlDialog.waitFor({ state: 'detached', timeout: 5000 });
+
+    await page.locator('main.chat').getByText(/Self-Rep Mode — Legal Information Only/i).waitFor({ timeout: 5000 });
+    await page.locator('main.chat').getByText(/zero solicitor-client privilege/i).waitFor({ timeout: 3000 });
+    await legalSections.getByRole('button', { name: /^Filing Steps/i }).waitFor({ timeout: 3000 });
+
+    // Switch back to Lawyer Mode cleanly
+    await page.locator('main.chat').getByRole('radio', { name: /Lawyer Mode/i }).click();
+    await page.locator('main.chat').getByText(/Self-Rep Mode — Legal Information Only/i).waitFor({ state: 'detached', timeout: 5000 });
+
+    // 4. App Settings -> Connected apps shows + Add CanLaw MCP; Model Providers shows ZDR Verified & Disable Prompt Cache
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const appSet = page.locator('.app-settings');
+    await appSet.waitFor({ timeout: 5000 });
+    await appSet.locator('.app-settings__nav').getByRole('button', { name: 'Connected apps' }).click();
+    await appSet.getByRole('button', { name: /\+ Add CanLaw MCP/i }).waitFor({ timeout: 5000 });
+    await appSet.locator('.app-settings__nav').getByRole('button', { name: 'Model Providers' }).click();
+    await appSet.getByLabel(/ZDR Verified/i).first().waitFor({ timeout: 5000 });
+    await appSet.getByLabel(/Disable Prompt Cache/i).first().waitFor({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await appSet.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 5. Selecting None (General) cleanly clears the active matter
+    await page.getByLabel('Active legal matter').selectOption('');
+    await page.locator('.details').getByRole('tab', { name: 'Legal' }).waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(await page.locator('main.chat').getByText('Strict Local').count(), 0, 'MatterBanner must hide when active matter is cleared in Lawyer mode');
+  });
+
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors:\n${pageErrors.join('\n')}`);
   }

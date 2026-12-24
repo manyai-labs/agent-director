@@ -1,0 +1,217 @@
+id: ca-ab-kb
+name: Court of King's Bench of Alberta — Civil
+short_name: AB KB
+country: CA
+province_or_scope: AB
+court_name: COURT OF KING'S BENCH OF ALBERTA
+court_system: Alberta Rules of Court (Alta. Reg. 124/2010)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "Alta. Reg. 124/2010 (Alberta Rules of Court)"
+    url: "https://kings-printer.alberta.ca/1266.cfm?page=2010_124.cfm"
+  - citation: "Alberta Courts Notice to the Public and Legal Profession: Ensuring the Integrity of Court Submissions When Using Large Language Models (Oct 6, 2023)"
+    url: "https://www.albertacourts.ca/kb/resources/announcements"
+practice_directions:
+  - title: "Civil Practice Note 2 (Civil Chambers Applications & Briefs)"
+    url: "https://www.albertacourts.ca/kb/areas-of-law/civil/practice-notes"
+  - title: "Filing Digital Service (FDS) & Electronic Document Standards"
+    url: "https://www.albertacourts.ca/kb/filing-digital-service"
+
+forms:
+  notice_of_application:
+    code: "27"
+    title: "Application"
+    rule_ref: "Rule 6.3(2)"
+  notice_of_motion:
+    code: "27"
+    title: "Application"
+    rule_ref: "Rule 6.3(2) (Alberta uses Form 27 Application)"
+  affidavit:
+    code: "49"
+    title: "Affidavit"
+    rule_ref: "Rule 13.19"
+  service_affidavit:
+    code: "49"
+    title: "Affidavit of Service (Form 49)"
+    rule_ref: "Rule 11.30"
+  factum:
+    code: "BRIEF"
+    title: "Brief of Law (Special Application)"
+    rule_ref: "Civil Practice Note 2"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Arial"
+    - "Georgia"
+    - "Tahoma"
+    - "Calibri"
+  forbidden_fonts: []
+  line_spacing: 2.0
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: false
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "Rules 13.13, 13.19, 13.21"
+
+limits:
+  factum_motion:
+    max_pages: 20
+    max_words: null
+    leave_override: true
+    rule_ref: "Civil Practice Note 2 (Special Chambers Brief max 20 pages without leave)"
+  special_application_brief:
+    max_pages: 20
+    max_words: null
+    leave_override: true
+    rule_ref: "Civil Practice Note 2 (max 20 pages)"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "Rule 13.19"
+
+pdf_technical:
+  portals:
+    fds:
+      name: "Alberta Court of King's Bench Filing Digital Service (FDS)"
+      max_file_mb: 100
+      max_bundle_mb: 100
+      max_pages: null
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: true
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "tabs"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9._ ()'-]+\\.pdf$"
+  naming_example: "Form 27 Application - Applicant - 2026-12-24.pdf"
+
+deadlines:
+  calendar: ca-ab-court-holidays
+  exclude_weekends_holidays_under_days: 0
+  all_business_days: false
+  seasonal_recess: null
+  rules:
+    - id: ab_regular_chambers_serve
+      label: "File and serve Form 27 Application and Form 49 Affidavit (Regular Chambers <= 20 min)"
+      trigger: hearing_date
+      offset_days: 5
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "Alberta Rules of Court Rule 6.3(3) & Rule 13.4"
+      conferral_required: false
+      notes: "Must be filed and served at least 5 days before the scheduled regular chambers hearing (rolls back to prior business day if landing on weekend/holiday)."
+    - id: ab_special_applicant_brief
+      label: "File and serve Applicant's Special Chambers Brief & Authorities (CPN2)"
+      trigger: hearing_date
+      offset_days: 30
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "Civil Practice Note 2 (Special Applications > 20 minutes)"
+      conferral_required: false
+      notes: "Confirm exact judicial centre CPN2 filing date (typically at least 1 month before special chambers hearing, PDF/A with hyperlinked tabs & bookmarks)."
+    - id: ab_special_respondent_brief
+      label: "File and serve Respondent's Special Chambers Brief & Authorities (CPN2)"
+      trigger: hearing_date
+      offset_days: 15
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "Civil Practice Note 2 (Special Applications > 20 minutes)"
+      conferral_required: false
+      notes: "Confirm exact judicial centre CPN2 filing date (typically 2 weeks before special chambers hearing)."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "Alberta Rules of Court Part 6 Division 4 (Restricted Court Access) & FDS Standards"
+  notes: "Mandatory PDF/A-2b archival output with bookmarks and hyperlinked tabs; permanently strip protected identifiers."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "Alberta Tri-Court LLM Notice (Oct 6, 2023) & Law Society of Alberta candour obligations"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: null
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "Alberta Courts Notice on Ensuring the Integrity of Court Submissions When Using LLMs (Oct 6, 2023) — verify every citation & quote against CanLII or official publishers"
+    boilerplate: null
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: true
+  allow_info_and_belief_on_applications: false
+  strict_personal_knowledge: false
+  hearsay_rule_ref: "Alberta Rules of Court Rule 13.18(1)-(3) (personal knowledge required for final applications; info & belief only on interlocutory applications stating source)"
+  forbid_legal_argument_rule_ref: "Alberta Rules of Court Rule 13.18(1) & Rule 3.68 (facts only; no legal argument or opinions)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "Alberta Rules of Court Rule 11.30 (Form 49 Affidavit of Service)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — MUST BE SWORN/AFFIRMED BEFORE AUTHORIZED COMMISSIONER/NOTARY"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    This is Exhibit "{letter}" referred to in the Affidavit of {deponent_name},
+    sworn/affirmed before me at {municipality}, Alberta,
+    this _____ day of ________________, 20____.
+
+    _____________________________________________
+    A Commissioner for Oaths in and for Alberta
+    (Print Name & Expiry Date)
+  in_person_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME at {municipality},
+    Alberta, this _____ day of ________________, 20____.
+
+    ____________________________________          ____________________________________
+    A Commissioner for Oaths in and for           {deponent_name}
+    Alberta (Print Name & Expiry Date)
+  remote_commissioning_reg: "Alberta Court of King's Bench Notice to the Profession & Public (Remote Commissioning of Affidavits)"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) REMOTELY by {deponent_name} stated as being located
+    at {deponent_location}, before me at {commissioner_location},
+    this _____ day of ________________, 20____, via two-way videoconferencing
+    ({video_platform}) in accordance with the Court of King's Bench of Alberta
+    Remote Commissioning Protocol, after photo ID verification.
+
+    ____________________________________          ____________________________________
+    A Commissioner for Oaths in and for           {deponent_name}
+    Alberta (Print Name & Expiry Date)
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

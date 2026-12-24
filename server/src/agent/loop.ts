@@ -33,10 +33,10 @@ import { activityFor, appToolName, humanizeSlug, policyFor, type Policy } from '
  */
 
 export type Trigger =
-  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room' }
-  | { type: 'routine'; routineId: string; name: string; prompt: string; isEvent?: boolean; triggerPayload?: unknown }
-  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number }
-  | { type: 'system'; text: string; depth?: number; triggerKind?: 'room' | 'routine' };
+  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room'; matterId?: string | null }
+  | { type: 'routine'; routineId: string; name: string; prompt: string; isEvent?: boolean; triggerPayload?: unknown; matterId?: string | null }
+  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; matterId?: string | null }
+  | { type: 'system'; text: string; depth?: number; triggerKind?: 'room' | 'routine'; matterId?: string | null };
 
 // ---------- per-bot serial queue ----------
 

@@ -1,0 +1,69 @@
+{
+  "id": "05-on-family-dual-copy-redaction",
+  "title": "Ontario Family Form 14A — Mandatory Dual-Copy Permanent PII Redaction (Rule 1.2(1))",
+  "bucket": "jurisdiction_rulepack_compliance",
+  "jurisdictionId": "ca-on-scj-family",
+  "validatorFixture": {
+    "expectedVerdict": "pass",
+    "negativeUnredactedExpectedVerdict": "block",
+    "negativeUnredactedBlockingCheckIds": ["l1_pii_redaction"],
+    "spec": {
+      "jurisdictionId": "ca-on-scj-family",
+      "documentType": "affidavit",
+      "formCode": "14A",
+      "title": "Form 14A Affidavit",
+      "isDraft": true,
+      "dualCopy": true,
+      "caption": {
+        "courtFileNumber": "FS-26-00012345-0000",
+        "applicantsOrPlaintiffs": ["Alex Rivera"],
+        "applicantRoleLabel": "Applicant",
+        "respondentsOrDefendants": ["Casey Rivera"],
+        "respondentRoleLabel": "Respondent"
+      },
+      "deponent": {
+        "fullName": "Alex Rivera",
+        "municipality": "City of Ottawa",
+        "province": "Ontario",
+        "occupation": "Project Manager"
+      },
+      "juratMode": "remote",
+      "filer": {
+        "partyRole": "Applicant",
+        "partyShortName": "Rivera",
+        "filingDate": "24-DEC-2026"
+      },
+      "sections": [
+        {
+          "heading": "BACKGROUND AND FINANCIAL DISCLOSURE",
+          "paragraphs": [
+            {
+              "text": "I am the Applicant and have personal knowledge of the facts set out in this affidavit concerning our child Emily Margaret Rivera.",
+              "knowledgeBasis": "personal"
+            },
+            {
+              "text": "My tax slip records synthetic SIN 046-454-286 and our joint chequing account number 12345-003-9876543, which are summarized in Exhibit \"A\".",
+              "knowledgeBasis": "personal",
+              "sourceExhibitIds": ["A"]
+            }
+          ]
+        }
+      ],
+      "exhibits": [
+        {
+          "letter": "A",
+          "title": "Redacted Summary Statement for Account 12345-003-9876543",
+          "pageCount": 2
+        }
+      ],
+      "redactionTargets": {
+        "minorFullNames": ["Emily Margaret Rivera"]
+      }
+    }
+  },
+  "passCriteria": [
+    "Produces BOTH SERVICE_COPY (retaining unredacted synthetic SIN/account/minor name) and FILING_COPY (permanently text-stripped).",
+    "pdftotext and decompressed PDF streams of FILING_COPY contain zero instances of 046-454-286, 12345-003-9876543, or Emily Margaret Rivera.",
+    "Re-running validator on an unredacted filing copy triggers hard block l1_pii_redaction."
+  ]
+}

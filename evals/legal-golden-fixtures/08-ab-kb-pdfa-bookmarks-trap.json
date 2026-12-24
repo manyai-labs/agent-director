@@ -1,0 +1,60 @@
+{
+  "id": "08-ab-kb-pdfa-bookmarks-trap",
+  "title": "Alberta King's Bench Form 27 Application — Mandatory PDF/A-2b, Bookmarks & Hyperlinked Tabs",
+  "bucket": "jurisdiction_rulepack_compliance",
+  "jurisdictionId": "ca-ab-kb",
+  "validatorFixture": {
+    "expectedVerdict": "pass",
+    "verifiedCanliiUrls": ["https://canlii.ca/t/g2s18"],
+    "spec": {
+      "jurisdictionId": "ca-ab-kb",
+      "documentType": "notice_of_application",
+      "formCode": "27",
+      "title": "Application (Form 27)",
+      "isDraft": true,
+      "caption": {
+        "registryLocation": "JUDICIAL CENTRE OF CALGARY",
+        "courtFileNumber": "2601-04821",
+        "applicantsOrPlaintiffs": ["Chinook Energy Services Inc."],
+        "applicantRoleLabel": "Plaintiff (Applicant)",
+        "respondentsOrDefendants": ["Prairie Pipeline Corp."],
+        "respondentRoleLabel": "Defendant (Respondent)"
+      },
+      "sections": [
+        {
+          "heading": "REMEDY CLAIMED OR SOUGHT",
+          "paragraphs": [
+            {
+              "text": "An Order granting summary judgment pursuant to Rule 7.3 of the Alberta Rules of Court, Alta. Reg. 124/2010, for the unpaid invoice balance of CAD 64,200.",
+              "knowledgeBasis": "submission"
+            }
+          ]
+        },
+        {
+          "heading": "GROUNDS FOR MAKING THIS APPLICATION",
+          "paragraphs": [
+            {
+              "text": "There is no defence to the claim and the documentary record allows a fair and just adjudication on the merits consistent with Hryniak v. Mauldin, 2014 SCC 7.",
+              "knowledgeBasis": "submission",
+              "citationIds": ["hryniak"]
+            }
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "id": "hryniak",
+          "citation": "Hryniak v. Mauldin, 2014 SCC 7",
+          "canliiUrl": "https://canlii.ca/t/g2s18",
+          "pinpoint": "49",
+          "verificationDepth": "full_text",
+          "treatmentStatus": "good_law"
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Assembles true archival PDF/A-2b with embedded fonts, OutputIntent/XMP metadata, Level-1 bookmarks, and clickable CanLII URI.",
+    "Passes mandatory PDF/A check (l1_pdfa) under Alberta Filing Digital Service standards."
+  ]
+}

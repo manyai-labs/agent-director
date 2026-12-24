@@ -53,6 +53,18 @@ import {
   runConcreteTool,
 } from './run-tools.js';
 import { dispatchApprovalNotification } from '../notify/out-of-band.js';
+import {
+  assertPrivacyTierModelRoute,
+  assertSrlDisclaimerAcknowledged,
+  getMatter,
+  getMatterById,
+  recordLegalAudit,
+} from '../legal/matters.js';
+import {
+  captureCanliiToolOutput,
+  isCanlawOrCanliiTool,
+  scanAssistantMessageCitations,
+} from '../legal/citation-gate.js';
 import type {
   ResolvedModelRoute,
   RuntimeMessage,
@@ -73,7 +85,7 @@ export { configureRuntimes, formatQuarantinedSummary, recoverStaleRuns, runQuara
  */
 
 export type RunTrigger =
-  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room'; quarantinedReader?: boolean; dryRun?: boolean }
+  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room'; quarantinedReader?: boolean; dryRun?: boolean; matterId?: string | null }
   | {
       type: 'routine';
       routineId: string;
@@ -85,9 +97,10 @@ export type RunTrigger =
       quarantinedReader?: boolean;
       quarantinedSummary?: QuarantinedSummary;
       dryRun?: boolean;
+      matterId?: string | null;
     }
-  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; sourceTaint?: TaintLevel; quarantinedReader?: boolean; delegationId?: string }
-  | { type: 'system'; text: string; sourceTaint?: TaintLevel; depth?: number; triggerKind?: 'room' | 'routine'; quarantinedReader?: boolean };
+  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; sourceTaint?: TaintLevel; quarantinedReader?: boolean; delegationId?: string; matterId?: string | null }
+  | { type: 'system'; text: string; sourceTaint?: TaintLevel; depth?: number; triggerKind?: 'room' | 'routine'; quarantinedReader?: boolean; matterId?: string | null };
 
 interface PendingCallRecord {
   callId: string;
@@ -134,6 +147,7 @@ interface ActiveRunState {
   isDryRun?: boolean;
   simulatedActions?: SimulatedAction[];
   delegationId?: string | null;
+  matterId: string | null;
 }
 
 const DEFAULT_APPROVAL_TTL_MS = 24 * 3600_000;
@@ -417,6 +431,7 @@ export async function createDurableApproval(opts: {
   rowSeq: number | null;
   taintLevel: TaintLevel;
   postCard?: boolean;
+  matterId?: string | null;
 }): Promise<{ approvalId: string; cardSeq: number | null; decision: ReturnType<typeof evaluatePolicy> }> {
   const decision = evaluatePolicy({
     userId: opts.userId,
@@ -472,7 +487,7 @@ export async function createDurableApproval(opts: {
         hiddenFields: decision.draft.hasHiddenFields ? decision.draft.hiddenFields : undefined,
         taintEscalated: decision.taintEscalated,
         status: 'pending',
-      } as any);
+      } as any, { matterId: opts.matterId ?? null });
       cardSeq = card.seq;
     } else {
       const card = appendRow(opts.botId, 'card', {
@@ -493,15 +508,15 @@ export async function createDurableApproval(opts: {
         taintEscalated: decision.taintEscalated,
         reason: decision.reason,
         status: 'pending',
-      } as any);
+      } as any, { matterId: opts.matterId ?? null });
       cardSeq = card.seq;
     }
     db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(opts.botId);
   }
 
   db.prepare(
-    `INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,tools,status,created_at,run_id,step_id,category,full_args_json,diff_text,expires_at,taint_level)
-     VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`,
+    `INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,tools,status,created_at,run_id,step_id,category,full_args_json,diff_text,expires_at,taint_level,matter_id)
+     VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`,
   ).run(
     approvalId,
     opts.botId,
@@ -517,6 +532,7 @@ export async function createDurableApproval(opts: {
     diffText,
     now() + DEFAULT_APPROVAL_TTL_MS,
     opts.taintLevel ?? 0,
+    opts.matterId ?? null,
   );
 
   if (opts.rowSeq !== null) patchToolCallRow(opts.botId, opts.rowSeq, { status: 'awaiting-approval' });
@@ -595,6 +611,7 @@ export async function pauseCliSegmentForApproval(opts: {
     args: opts.args,
     rowSeq: null,
     taintLevel,
+    matterId: active?.matterId ?? null,
   });
 
   if (active) {
@@ -679,9 +696,10 @@ export async function dispatchMcpToolCall(
   const candidateActive = cliMeta?.runId ? activeRunsById.get(cliMeta.runId) : activeRuns.get(botId);
   const active = candidateActive && candidateActive.botId === botId ? candidateActive : undefined;
   const runRow = !active && cliMeta?.runId
-    ? (db.prepare('SELECT id, taint_level, steps, cost_usd, input_tokens, output_tokens, cost_estimated FROM runs WHERE id=? AND bot_id=?').get(cliMeta.runId, botId) as any)
+    ? (db.prepare('SELECT id, taint_level, steps, cost_usd, input_tokens, output_tokens, cost_estimated, matter_id FROM runs WHERE id=? AND bot_id=?').get(cliMeta.runId, botId) as any)
     : null;
   const runIdForLedger = active?.runId ?? (runRow ? String(runRow.id) : null);
+  const matterIdForMcp: string | null = active?.matterId ?? (runRow?.matter_id ? String(runRow.matter_id) : null);
 
   const taintLevel: TaintLevel = active
     ? active.taintLevel
@@ -776,6 +794,7 @@ export async function dispatchMcpToolCall(
       args,
       rowSeq: null,
       taintLevel,
+      matterId: matterIdForMcp,
     });
 
     const decision = await new Promise<'allow' | 'always' | 'deny' | 'expired'>((resolve) => {
@@ -857,9 +876,21 @@ export async function dispatchMcpToolCall(
 
   const t0 = Date.now();
   try {
-    const r = await runConcreteTool(ctx, name, execArgs);
+    const r = await runConcreteTool(ctx, name, execArgs, { matterId: matterIdForMcp });
     const durationMs = Date.now() - t0;
     const outTaint = outputTaintForTool(name);
+    if (matterIdForMcp && r.ok && isCanlawOrCanliiTool(name)) {
+      try {
+        captureCanliiToolOutput({
+          matterId: matterIdForMcp,
+          runId: runIdForLedger,
+          stepId: ledgerStepId,
+          toolName: name,
+          args: execArgs,
+          rawOutput: r.output,
+        });
+      } catch { /* non-fatal capture */ }
+    }
     if (active) {
       active.taintLevel = escalateTaint(active.taintLevel, outTaint);
       if (!r.ok) active.toolFailures++;
@@ -1016,27 +1047,53 @@ export async function resolveApprovalCas(
     const t0 = Date.now();
     try {
       const apTaint = (Number(ap.taint_level ?? 0) as TaintLevel) || TAINT_UNTAINTED;
+      const apMatterId: string | null = ap.matter_id ? String(ap.matter_id) : null;
       const ctx: ToolCtx = {
         userId,
         botId: ap.bot_id,
         enqueueBotMessage: (fromId, toId, txt, d) => {
           const from = getBotRow(fromId);
-          appendRow(toId, 'message', { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } });
-          void enqueueRun(toId, { type: 'bot', fromBotId: fromId, fromName: from.name, text: txt, depth: d, sourceTaint: apTaint });
+          appendRow(
+            toId,
+            'message',
+            { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } },
+            { matterId: apMatterId },
+          );
+          void enqueueRun(toId, {
+            type: 'bot',
+            fromBotId: fromId,
+            fromName: from.name,
+            text: txt,
+            depth: d,
+            sourceTaint: apTaint,
+            ...(apMatterId ? { matterId: apMatterId } : {}),
+          });
         },
         enqueueRoomTrigger: (toId, trig) => {
-          void enqueueRun(toId, trig);
+          void enqueueRun(toId, apMatterId ? { ...trig, matterId: apMatterId } : trig);
         },
         enqueueDelegation: (toId, trig) => {
-          void enqueueRun(toId, trig);
+          void enqueueRun(toId, apMatterId ? { ...trig, matterId: apMatterId } : trig);
         },
         runId: ap.run_id ?? undefined,
         delegationBatchId: `delb_${ap.run_id ?? ap.id}`,
         depth: 0,
         taintLevel: apTaint,
       };
-      const res = await runConcreteTool(ctx, prep.target.toolName, prep.execArgs);
+      const res = await runConcreteTool(ctx, prep.target.toolName, prep.execArgs, { matterId: apMatterId });
       const durationMs = Date.now() - t0;
+      if (apMatterId && res.ok && isCanlawOrCanliiTool(prep.target.toolName)) {
+        try {
+          captureCanliiToolOutput({
+            matterId: apMatterId,
+            runId: ap.run_id ?? null,
+            stepId: prep.target.stepId ?? null,
+            toolName: prep.target.toolName,
+            args: prep.execArgs,
+            rawOutput: res.output,
+          });
+        } catch { /* non-fatal capture */ }
+      }
       resolvedStatus = res.ok ? 'done' : 'error';
       resolvedOutput = res.output;
       if (prep.target.stepId) {
@@ -1137,15 +1194,93 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
   const user = db.prepare('SELECT id, email, name FROM users WHERE id=?').get(bot.user_id) as any;
   if (!user) return null;
 
-  const route = await resolveModelRoute(user, bot);
-  if (!route) {
+  const matterId = trigger.matterId?.trim() || null;
+  const activeMatter = matterId ? getMatter(user.id, matterId) : null;
+  if (matterId && !activeMatter) {
     appendRow(botId, 'notice', {
       type: 'notice',
-      text: 'No model provider configured. Open Settings → Model Providers to connect a local CLI subscription or add an API key (Venice AI, MiniMax, Anthropic, OpenAI, etc.).',
-      tone: 'warn',
+      text: `Cannot start run: legal matter "${matterId}" was not found or is not accessible.`,
+      tone: 'error',
     });
     emitBot(botId);
     return null;
+  }
+
+  if (activeMatter?.workspaceMode === 'srl') {
+    const ack = assertSrlDisclaimerAcknowledged(user.id);
+    if (!ack.ok) {
+      appendRow(
+        botId,
+        'notice',
+        {
+          type: 'notice',
+          text: ack.reason || 'Self-Represented Litigant disclaimer must be acknowledged before continuing.',
+          tone: 'warn',
+        },
+        { matterId },
+      );
+      emitBot(botId);
+      return null;
+    }
+  }
+
+  const route = await resolveModelRoute(user, bot);
+  if (!route) {
+    appendRow(
+      botId,
+      'notice',
+      {
+        type: 'notice',
+        text: 'No model provider configured. Open Settings → Model Providers to connect a local CLI subscription or add an API key (Venice AI, MiniMax, Anthropic, OpenAI, etc.).',
+        tone: 'warn',
+      },
+      { matterId },
+    );
+    emitBot(botId);
+    return null;
+  }
+
+  let effectiveRoute: ResolvedModelRoute = route;
+  if (activeMatter) {
+    const privacyCheck = assertPrivacyTierModelRoute(user.id, activeMatter, route);
+    if (!privacyCheck.allowed) {
+      recordLegalAudit({
+        userId: user.id,
+        botId,
+        matterId: activeMatter.id,
+        actor: 'policy',
+        action: 'legal:privacy_tier_blocked',
+        detail: {
+          privacyTier: activeMatter.privacyTier,
+          runtimeId: route.runtimeId,
+          providerId: route.providerId,
+          modelId: route.modelId,
+          reason: privacyCheck.reason,
+        },
+      });
+      appendRow(
+        botId,
+        'notice',
+        {
+          type: 'notice',
+          text: privacyCheck.reason || `Model route blocked by matter privacy tier (${activeMatter.privacyTier}).`,
+          tone: 'error',
+        },
+        { matterId: activeMatter.id },
+      );
+      emitBot(botId);
+      return null;
+    }
+    let allowedFallback = route.fallback;
+    if (allowedFallback) {
+      const fbCheck = assertPrivacyTierModelRoute(user.id, activeMatter, allowedFallback);
+      if (!fbCheck.allowed) allowedFallback = undefined;
+    }
+    effectiveRoute = {
+      ...route,
+      ...(allowedFallback ? { fallback: allowedFallback } : { fallback: undefined }),
+    };
+    (effectiveRoute as any).disablePromptCache = privacyCheck.disablePromptCache;
   }
 
   // Quarantined Reader zero-tool pre-pass for untrusted triggers (when not already pre-passed by triggers.ts)
@@ -1168,7 +1303,7 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
       botId,
       triggerSlug: slug,
       rawPayload,
-      route,
+      route: effectiveRoute,
     });
     if (qr.summary) {
       if (!qr.summary.shouldAct || qr.summary.category === 'spam') {
@@ -1242,16 +1377,20 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
 
   const triggerText = triggerTextForRun(effectiveTrigger);
   const memProvider = memoryProviderFor(user);
-  const routedMem = await memProvider.routeContext(botId, triggerText);
+  const routedMem = await memProvider.routeContext(botId, triggerText, matterId);
   if (routedMem.prefix) initialTaint = escalateTaint(initialTaint, TAINT_LOCAL_RATIFIED);
   if (routedMem.dynamic && routedMem.dynamic.trim()) {
     initialTaint = escalateTaint(initialTaint, TAINT_EXTERNAL_UNTRUSTED);
   }
 
-  const staticInstructions = await instructionsFor(user.id, botId);
+  const staticInstructions = await instructionsFor(user.id, botId, matterId);
   const systemPrefix = routedMem.prefix ? `${staticInstructions}\n\n${routedMem.prefix}` : staticInstructions;
   const lastRun = !isRoutine
-    ? (db.prepare('SELECT status, error FROM runs WHERE bot_id=? ORDER BY started_at DESC LIMIT 1').get(botId) as { status?: string; error?: string | null } | undefined)
+    ? ((matterId
+        ? db.prepare('SELECT status, error FROM runs WHERE bot_id=? AND matter_id=? ORDER BY started_at DESC LIMIT 1').get(botId, matterId)
+        : db.prepare('SELECT status, error FROM runs WHERE bot_id=? AND matter_id IS NULL ORDER BY started_at DESC LIMIT 1').get(botId)) as
+        | { status?: string; error?: string | null }
+        | undefined)
     : undefined;
   const evolutionHint =
     lastRun && (lastRun.status === 'failed' || lastRun.status === 'indeterminate')
@@ -1261,15 +1400,18 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
   const dryRunNote = isDryRun
     ? '[SUPERVISED DRY-RUN MODE: Read-only tools execute normally. All side-effecting writes (emails, Slack posts, shell/browser mutations, MCP writes) are automatically intercepted and simulated without executing. Complete your full workflow and clearly summarize the exact actions you would take.]'
     : '';
-  const dynamicContext = [routedMem.dynamic || '', evolutionHint, dryRunNote].filter(Boolean).join('\n\n');
+  const matterContextNote = activeMatter
+    ? `[ACTIVE LEGAL MATTER ETHICAL WALL: id=${activeMatter.id} | number=${activeMatter.matterNumber} | title="${activeMatter.title}" | jurisdiction=${activeMatter.jurisdiction} | mode=${activeMatter.workspaceMode} | privacy_tier=${activeMatter.privacyTier}. Never reference facts, evidence, or parties from any other matter. Never fabricate citations or verbatim quotes.]`
+    : '';
+  const dynamicContext = [matterContextNote, routedMem.dynamic || '', evolutionHint, dryRunNote].filter(Boolean).join('\n\n');
   const messages = isRoutine
     ? [{ role: 'user' as const, content: triggerText }]
-    : buildConversationMessages(botId, bot.generation, triggerText);
+    : buildConversationMessages(botId, bot.generation, triggerText, matterId);
 
   db.prepare(
-    `INSERT INTO runs(id,bot_id,user_id,routine_run_id,trigger_kind,runtime_id,status,taint_level,initial_taint_level,served_provider,served_model,started_at)
-     VALUES (?,?,?,?,?,?,'running',?,?,?,?,?)`,
-  ).run(runId, botId, user.id, routineRunId, triggerKind, route.runtimeId, initialTaint, initialTaint, route.providerId, route.modelId, startedAt);
+    `INSERT INTO runs(id,bot_id,user_id,routine_run_id,trigger_kind,runtime_id,status,taint_level,initial_taint_level,served_provider,served_model,started_at,matter_id)
+     VALUES (?,?,?,?,?,?,'running',?,?,?,?,?,?)`,
+  ).run(runId, botId, user.id, routineRunId, triggerKind, effectiveRoute.runtimeId, initialTaint, initialTaint, effectiveRoute.providerId, effectiveRoute.modelId, startedAt, matterId);
 
   const state: ActiveRunState = {
     runId,
@@ -1277,7 +1419,7 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
     userId: user.id,
     ctrl: new AbortController(),
     startedAt,
-    runtimeId: route.runtimeId,
+    runtimeId: effectiveRoute.runtimeId,
     depth: effectiveTrigger.type === 'bot' ? effectiveTrigger.depth : effectiveTrigger.type === 'system' ? (effectiveTrigger.depth ?? 0) : 0,
     silent: false,
     taintLevel: initialTaint,
@@ -1302,9 +1444,10 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
     isDryRun,
     simulatedActions: [],
     delegationId: effectiveTrigger.type === 'bot' ? (effectiveTrigger.delegationId ?? null) : null,
+    matterId,
   };
 
-  await driveRunSegment(state, bot, route, systemPrefix, dynamicContext, { isRoutine, trigger: effectiveTrigger });
+  await driveRunSegment(state, bot, effectiveRoute, systemPrefix, dynamicContext, { isRoutine, trigger: effectiveTrigger });
   return runId;
 }
 
@@ -1351,28 +1494,43 @@ export async function enqueueForkedRun(
   const route = await resolveModelRoute(user, bot);
   if (!route) return null;
 
+  const sourceRunRow = db.prepare('SELECT matter_id FROM runs WHERE id=?').get(sourceRunId) as { matter_id?: string | null } | undefined;
+  const matterId = sourceRunRow?.matter_id ? String(sourceRunRow.matter_id) : null;
+  const activeMatter = matterId ? getMatter(userId, matterId) : null;
+  if (matterId && !activeMatter) return null;
+  if (activeMatter) {
+    const privacyCheck = assertPrivacyTierModelRoute(userId, activeMatter, route);
+    if (!privacyCheck.allowed) return null;
+    (route as any).disablePromptCache = privacyCheck.disablePromptCache;
+  }
+
   const memProvider = memoryProviderFor(user);
-  const routedMem = await memProvider.routeContext(bot.id, revisedPrompt ?? '');
+  const routedMem = await memProvider.routeContext(bot.id, revisedPrompt ?? '', matterId);
   let forkTaint: TaintLevel = reconstructed.taintLevel;
   if (routedMem.prefix) forkTaint = escalateTaint(forkTaint, TAINT_LOCAL_RATIFIED);
   if (routedMem.dynamic && routedMem.dynamic.trim()) {
     forkTaint = escalateTaint(forkTaint, TAINT_EXTERNAL_UNTRUSTED);
   }
-  const staticInstructions = await instructionsFor(user.id, bot.id);
+  const staticInstructions = await instructionsFor(user.id, bot.id, matterId);
   const systemPrefix = routedMem.prefix ? `${staticInstructions}\n\n${routedMem.prefix}` : staticInstructions;
 
   const runId = newId('run');
   const startedAt = now();
   db.prepare(
-    `INSERT INTO runs(id,bot_id,user_id,parent_run_id,trigger_kind,runtime_id,status,taint_level,initial_taint_level,served_provider,served_model,started_at)
-     VALUES (?,?,?,?,'user',?,'running',?,?,?,?,?)`,
-  ).run(runId, bot.id, userId, sourceRunId, route.runtimeId, forkTaint, forkTaint, route.providerId, route.modelId, startedAt);
+    `INSERT INTO runs(id,bot_id,user_id,parent_run_id,trigger_kind,runtime_id,status,taint_level,initial_taint_level,served_provider,served_model,started_at,matter_id)
+     VALUES (?,?,?,?,'user',?,'running',?,?,?,?,?,?)`,
+  ).run(runId, bot.id, userId, sourceRunId, route.runtimeId, forkTaint, forkTaint, route.providerId, route.modelId, startedAt, matterId);
 
-  appendRow(bot.id, 'notice', {
-    type: 'notice',
-    text: `Forked run ${sourceRunId.slice(-8)} from step #${fromStepSeq}${revisedPrompt?.trim() ? `: "${revisedPrompt.trim().slice(0, 100)}"` : ''}`,
-    tone: 'info',
-  });
+  appendRow(
+    bot.id,
+    'notice',
+    {
+      type: 'notice',
+      text: `Forked run ${sourceRunId.slice(-8)} from step #${fromStepSeq}${revisedPrompt?.trim() ? `: "${revisedPrompt.trim().slice(0, 100)}"` : ''}`,
+      tone: 'info',
+    },
+    { matterId },
+  );
   emitBot(bot.id);
 
   const state: ActiveRunState = {
@@ -1401,6 +1559,7 @@ export async function enqueueForkedRun(
     messages: reconstructed.messages,
     pendingCalls: [],
     routineRunId: null,
+    matterId,
   };
 
   void withBotLock(bot.id, () =>
@@ -1425,12 +1584,27 @@ export function resumeCheckpointedRun(
     const route = await resolveModelRoute(user, bot);
     if (!route) return;
 
+    const matterId: string | null = freshRun.matter_id ? String(freshRun.matter_id) : null;
+    const activeMatter = matterId ? getMatter(user.id, matterId) : null;
+    if (activeMatter) {
+      const privacyCheck = assertPrivacyTierModelRoute(user.id, activeMatter, route);
+      if (!privacyCheck.allowed) {
+        db.prepare("UPDATE runs SET status='failed', error=?, finished_at=? WHERE id=?").run(
+          privacyCheck.reason || 'Blocked by privacy tier on resume.',
+          now(),
+          runId,
+        );
+        return;
+      }
+      (route as any).disablePromptCache = privacyCheck.disablePromptCache;
+    }
+
     let messages: RuntimeMessage[] = [];
     try { messages = JSON.parse(cp.messages_json ?? '[]'); } catch { /* empty */ }
 
     const memProvider = memoryProviderFor(user);
-    const routedMem = await memProvider.routeContext(bot.id, '');
-    const staticInstructions = await instructionsFor(user.id, bot.id);
+    const routedMem = await memProvider.routeContext(bot.id, '', matterId);
+    const staticInstructions = await instructionsFor(user.id, bot.id, matterId);
     const systemPrefix = routedMem.prefix ? `${staticInstructions}\n\n${routedMem.prefix}` : staticInstructions;
 
     db.prepare("UPDATE runs SET status='running', runtime_id=? WHERE id=?").run(route.runtimeId, runId);
@@ -1462,6 +1636,7 @@ export function resumeCheckpointedRun(
       pendingCalls: [],
       cliSessionId: cp.cli_session_id ?? undefined,
       routineRunId: freshRun.routine_run_id ?? null,
+      matterId,
     };
 
     await driveRunSegment(state, bot, route, systemPrefix, '', { isRoutine: Boolean(freshRun.routine_run_id) });
@@ -1483,7 +1658,7 @@ async function driveRunSegment(
   emitRunUpdate(userId, botId, runId, 'running');
 
   const limits = getUsageLimits(userId);
-  const tools = await buildUnifiedTools(userId, botId);
+  const tools = await buildUnifiedTools(userId, botId, { matterId: state.matterId });
   const toolRowByCallId = new Map<string, number>();
 
   let msgSeq: number | null = null;
@@ -1496,8 +1671,18 @@ async function driveRunSegment(
 
   const flush = (streaming: boolean) => {
     if (meta.isRoutine) return; // Isolate routine chatter from main DM transcript!
-    const b: MessageBody = { type: 'message', role: 'assistant', text, streaming };
-    if (msgSeq === null) msgSeq = appendRow(botId, 'message', b).seq;
+    const citationAudit =
+      !streaming && state.matterId && text.trim()
+        ? scanAssistantMessageCitations(text, state.matterId)
+        : undefined;
+    const b: MessageBody = {
+      type: 'message',
+      role: 'assistant',
+      text,
+      streaming,
+      ...(citationAudit && citationAudit.length > 0 ? { citationAudit } : {}),
+    };
+    if (msgSeq === null) msgSeq = appendRow(botId, 'message', b, { matterId: state.matterId }).seq;
     else updateRow(botId, msgSeq, b);
     lastFlush = Date.now();
   };
@@ -1606,6 +1791,7 @@ async function driveRunSegment(
               args,
               rowSeq,
               taintLevel: state.taintLevel,
+              matterId: state.matterId,
             });
             state.pendingCalls.push({ callId, stepId, toolName: name, args, approvalId, rowSeq });
             return { status: 'paused', output: '', durationMs: 0, taintLevel: 0, approvalId };
@@ -1626,19 +1812,45 @@ async function driveRunSegment(
               delegationBatchId: `delb_${runId}_s${step}`,
               enqueueBotMessage: (fromId, toId, txt, d) => {
                 const from = getBotRow(fromId);
-                appendRow(toId, 'message', { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } });
-                void enqueueRun(toId, { type: 'bot', fromBotId: fromId, fromName: from.name, text: txt, depth: d, sourceTaint: state.taintLevel });
+                appendRow(
+                  toId,
+                  'message',
+                  { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } },
+                  { matterId: state.matterId },
+                );
+                void enqueueRun(toId, {
+                  type: 'bot',
+                  fromBotId: fromId,
+                  fromName: from.name,
+                  text: txt,
+                  depth: d,
+                  sourceTaint: state.taintLevel,
+                  ...(state.matterId ? { matterId: state.matterId } : {}),
+                });
               },
               enqueueRoomTrigger: (toId, trig) => {
-                void enqueueRun(toId, trig);
+                void enqueueRun(toId, state.matterId ? { ...trig, matterId: state.matterId } : trig);
               },
               enqueueDelegation: (toId, trig) => {
-                void enqueueRun(toId, trig);
+                void enqueueRun(toId, state.matterId ? { ...trig, matterId: state.matterId } : trig);
               },
               depth: state.depth,
               taintLevel: state.taintLevel,
             };
-            const r = await runConcreteTool(ctx, name, args);
+            const r = await runConcreteTool(ctx, name, args, { matterId: state.matterId });
+            // Persist full CanLII / A2AJ authority text into matter_citations + evidence/authorities/ BEFORE 16KB clipOutput!
+            if (state.matterId && r.ok && isCanlawOrCanliiTool(name)) {
+              try {
+                captureCanliiToolOutput({
+                  matterId: state.matterId,
+                  runId,
+                  stepId,
+                  toolName: name,
+                  args,
+                  rawOutput: r.output,
+                });
+              } catch { /* non-fatal citation capture */ }
+            }
             if ((name === 'create_skill' || name === 'update_skill') && r.ok) {
               const skName = typeof (args as any)?.new_name === 'string' && (args as any).new_name.trim()
                 ? (args as any).new_name.trim()
@@ -1701,14 +1913,19 @@ async function driveRunSegment(
             closeMessage();
             const act = activityFor(ev.name);
             if (!meta.isRoutine) {
-              const row = appendRow(botId, 'tool-call', {
-                type: 'tool-call',
-                callId: ev.callId,
-                name: ev.name,
-                label: act.label,
-                status: 'running',
-                args: ev.args,
-              } satisfies ToolCallBody);
+              const row = appendRow(
+                botId,
+                'tool-call',
+                {
+                  type: 'tool-call',
+                  callId: ev.callId,
+                  name: ev.name,
+                  label: act.label,
+                  status: 'running',
+                  args: ev.args,
+                } satisfies ToolCallBody,
+                { matterId: state.matterId },
+              );
               toolRowByCallId.set(ev.callId, row.seq);
             }
             const kind: ActivityKind = ev.name === 'send_to_bot' ? 'messaging_named' : act.kind;
@@ -1934,22 +2151,47 @@ async function driveRunSegment(
                     botId,
                     enqueueBotMessage: (fromId, toId, txt, d) => {
                       const from = getBotRow(fromId);
-                      appendRow(toId, 'message', { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } });
-                      void enqueueRun(toId, { type: 'bot', fromBotId: fromId, fromName: from.name, text: txt, depth: d, sourceTaint: state.taintLevel });
+                      appendRow(
+                        toId,
+                        'message',
+                        { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } },
+                        { matterId: state.matterId },
+                      );
+                      void enqueueRun(toId, {
+                        type: 'bot',
+                        fromBotId: fromId,
+                        fromName: from.name,
+                        text: txt,
+                        depth: d,
+                        sourceTaint: state.taintLevel,
+                        ...(state.matterId ? { matterId: state.matterId } : {}),
+                      });
                     },
                     enqueueRoomTrigger: (toId, trig) => {
-                      void enqueueRun(toId, trig);
+                      void enqueueRun(toId, state.matterId ? { ...trig, matterId: state.matterId } : trig);
                     },
                     enqueueDelegation: (toId, trig) => {
-                      void enqueueRun(toId, trig);
+                      void enqueueRun(toId, state.matterId ? { ...trig, matterId: state.matterId } : trig);
                     },
                     runId,
                     delegationBatchId: `delb_${runId}_early`,
                     depth: state.depth,
                     taintLevel: state.taintLevel,
                   };
-                  const res = await runConcreteTool(ctx, item.toolName, item.execArgs);
+                  const res = await runConcreteTool(ctx, item.toolName, item.execArgs, { matterId: state.matterId });
                   const durationMs = Date.now() - t0;
+                  if (state.matterId && res.ok && isCanlawOrCanliiTool(item.toolName)) {
+                    try {
+                      captureCanliiToolOutput({
+                        matterId: state.matterId,
+                        runId,
+                        stepId: item.stepId ?? null,
+                        toolName: item.toolName,
+                        args: item.execArgs,
+                        rawOutput: res.output,
+                      });
+                    } catch { /* non-fatal citation capture */ }
+                  }
                   if (item.stepId) {
                     db.prepare("UPDATE run_steps SET dispatch_state=?, result_summary=?, result_output=?, duration_ms=? WHERE id=?")
                       .run(res.ok ? 'completed' : 'error', res.summary ?? null, clipOutput(res.output), durationMs, item.stepId);
@@ -2047,7 +2289,21 @@ async function driveRunSegment(
             closeMessage();
             finalStatus = 'completed';
             if (ev.finalText && !wroteText && !state.silent && !meta.isRoutine) {
-              appendRow(botId, 'message', { type: 'message', role: 'assistant', text: ev.finalText, streaming: false });
+              const citationAudit = state.matterId
+                ? scanAssistantMessageCitations(ev.finalText, state.matterId)
+                : undefined;
+              appendRow(
+                botId,
+                'message',
+                {
+                  type: 'message',
+                  role: 'assistant',
+                  text: ev.finalText,
+                  streaming: false,
+                  ...(citationAudit && citationAudit.length > 0 ? { citationAudit } : {}),
+                },
+                { matterId: state.matterId },
+              );
               db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
               wroteText = true;
             }
@@ -2057,7 +2313,12 @@ async function driveRunSegment(
                 .run(summary, state.silent ? 0 : 1, now(), state.routineRunId);
               if (!state.silent && summary) {
                 const rName = meta.trigger?.type === 'routine' ? meta.trigger.name : 'Routine';
-                appendRow(botId, 'event', { type: 'event', event: 'routine-run', text: `${rName}: ${summary.slice(0, 260)}`, ref: state.routineRunId });
+                appendRow(
+                  botId,
+                  'event',
+                  { type: 'event', event: 'routine-run', text: `${rName}: ${summary.slice(0, 260)}`, ref: state.routineRunId },
+                  { matterId: state.matterId },
+                );
                 db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(botId);
               }
             }
@@ -2065,28 +2326,43 @@ async function driveRunSegment(
           }
           case 'failed': {
             if (ev.quotaExhausted && currentRoute.fallback && attempt === 0) {
-              shouldFallback = true;
-              state.retries++;
               const fb = currentRoute.fallback;
-              currentRoute = fb;
-              if (!meta.isRoutine) {
-                appendRow(botId, 'notice', {
-                  type: 'notice',
-                  text: `Switched to fallback provider ${fb.providerId} (${fb.modelId}) after rate limit.`,
-                  tone: 'info',
-                });
+              const fbMatter = state.matterId ? getMatterById(state.matterId) : null;
+              const fbCheck = assertPrivacyTierModelRoute(userId, fbMatter, fb);
+              if (fbCheck.allowed) {
+                shouldFallback = true;
+                state.retries++;
+                currentRoute = { ...fb };
+                (currentRoute as any).disablePromptCache = fbCheck.disablePromptCache;
+                if (!meta.isRoutine) {
+                  appendRow(
+                    botId,
+                    'notice',
+                    {
+                      type: 'notice',
+                      text: `Switched to fallback provider ${fb.providerId} (${fb.modelId}) after rate limit.`,
+                      tone: 'info',
+                    },
+                    { matterId: state.matterId },
+                  );
+                }
+                break;
               }
-              break;
             }
             closeMessage();
             finalStatus = state.ctrl.signal.aborted ? 'cancelled' : 'failed';
             finalError = ev.error;
             if (!meta.isRoutine) {
-              appendRow(botId, 'notice', {
-                type: 'notice',
-                text: finalStatus === 'cancelled' ? 'Stopped.' : `Run failed: ${ev.error}`,
-                tone: finalStatus === 'cancelled' ? 'info' : 'error',
-              });
+              appendRow(
+                botId,
+                'notice',
+                {
+                  type: 'notice',
+                  text: finalStatus === 'cancelled' ? 'Stopped.' : `Run failed: ${ev.error}`,
+                  tone: finalStatus === 'cancelled' ? 'info' : 'error',
+                },
+                { matterId: state.matterId },
+              );
             }
             break;
           }
@@ -2100,11 +2376,16 @@ async function driveRunSegment(
     finalStatus = state.ctrl.signal.aborted ? 'cancelled' : 'failed';
     finalError = String(e?.message ?? e);
     if (!meta.isRoutine) {
-      appendRow(botId, 'notice', {
-        type: 'notice',
-        text: finalStatus === 'cancelled' ? 'Stopped.' : `Something went wrong: ${finalError}`,
-        tone: finalStatus === 'cancelled' ? 'info' : 'error',
-      });
+      appendRow(
+        botId,
+        'notice',
+        {
+          type: 'notice',
+          text: finalStatus === 'cancelled' ? 'Stopped.' : `Something went wrong: ${finalError}`,
+          tone: finalStatus === 'cancelled' ? 'info' : 'error',
+        },
+        { matterId: state.matterId },
+      );
     }
   } finally {
     closeMessage();
@@ -2198,6 +2479,7 @@ async function driveRunSegment(
       writeRunSpool({
         run_id: runId,
         bot_id: botId,
+        matter_id: state.matterId,
         trigger_kind: String(runMeta?.trigger_kind ?? (meta.isRoutine ? 'routine' : 'user')),
         status: finalStatus,
         served_provider: currentRoute.providerId,

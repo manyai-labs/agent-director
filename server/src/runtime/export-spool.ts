@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { env } from '../env.js';
+import { isSpoolAllowedForMatter, lookupRunMatterId } from '../legal/matters.js';
 import { botProjectKey } from '../memory/ali-memory.js';
 
 /**
@@ -43,6 +44,7 @@ export interface RunSpoolRecord {
   source: 'bothq';
   run_id: string;
   bot_id: string;
+  matter_id?: string | null;
   project: string;
   trigger_kind: string;
   status: string;
@@ -61,6 +63,12 @@ export interface RunSpoolRecord {
 
 export function writeRunSpool(record: Omit<RunSpoolRecord, 'schema_version' | 'source' | 'project'>, exportDir = env.aliMemoryExportDir): string | null {
   try {
+    // Legal privilege wall: never spool runs from strict_local matters or any matter with spool_enabled = 0
+    const effectiveMatterId = record.matter_id ?? lookupRunMatterId(record.run_id);
+    if (effectiveMatterId && !isSpoolAllowedForMatter(effectiveMatterId)) {
+      return null;
+    }
+
     const day = new Date(record.finished_at || Date.now()).toISOString().slice(0, 10);
     const dir = path.join(exportDir, day);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

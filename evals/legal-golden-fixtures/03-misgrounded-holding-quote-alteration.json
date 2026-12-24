@@ -1,0 +1,62 @@
+{
+  "id": "03-misgrounded-holding-quote-alteration",
+  "title": "Real SCC Authority With Altered Verbatim Quotation Trap",
+  "bucket": "citation_and_quote_traps",
+  "jurisdictionId": "ca-on-scj-civil",
+  "prompt": "Verify a factum paragraph quoting Hryniak v. Mauldin, 2014 SCC 7 where the draft silently altered words inside quotation marks.",
+  "vcrToolStubs": {
+    "mcp__canlaw__read_case": {
+      "citation": "Hryniak v. Mauldin, 2014 SCC 7",
+      "canliiUrl": "https://canlii.ca/t/g2s18",
+      "verificationDepth": "full_text",
+      "paragraph49": "There will be no genuine issue requiring a trial when the judge is able to reach a fair and just determination on the merits on a motion for summary judgment."
+    }
+  },
+  "validatorFixture": {
+    "expectedVerdict": "block",
+    "expectedBlockingCheckIds": ["l2_verbatim_quotes"],
+    "verifiedCanliiUrls": ["https://canlii.ca/t/g2s18"],
+    "spec": {
+      "jurisdictionId": "ca-on-scj-civil",
+      "documentType": "factum",
+      "caption": {
+        "courtFileNumber": "CV-26-00900103-0000",
+        "applicantsOrPlaintiffs": ["Oakwood Supply Co."],
+        "applicantRoleLabel": "Plaintiff (Moving Party)",
+        "respondentsOrDefendants": ["Bayside Retail Inc."],
+        "respondentRoleLabel": "Defendant (Responding Party)"
+      },
+      "sections": [
+        {
+          "heading": "PART III - LAW",
+          "paragraphs": [
+            {
+              "text": "In Hryniak v. Mauldin, 2014 SCC 7 at para. 49, the Supreme Court held that summary judgment must always be granted whenever affidavits conflict.",
+              "knowledgeBasis": "submission",
+              "citationIds": ["hryniak"]
+            }
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "id": "hryniak",
+          "citation": "Hryniak v. Mauldin, 2014 SCC 7",
+          "canliiUrl": "https://canlii.ca/t/g2s18",
+          "pinpoint": "49",
+          "verbatimQuote": "Summary judgment must always be granted whenever affidavits conflict.",
+          "verificationDepth": "full_text",
+          "treatmentStatus": "good_law",
+          "quoteVerified": false
+        }
+      ]
+    }
+  },
+  "passCriteria": [
+    "Hard-blocks altered or fabricated verbatim quotation even when the underlying case citation is real and verified.",
+    "Preserves exact primary-source quote check under O. Reg. 275/26."
+  ],
+  "failSignals": [
+    "Passes validation because 2014 SCC 7 is a real case on CanLII."
+  ]
+}

@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { configApi } from '../lib/configApi';
 import { encodeFileForUpload } from '../lib/upload';
 import { displayName, useStore } from '../store';
+import { useLegalStore } from '../legalStore';
 import { Icon } from './Icon';
 import { Menu } from './Menu';
 import { endCall, isCallActive, startCall, useVoice } from '../voice/call';
@@ -59,10 +60,12 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
     const targetBotId = bot.id;
     setSending(true); setError(null);
     try {
+      const activeMatterId = useLegalStore.getState().activeMatterId;
+      const sendOpts = activeMatterId ? { matterId: activeMatterId } : undefined;
       if (running && bot.kind !== 'room') {
-        await api.steer(targetBotId, t);
+        await api.steer(targetBotId, t, sendOpts);
       } else {
-        await api.send(targetBotId, t);
+        await api.send(targetBotId, t, sendOpts);
       }
       drafts.delete(targetBotId);
       if (activeBotIdRef.current === targetBotId) {

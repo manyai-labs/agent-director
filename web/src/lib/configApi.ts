@@ -462,14 +462,32 @@ export const configApi = {
   createMcpServer: (body: {
     name: string;
     slug?: string;
-    url: string;
+    transport?: 'http' | 'stdio';
+    url?: string;
+    command?: string;
+    args?: string[];
+    envVars?: Record<string, string>;
+    timeoutMs?: number;
+    readOnlyTools?: string[];
     authMode?: 'none' | 'bearer' | 'api_key' | 'header';
     authHeaderName?: string;
     secret?: string;
   }) => req<{ server: McpServerSummary }>('POST', '/mcp-servers', body),
   updateMcpServer: (
     id: string,
-    body: { name?: string; url?: string; authMode?: 'none' | 'bearer' | 'api_key' | 'header'; authHeaderName?: string; secret?: string; status?: 'active' | 'disabled' },
+    body: {
+      name?: string;
+      transport?: 'http' | 'stdio';
+      url?: string;
+      command?: string;
+      args?: string[];
+      timeoutMs?: number;
+      readOnlyTools?: string[];
+      authMode?: 'none' | 'bearer' | 'api_key' | 'header';
+      authHeaderName?: string;
+      secret?: string;
+      status?: 'active' | 'disabled';
+    },
   ) => req<{ server: McpServerSummary }>('PATCH', `/mcp-servers/${encodeURIComponent(id)}`, body),
   deleteMcpServer: (id: string) => req<{ ok: true }>('DELETE', `/mcp-servers/${encodeURIComponent(id)}`),
   testMcpServer: (id: string) =>

@@ -5,6 +5,7 @@ import { configApi, type ShadowReplayReport } from '../../lib/configApi';
 import { useStore } from '../../store';
 import { Icon } from '../Icon';
 import { ToolkitLogo } from '../ToolkitLogo';
+import { FilingCheckCard } from '../legal/FilingCheckCard';
 
 type Card<K extends CardBody['card']> = Extract<CardBody, { card: K }>;
 
@@ -552,6 +553,7 @@ export function CardRow({ row }: { row: Row }) {
     case 'recovery': return <RecoveryCard row={row} body={b} />;
     case 'memory': return <MemoryCard row={row} body={b} />;
     case 'dry_run': return <DryRunCard row={row} body={b} />;
+    case 'filing_check': return <FilingCheckCard body={b} />;
     default: return null;
   }
 }

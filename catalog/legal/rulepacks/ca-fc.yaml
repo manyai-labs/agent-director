@@ -1,0 +1,242 @@
+id: ca-fc
+name: Federal Court of Canada
+short_name: Federal Court
+country: CA
+province_or_scope: FED
+court_name: FEDERAL COURT
+court_system: Federal Courts Rules (SOR/98-106)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "SOR/98-106 (Federal Courts Rules)"
+    url: "https://laws-lois.justice.gc.ca/eng/regulations/SOR-98-106/"
+  - citation: "Federal Court Notice to the Parties and the Profession: The Use of Artificial Intelligence in Court Proceedings (Dec 20, 2023; updated May 7, 2024)"
+    url: "https://www.fct-cf.gc.ca/en/pages/law-and-practice/notices"
+practice_directions:
+  - title: "Amended Consolidated General Practice Guidelines (incl. §17 AI Declaration)"
+    url: "https://www.fct-cf.gc.ca/en/pages/law-and-practice/practice-directions"
+  - title: "Federal Court Electronic Filing Guidelines"
+    url: "https://www.fct-cf.gc.ca/en/pages/online-access/e-filing"
+
+forms:
+  heading:
+    code: "66"
+    title: "General Heading"
+    rule_ref: "Rule 66"
+  affidavit:
+    code: "80A"
+    title: "Affidavit"
+    heading_code: "66"
+    rule_ref: "Rule 80 (see Forms 80B/80C where interpreter required)"
+  notice_of_motion:
+    code: "359"
+    title: "Notice of Motion"
+    heading_code: "66"
+    rule_ref: "Rule 359"
+  service_affidavit:
+    code: "146A"
+    title: "Affidavit of Service"
+    heading_code: "66"
+    rule_ref: "Rule 146(1)(a) (or Form 146B Solicitor's Certificate)"
+  memo_of_fact_and_law:
+    code: "MEMO"
+    title: "Memorandum of Fact and Law"
+    heading_code: "66"
+    rule_ref: "Rule 70"
+  factum:
+    code: "MEMO"
+    title: "Memorandum of Fact and Law"
+    heading_code: "66"
+    rule_ref: "Rule 70"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Arial"
+    - "Tahoma"
+  forbidden_fonts:
+    - "Calibri"
+    - "Cambria"
+    - "Georgia"
+    - "Helvetica"
+    - "Garamond"
+    - "Comic Sans MS"
+  line_spacing: 2.0
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.0
+    bottom: 25.0
+    left: 35.0
+    right: 35.0
+  max_lines_per_page: 30
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: true
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "Rule 65 (Times New Roman, Arial, or Tahoma ONLY; >=12pt; <=30 lines/page; 2.5cm T/B, 3.5cm L/R)"
+
+limits:
+  memo_of_fact_and_law:
+    max_pages: 30
+    max_words: null
+    leave_override: true
+    rule_ref: "Rule 70(4) (Memorandum of Fact and Law max 30 pages)"
+  factum_motion:
+    max_pages: 30
+    max_words: null
+    leave_override: true
+    rule_ref: "Rule 70(4) (Memorandum of Fact and Law max 30 pages)"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "Rule 80 & Rule 81"
+
+pdf_technical:
+  portals:
+    fc_efiling:
+      name: "Federal Court E-Filing Portal"
+      max_file_mb: 100
+      max_bundle_mb: 100
+      max_pages: 500
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: false
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "tabs"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9._ ()'-]+\\.pdf$"
+  naming_example: "T-1234-26 - Moving Party Motion Record - 2026-12-24.pdf"
+
+deadlines:
+  calendar: ca-fc-court-holidays
+  exclude_weekends_holidays_under_days: 7
+  all_business_days: false
+  seasonal_recess:
+    start_mmdd: "12-21"
+    end_mmdd: "01-07"
+    rule_ref: "Federal Courts Rule 6(2) (seasonal recess Dec 21 to Jan 7 excluded from computation of time)"
+  rules:
+    - id: fc_oral_motion_serve_file
+      label: "Serve and file Motion Record (Oral Motion)"
+      trigger: hearing_date
+      offset_days: 3
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: "14:00"
+      rule_ref: "Federal Courts Rules 362(1), 364(3) & Rule 6"
+      conferral_required: false
+      notes: "Minimum 3 days before hearing (<7 days excludes weekends, holidays, and seasonal recess Dec 21-Jan 7); longer notice required for complex/long motions."
+    - id: fc_oral_motion_responding
+      label: "Serve and file Responding Motion Record (Oral Motion)"
+      trigger: hearing_date
+      offset_days: 1
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: "14:00"
+      rule_ref: "Federal Courts Rule 365(1)"
+      conferral_required: false
+      notes: "By 2:00 p.m. on the day that is two days before hearing (or per Court direction); verify local General Sittings schedule."
+    - id: fc_written_motion_responding
+      label: "Serve and file Responding Motion Record (Rule 369 Motion in Writing)"
+      trigger: service_date
+      offset_days: 10
+      direction: after
+      day_type: calendar_or_rule_3
+      cutoff_time: null
+      rule_ref: "Federal Courts Rule 369(2)"
+      conferral_required: false
+      notes: "Within 10 days after service of the moving party's Rule 369 motion record (seasonal recess Dec 21-Jan 7 excluded under R. 6(2))."
+    - id: fc_written_motion_reply
+      label: "Serve and file Moving Party's Written Representations in Reply (Rule 369)"
+      trigger: response_service_date
+      offset_days: 4
+      direction: after
+      day_type: calendar_or_rule_3
+      cutoff_time: null
+      rule_ref: "Federal Courts Rule 369(3) & Rule 6(3)"
+      conferral_required: false
+      notes: "Within 4 days after service of respondent's record (<7 days excludes weekends, holidays, and seasonal recess)."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "Federal Courts Rules 151-152 & Confidentiality Orders"
+  notes: "Permanently strip sensitive identifiers subject to confidentiality/anonymization orders before filing; never use visual black boxes over extractable text."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "Federal Court Notice on AI (Human-in-the-Loop Verification)"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: null
+  ai_declaration:
+    required: true
+    placement: paragraph_1
+    rule_ref: "Federal Court Notice to the Parties and the Profession (May 7, 2024) & Consolidated Practice Guidelines §17"
+    boilerplate: "Artificial intelligence (AI) was used to generate content in this document. All AI-generated content, legal authorities, and quotations have been verified by a human against reliable legal databases and primary sources in accordance with the Federal Court's Notice to the Parties and the Profession (May 7, 2024)."
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: false
+  allow_info_and_belief_on_applications: false
+  strict_personal_knowledge: true
+  hearsay_rule_ref: "Federal Courts Rule 81(1) (affidavits confined to facts within the deponent's personal knowledge, except on motions where explicitly permitted and non-contentious; Rule 81(2) adverse inference)"
+  forbid_legal_argument_rule_ref: "Federal Courts Rule 81(1) (strictly facts; legal argument, opinion, and speculation are liable to be struck)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "Federal Courts Rule 146 (Form 146A / Form 146B)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — MUST BE SWORN/AFFIRMED BEFORE AUTHORIZED COMMISSIONER/NOTARY"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    This is Exhibit "{letter}" referred to in the Affidavit of {deponent_name},
+    sworn/affirmed before me at the {municipality}, in the Province of {province},
+    this _____ day of ________________, 20____.
+
+    _____________________________________________
+    A Commissioner for Taking Affidavits / Notary Public
+  in_person_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME
+    at the {municipality}, in the Province of {province},
+    on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+    / Notary Public
+  remote_commissioning_reg: "Provincial Remote Commissioning Legislation Applicable at Location of Commissioning & Federal Court Practice Guidelines"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) REMOTELY by {deponent_name} located at {deponent_location},
+    before me at {commissioner_location}, on ________________________, 20____,
+    via live two-way audio-video communication ({video_platform}), in compliance with
+    applicable remote commissioning legislation and after photo ID verification.
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+    / Notary Public
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

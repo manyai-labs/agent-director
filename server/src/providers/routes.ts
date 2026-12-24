@@ -25,6 +25,8 @@ const createProviderSchema = z.object({
   label: z.string().max(80).optional(),
   baseUrl: z.string().max(500).nullable().optional(),
   secret: z.string().max(4096).optional(),
+  zdrVerified: z.boolean().optional(),
+  disablePromptCache: z.boolean().optional(),
 });
 
 const patchProviderSchema = z.object({
@@ -32,6 +34,8 @@ const patchProviderSchema = z.object({
   baseUrl: z.string().max(500).nullable().optional(),
   secret: z.string().max(4096).optional(),
   status: z.enum(['active', 'disabled']).optional(),
+  zdrVerified: z.boolean().optional(),
+  disablePromptCache: z.boolean().optional(),
 });
 
 const minimaxPollSchema = z.object({

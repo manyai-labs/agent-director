@@ -38,6 +38,8 @@ export function ProvidersSection() {
   const [label, setLabel] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [secret, setSecret] = useState('');
+  const [zdrVerified, setZdrVerified] = useState(false);
+  const [disablePromptCache, setDisablePromptCache] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Inline Edit / Rotate Key state
@@ -45,6 +47,8 @@ export function ProvidersSection() {
   const [editLabel, setEditLabel] = useState('');
   const [editBaseUrl, setEditBaseUrl] = useState('');
   const [editSecret, setEditSecret] = useState('');
+  const [editZdrVerified, setEditZdrVerified] = useState(false);
+  const [editDisablePromptCache, setEditDisablePromptCache] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
 
   // Test / toggle / models feedback per credential
@@ -163,10 +167,14 @@ export function ProvidersSection() {
         label: label.trim() || selectedEntry?.name || providerId,
         baseUrl: baseUrl.trim() || null,
         secret: secret.trim() || undefined,
+        zdrVerified,
+        disablePromptCache,
       });
       setSecret('');
       setLabel('');
       setBaseUrl('');
+      setZdrVerified(false);
+      setDisablePromptCache(false);
       setCredentials((prev) => [credential, ...prev]);
       setNotice(`Saved encrypted credential for ${credential.label}.`);
     } catch (err) {
@@ -181,6 +189,8 @@ export function ProvidersSection() {
     setEditLabel(cred.label || '');
     setEditBaseUrl(cred.baseUrl || '');
     setEditSecret('');
+    setEditZdrVerified(Boolean(cred.zdrVerified));
+    setEditDisablePromptCache(Boolean(cred.disablePromptCache));
     setError(null);
     setNotice(null);
   };
@@ -190,6 +200,8 @@ export function ProvidersSection() {
     setEditLabel('');
     setEditBaseUrl('');
     setEditSecret('');
+    setEditZdrVerified(false);
+    setEditDisablePromptCache(false);
   };
 
   const saveEdit = async (e: React.FormEvent, cred: SanitizedCredential) => {
@@ -199,9 +211,17 @@ export function ProvidersSection() {
     setError(null);
     setNotice(null);
     try {
-      const patch: { label?: string; baseUrl?: string | null; secret?: string } = {
+      const patch: {
+        label?: string;
+        baseUrl?: string | null;
+        secret?: string;
+        zdrVerified?: boolean;
+        disablePromptCache?: boolean;
+      } = {
         label: editLabel.trim() || cred.providerId,
         baseUrl: editBaseUrl.trim() || null,
+        zdrVerified: editZdrVerified,
+        disablePromptCache: editDisablePromptCache,
       };
       if (editSecret.trim()) patch.secret = editSecret.trim();
       const { credential } = await api.updateProvider(cred.id, patch);
@@ -459,6 +479,24 @@ export function ProvidersSection() {
               />
             </label>
           </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--wb-ink-muted)]">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={zdrVerified}
+                onChange={(e) => setZdrVerified(e.target.checked)}
+              />
+              <span>ZDR Verified (Zero-Data-Retention DPA)</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={disablePromptCache}
+                onChange={(e) => setDisablePromptCache(e.target.checked)}
+              />
+              <span>Disable Prompt Cache</span>
+            </label>
+          </div>
           <div className="flex justify-end">
             <button type="submit" className="cfg-btn cfg-btn--primary" disabled={saving}>
               {saving ? 'Encrypting & saving…' : 'Save encrypted key'}
@@ -489,6 +527,8 @@ export function ProvidersSection() {
                         <span className="wb-pill">{c.providerId} · {c.authMode}</span>
                         {c.keyHint && <code className="cfg-code">{c.keyHint}</code>}
                         <span className={`wb-pill ${isActive ? 'wb-pill--ok' : 'wb-pill--danger'}`}>{c.status}</span>
+                        {c.zdrVerified && <span className="wb-pill wb-pill--ok">ZDR Verified</span>}
+                        {c.disablePromptCache && <span className="wb-pill">Prompt Cache Off</span>}
                         {c.expiresAt && (
                           <span className={`wb-pill ${isExpired ? 'wb-pill--danger' : 'wb-pill--warn'}`}>
                             {isExpired ? 'Expired' : `Expires ${shortDate(c.expiresAt)}`}
@@ -565,6 +605,24 @@ export function ProvidersSection() {
                             value={editSecret}
                             onChange={(e) => setEditSecret(e.target.value)}
                           />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--wb-ink-muted)]">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editZdrVerified}
+                            onChange={(e) => setEditZdrVerified(e.target.checked)}
+                          />
+                          <span>ZDR Verified</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editDisablePromptCache}
+                            onChange={(e) => setEditDisablePromptCache(e.target.checked)}
+                          />
+                          <span>Disable Prompt Cache</span>
                         </label>
                       </div>
                       <div className="flex items-center justify-end gap-2">

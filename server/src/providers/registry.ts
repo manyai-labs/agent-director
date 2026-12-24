@@ -203,6 +203,8 @@ export interface SanitizedCredential {
   status: string;
   expiresAt: number | null;
   lastCheckedAt: number | null;
+  zdrVerified: boolean;
+  disablePromptCache: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -316,6 +318,8 @@ function sanitizeRow(row: any): SanitizedCredential {
     status: row.status ?? 'active',
     expiresAt: row.expires_at ?? null,
     lastCheckedAt: row.last_checked_at ?? null,
+    zdrVerified: Boolean(row.zdr_verified),
+    disablePromptCache: Boolean(row.disable_prompt_cache),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -358,6 +362,8 @@ export async function createCredential(
     refreshToken?: string;
     expiresAt?: number | null;
     scopes?: string | null;
+    zdrVerified?: boolean;
+    disablePromptCache?: boolean;
   },
 ): Promise<SanitizedCredential> {
   const providerId = input.providerId.trim().toLowerCase();
@@ -375,8 +381,8 @@ export async function createCredential(
 
   db.prepare(
     `INSERT INTO provider_credentials
-      (id,user_id,provider_id,auth_mode,label,base_url,key_id,secret_enc,iv,tag,refresh_token_enc,refresh_iv,refresh_tag,expires_at,scopes,status,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?)`,
+      (id,user_id,provider_id,auth_mode,label,base_url,key_id,secret_enc,iv,tag,refresh_token_enc,refresh_iv,refresh_tag,expires_at,scopes,status,zdr_verified,disable_prompt_cache,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?)`,
   ).run(
     id,
     userId,
@@ -393,6 +399,8 @@ export async function createCredential(
     refEnc?.tag ?? null,
     input.expiresAt ?? null,
     input.scopes ?? null,
+    input.zdrVerified ? 1 : 0,
+    input.disablePromptCache ? 1 : 0,
     ts,
     ts,
   );
@@ -404,7 +412,14 @@ export async function createCredential(
 export async function updateCredential(
   userId: string,
   id: string,
-  patch: { label?: string; baseUrl?: string | null; secret?: string; status?: string },
+  patch: {
+    label?: string;
+    baseUrl?: string | null;
+    secret?: string;
+    status?: string;
+    zdrVerified?: boolean;
+    disablePromptCache?: boolean;
+  },
 ): Promise<SanitizedCredential | null> {
   const cur = getRawCredentialRow(userId, id);
   if (!cur) return null;
@@ -414,9 +429,13 @@ export async function updateCredential(
   const keyId = cur.key_id || 'v1';
   const aad = vaultAad(userId, cur.provider_id, keyId);
   const enc = patch.secret !== undefined && patch.secret.trim() ? encryptSecret(patch.secret.trim(), aad, keyId) : null;
+  const nextZdr = patch.zdrVerified !== undefined ? (patch.zdrVerified ? 1 : 0) : (cur.zdr_verified ? 1 : 0);
+  const nextDisableCache =
+    patch.disablePromptCache !== undefined ? (patch.disablePromptCache ? 1 : 0) : (cur.disable_prompt_cache ? 1 : 0);
   db.prepare(
     `UPDATE provider_credentials
-     SET label=?, base_url=?, secret_enc=COALESCE(?, secret_enc), iv=COALESCE(?, iv), tag=COALESCE(?, tag), status=COALESCE(?, status), updated_at=?
+     SET label=?, base_url=?, secret_enc=COALESCE(?, secret_enc), iv=COALESCE(?, iv), tag=COALESCE(?, tag),
+         status=COALESCE(?, status), zdr_verified=?, disable_prompt_cache=?, updated_at=?
      WHERE id=? AND user_id=?`,
   ).run(
     patch.label !== undefined ? patch.label.slice(0, 80) : cur.label,
@@ -425,6 +444,8 @@ export async function updateCredential(
     enc?.iv ?? null,
     enc?.tag ?? null,
     patch.status ?? null,
+    nextZdr,
+    nextDisableCache,
     now(),
     id,
     userId,

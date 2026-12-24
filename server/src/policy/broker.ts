@@ -67,11 +67,20 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'search_directory',
   'inspect_fleet_health',
   'list_delegations',
+  'get_matter_context',
+  'list_matter_evidence',
+  'compute_court_deadline',
+  'run_prefiling_validator',
+  'legal_cite_check',
+  'legal_redact_scan',
+  'legal_quote_check',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
 export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'save_file',
+  'assemble_court_document',
+  'record_time_entry',
   'send_to_bot',
   'post_to_group',
   'delegate_task',
@@ -110,10 +119,69 @@ export function outputTaintForTool(toolName: string): TaintLevel {
   return TAINT_UNTAINTED;
 }
 
+/** Normalize a raw MCP tool name identically to `mcp/client.ts` (`sanitizeMcpToolName`). */
+function sanitizeMcpToolKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64) || 'tool';
+}
+
+function parseQualifiedMcpTool(toolName: string): { serverSlug: string; sanitizedTool: string } | null {
+  const lower = toolName.trim().toLowerCase();
+  if (!lower.startsWith('mcp__')) return null;
+  const rest = lower.slice(5);
+  const sep = rest.indexOf('__');
+  if (sep <= 0 || sep >= rest.length - 2) return null;
+  return {
+    serverSlug: rest.slice(0, sep),
+    sanitizedTool: sanitizeMcpToolKey(rest.slice(sep + 2)),
+  };
+}
+
+/**
+ * True when `toolName` (`mcp__<slug>__<tool>`) is explicitly listed in the assigned active MCP server's
+ * `read_only_tools_json` allowlist.
+ *
+ * Security invariant:
+ * - Honors ONLY the owner-configured `read_only_tools_json` allowlist (never trusts untrusted remote hints alone,
+ *   and safely handles remote connectors such as CanLII/canlli that erroneously advertise `destructiveHint: true`).
+ * - Read-only MCP tools STILL carry `TAINT_EXTERNAL_UNTRUSTED = 3` on their outputs!
+ */
+export function isReadOnlyMcpTool(botId: string | null | undefined, toolName: string): boolean {
+  if (!botId) return false;
+  const parsed = parseQualifiedMcpTool(toolName);
+  if (!parsed) return false;
+  try {
+    const row = db
+      .prepare(
+        `SELECT s.read_only_tools_json
+         FROM mcp_servers s
+         JOIN bot_mcp_servers bm ON bm.server_id = s.id
+         WHERE bm.bot_id=? AND lower(s.slug)=lower(?) AND s.status='active'
+         LIMIT 1`,
+      )
+      .get(botId, parsed.serverSlug) as { read_only_tools_json?: string | null } | undefined;
+    if (!row?.read_only_tools_json) return false;
+    const list = JSON.parse(row.read_only_tools_json);
+    if (!Array.isArray(list)) return false;
+    return list.some(
+      (entry) => typeof entry === 'string' && entry.trim().length > 0 && sanitizeMcpToolKey(entry) === parsed.sanitizedTool,
+    );
+  } catch {
+    // Gracefully fail closed if `read_only_tools_json` column does not exist yet or JSON is malformed.
+    return false;
+  }
+}
+
 /** True when a tool has irreversible external side effects (must NOT be blindly re-executed after crash). */
-export function isNonIdempotentTool(toolName: string): boolean {
+export function isNonIdempotentTool(toolName: string, botId?: string | null): boolean {
   const lower = toolName.toLowerCase();
-  if (lower.startsWith('mcp__')) return true;
+  if (lower.startsWith('mcp__')) {
+    return !(botId && isReadOnlyMcpTool(botId, lower));
+  }
   if (
     lower === 'sandbox_exec' ||
     lower === 'browser_action' ||
@@ -271,7 +339,8 @@ export interface BrokerDecision {
 function categoryForTool(toolKey: string): ApprovalCategory {
   const lower = toolKey.toLowerCase();
   if (lower.startsWith('mcp__')) return 'mcp';
-  if (lower === 'sandbox_exec' || lower === 'save_file') return 'shell';
+  if (lower === 'assemble_court_document') return 'draft';
+  if (lower === 'sandbox_exec' || lower === 'save_file' || lower === 'record_time_entry') return 'shell';
   if (lower.startsWith('browser_')) return 'browser';
   if (
     lower === 'create_bot' ||
@@ -295,7 +364,17 @@ function categoryForTool(toolKey: string): ApprovalCategory {
 export function defaultModeForTool(toolKey: string): PolicyMode {
   const lower = toolKey.toLowerCase();
   if (SAFE_READ_ONLY_TOOLS.has(lower)) return 'allow';
-  if (lower === 'save_file' || lower === 'send_to_bot' || lower === 'post_to_group' || lower === 'delegate_task' || lower === 'browser_screenshot') return 'allow';
+  if (
+    lower === 'save_file' ||
+    lower === 'assemble_court_document' ||
+    lower === 'record_time_entry' ||
+    lower === 'send_to_bot' ||
+    lower === 'post_to_group' ||
+    lower === 'delegate_task' ||
+    lower === 'browser_screenshot'
+  ) {
+    return 'allow';
+  }
   if (SIDE_EFFECT_OWN_TOOLS.has(lower)) return 'ask';
   if (lower.startsWith('mcp__')) return 'ask';
   const upper = toolKey.toUpperCase();
@@ -309,6 +388,7 @@ function resolveRuleForSlug(
   botId: string | null,
   taintLevel: TaintLevel,
   isSideEffect: boolean,
+  defaultModeOverride?: PolicyMode,
 ): { mode: PolicyMode; taintEscalated: boolean } {
   const matching = rows.filter((r) => patternMatches(r.toolPattern, slug));
 
@@ -334,7 +414,7 @@ function resolveRuleForSlug(
   const globalRule = pickBest(matching.filter((r) => r.botId === null));
   const winner = botRule ?? globalRule;
 
-  const baseMode = winner ? winner.mode : defaultModeForTool(slug);
+  const baseMode = winner ? winner.mode : (defaultModeOverride ?? defaultModeForTool(slug));
   const maxTaint = winner ? winner.requireMaxTaint : 2;
 
   // 3. Taint escalation: default maxTaint is 2, so taintLevel 3 (external_untrusted) forces 'ask' on side-effecting
@@ -355,6 +435,7 @@ export function evaluatePolicy(opts: {
   toolName: string;
   args: unknown;
   taintLevel?: TaintLevel;
+  autoAllowReadOnlyMcp?: boolean;
 }): BrokerDecision {
   const taintLevel: TaintLevel = opts.taintLevel ?? TAINT_UNTAINTED;
   const botId = opts.botId ?? null;
@@ -380,6 +461,8 @@ export function evaluatePolicy(opts: {
     const resolved = resolveRuleForSlug(rows, lower, botId, taintLevel, true);
     const titleMap: Record<string, string> = {
       save_file: 'save a file to its workspace',
+      assemble_court_document: 'assemble a court document draft and run pre-filing validation',
+      record_time_entry: 'record a time entry on the active legal matter',
       send_to_bot: 'message another teammate bot',
       post_to_group: 'post a message to a group chat',
       delegate_task: 'delegate a structured task to another teammate bot',
@@ -413,7 +496,9 @@ export function evaluatePolicy(opts: {
     const parts = lower.slice(5).split('__');
     const serverSlug = parts[0] || 'mcp';
     const toolLabel = parts.slice(1).join('_').replace(/_/g, ' ') || 'tool';
-    const resolved = resolveRuleForSlug(rows, lower, botId, taintLevel, true);
+    const readOnly = isReadOnlyMcpTool(botId, lower);
+    const defaultMode: PolicyMode = readOnly && opts.autoAllowReadOnlyMcp !== false ? 'allow' : 'ask';
+    const resolved = resolveRuleForSlug(rows, lower, botId, taintLevel, !readOnly, defaultMode);
     return {
       decision: resolved.mode,
       key: lower,
