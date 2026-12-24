@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCheck2,
   ShieldAlert,
   ShieldCheck,
@@ -24,6 +26,7 @@ import {
   type PiiFinding,
   type QuoteAuditEntry,
 } from '../../lib/legalApi';
+import { PdfPageViewer } from './PdfPageViewer';
 
 export interface FilingCheckItemInput {
   id: string;
@@ -77,6 +80,41 @@ export interface FilingCheckCardProps {
   body: FilingCheckCardBody;
   onAttested?: (updated: MatterFilingCheck) => void;
   onUploadAuthorityPdf?: () => void;
+  defaultShowPreview?: boolean;
+  hideInlinePreview?: boolean;
+}
+
+export function filingCheckToCardBody(
+  check: MatterFilingCheck,
+  opts?: { documentTitle?: string; jurisdictionName?: string; summary?: string },
+): FilingCheckCardBody {
+  const isMotionRecord = check.formCode.toUpperCase() === 'MOTION_RECORD';
+  return {
+    card: 'filing_check',
+    checkId: check.id,
+    matterId: check.matterId,
+    jurisdiction: check.jurisdiction,
+    jurisdictionName: opts?.jurisdictionName,
+    formCode: check.formCode,
+    documentTitle:
+      opts?.documentTitle ??
+      (isMotionRecord ? 'Motion Record Bundle' : `Form ${check.formCode} Court Filing`),
+    artifactPath: check.artifactPath,
+    docxPath: check.docxPath ?? null,
+    pdfPath: check.filingPdfPath ?? null,
+    serviceCopyPath: check.servicePdfPath ?? null,
+    verdict: check.verdict,
+    checks: check.checks ?? [],
+    citationAudit: check.citationAudit ?? [],
+    quoteAudit: check.quoteAudit ?? [],
+    piiFindings: check.piiFindings ?? [],
+    hasDualCopy: check.hasDualCopy ?? Boolean(check.servicePdfPath),
+    hasDocx: check.docxPath !== null && (!isMotionRecord || Boolean(check.docxPath)),
+    hasFilingPdf: check.filingPdfPath !== null || Boolean(check.artifactPath),
+    hasServicePdf: Boolean(check.servicePdfPath),
+    attestedByUserAt: check.attestedByUserAt ?? null,
+    summary: opts?.summary,
+  };
 }
 
 function verdictPillClass(verdict: FilingVerdict): string {
@@ -200,7 +238,13 @@ function normalizePiiFindings(input: PiiFindingInput[] | undefined): PiiFinding[
   }));
 }
 
-export function FilingCheckCard({ body, onAttested, onUploadAuthorityPdf }: FilingCheckCardProps) {
+export function FilingCheckCard({
+  body,
+  onAttested,
+  onUploadAuthorityPdf,
+  defaultShowPreview = false,
+  hideInlinePreview = false,
+}: FilingCheckCardProps) {
   const normalizedChecks = useMemo(
     () => (body.checks ?? []).map(normalizeCheck),
     [body.checks],
@@ -248,10 +292,16 @@ export function FilingCheckCard({ body, onAttested, onUploadAuthorityPdf }: Fili
   const [attestedAt, setAttestedAt] = useState<number | null>(body.attestedByUserAt ?? null);
   const [attesting, setAttesting] = useState(false);
   const [attestError, setAttestError] = useState<string | null>(null);
+  const [showPdfPreview, setShowPdfPreview] = useState(defaultShowPreview);
+  const [previewVariant, setPreviewVariant] = useState<'filing_copy' | 'service_copy'>('filing_copy');
 
   useEffect(() => {
     setAttestedAt(body.attestedByUserAt ?? null);
   }, [body.attestedByUserAt, body.checkId]);
+
+  useEffect(() => {
+    setPreviewVariant('filing_copy');
+  }, [body.checkId]);
 
   const isBlocked = body.verdict === 'block';
   const downloadsUnlocked = !isBlocked && attestedAt !== null && !attesting;
@@ -260,6 +310,17 @@ export function FilingCheckCard({ body, onAttested, onUploadAuthorityPdf }: Fili
     body.hasServicePdf === true ||
     Boolean(body.serviceCopyPath) ||
     body.jurisdiction === 'ca-on-scj-family';
+  const canPreviewPdf = !hideInlinePreview && body.hasFilingPdf !== false;
+
+  const fetchFilingPdfInfo = useCallback(
+    () => legalApi.filingPdfInfo(body.matterId, body.checkId, previewVariant),
+    [body.matterId, body.checkId, previewVariant],
+  );
+
+  const filingPdfPageUrl = useCallback(
+    (page: number) => legalApi.filingPdfPageUrl(body.matterId, body.checkId, page, previewVariant),
+    [body.matterId, body.checkId, previewVariant],
+  );
 
   const handleToggleAttestation = async (checked: boolean) => {
     if (isBlocked || attesting) return;
@@ -608,6 +669,73 @@ export function FilingCheckCard({ body, onAttested, onUploadAuthorityPdf }: Fili
           )}
         </div>
       </div>
+
+      {/* Inline Visual PDF Preview (before Layer 3 human attestation) */}
+      {canPreviewPdf && (
+        <div className="px-4 pt-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="filing-preview-pdf-btn"
+              className="btn btn--secondary btn--sm text-xs"
+              onClick={() => setShowPdfPreview((v) => !v)}
+              aria-expanded={showPdfPreview}
+            >
+              {showPdfPreview ? <EyeOff size={13} /> : <Eye size={13} />}
+              <span>{showPdfPreview ? 'Hide PDF Preview' : 'Preview PDF'}</span>
+            </button>
+
+            {showPdfPreview && showServiceCopy && (
+              <div
+                className="inline-flex rounded-lg border border-[var(--wb-border)] bg-[var(--wb-panel)] overflow-hidden text-[11px]"
+                role="group"
+                aria-label="PDF copy variant"
+              >
+                <button
+                  type="button"
+                  aria-pressed={previewVariant === 'filing_copy'}
+                  onClick={() => setPreviewVariant('filing_copy')}
+                  className={`px-2.5 py-1 cursor-pointer transition-colors ${
+                    previewVariant === 'filing_copy'
+                      ? 'bg-[var(--wb-accent)] text-[var(--wb-accent-fg)] font-semibold'
+                      : 'text-[var(--wb-ink-muted)] hover:text-[var(--wb-ink)] hover:bg-[var(--wb-panel-muted)]'
+                  }`}
+                >
+                  Filing Copy
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={previewVariant === 'service_copy'}
+                  onClick={() => setPreviewVariant('service_copy')}
+                  className={`px-2.5 py-1 cursor-pointer transition-colors ${
+                    previewVariant === 'service_copy'
+                      ? 'bg-[var(--wb-accent)] text-[var(--wb-accent-fg)] font-semibold'
+                      : 'text-[var(--wb-ink-muted)] hover:text-[var(--wb-ink)] hover:bg-[var(--wb-panel-muted)]'
+                  }`}
+                >
+                  Service Copy
+                </button>
+              </div>
+            )}
+          </div>
+
+          {showPdfPreview && (
+            <PdfPageViewer
+              title={`${body.documentTitle || `Form ${body.formCode}`} (${
+                previewVariant === 'service_copy' ? 'SERVICE_COPY' : 'FILING_COPY'
+              })`}
+              fetchInfo={fetchFilingPdfInfo}
+              pageUrl={filingPdfPageUrl}
+              downloadUrl={
+                downloadsUnlocked
+                  ? legalApi.exportFilingUrl(body.matterId, body.checkId, previewVariant)
+                  : undefined
+              }
+              maxHeightClass="max-h-[46vh]"
+            />
+          )}
+        </div>
+      )}
 
       {/* Layer 3: Mandatory Human Review & Attestation Gate */}
       <div className="mx-4 mt-3 mb-4 rounded-xl border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] p-3 space-y-3 text-xs">

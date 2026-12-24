@@ -1,15 +1,21 @@
-import { execFileSync } from 'node:child_process';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { UserError } from '../bots.js';
 import { db } from '../db.js';
 import { requireUser, type AuthVars } from '../lib/auth.js';
 import { getBotRow, updateRow } from '../store.js';
+import { assembleMotionRecordBundle, buildRule4061Schedules } from './bundler.js';
 import {
   listMatterCitations,
   registerUploadedAuthorityPdfText,
 } from './citation-gate.js';
+import {
+  loadEvidenceQuarantineReport,
+  screenHostileEvidence,
+  type EvidenceQuarantineReport,
+} from './hostile-defense.js';
 import { exportAnonymizedDeadlinesIcs } from './local-tools.js';
 import {
   addMatterParty,
@@ -22,14 +28,17 @@ import {
   deleteMatterDeadline,
   exportTimeEntriesCsv,
   getMatter,
+  getMatterEvidence,
   getMatterFilingCheck,
   getUserLegalProfile,
+  isRestrictedDiscoveryOrigin,
   listMatterDeadlines,
   listMatterEvidence,
   listMatterFilingChecks,
   listMatterParties,
   listMatters,
   listMatterTimeEntries,
+  matterRootDir,
   recordLegalAudit,
   resolveMatterFilePath,
   storeOriginalEvidence,
@@ -37,14 +46,22 @@ import {
   updateMatterDeadline,
   upsertUserLegalProfile,
 } from './matters.js';
+import {
+  getExhibitOcrStatus,
+  runExhibitOcrPipeline,
+  type OcrPipelineResult,
+} from './ocr-pipeline.js';
+import { assertSafePdfPath, getPdfInfo, renderPdfPagePng } from './pdf-preview.js';
 import { computeCourtDeadlines, listJurisdictionRulepacks } from './rulepacks.js';
+import { deployLegalTeam } from './team-deploy.js';
 import {
   extractArtifactsMeta,
+  normalizeCourtSpecForMatter,
   runAssembleAndValidateForMatter,
   runOfflineValidateForMatter,
   serializeFilingCheckForApi,
 } from './tools.js';
-import type { EvidenceSourceOrigin } from '../types.js';
+import type { EvidenceSourceOrigin, MatterEvidence } from '../types.js';
 
 /**
  * Legal AI Workbench REST API (`/api/legal`).
@@ -171,6 +188,57 @@ const timeEntrySchema = z.object({
   runId: z.string().trim().max(80).nullable().optional(),
 });
 
+const deployTeamSchema = z
+  .object({
+    includeOllama: z.boolean().optional(),
+    includeCanlaw: z.boolean().optional(),
+    createWarRoom: z.boolean().optional(),
+  })
+  .optional();
+
+const ocrTriggerSchema = z
+  .object({
+    forceOcr: z.boolean().optional(),
+    lang: z.string().trim().min(2).max(32).optional(),
+    dpi: z.number().int().min(150).max(600).optional(),
+    maxPages: z.number().int().min(1).max(50).optional(),
+  })
+  .optional();
+
+const screenEvidenceSchema = z
+  .object({
+    useModelPrePass: z.boolean().optional(),
+    botId: z.string().trim().min(1).max(80).optional(),
+  })
+  .optional();
+
+const bundleRecordSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  jurisdiction: z.string().trim().min(1).max(64).optional(),
+  includeSchedules: z.boolean().optional(),
+  includeBacksheet: z.boolean().optional(),
+  citationIds: z.array(z.string().trim().min(1).max(120)).max(200).optional(),
+  volumeCapPages: z.number().int().min(1).max(5000).optional(),
+  volumeCapMb: z.number().positive().max(2000).optional(),
+  courtName: z.string().trim().max(160).optional(),
+  courtFileNumber: z.string().trim().max(80).optional(),
+  deponentName: z.string().trim().max(160).optional(),
+  unswornWatermark: z.union([z.string().max(200), z.boolean()]).optional(),
+  items: z
+    .array(
+      z.object({
+        tabLabel: z.string().trim().min(1).max(200),
+        evidenceId: z.string().trim().min(1).max(80).optional(),
+        exhibitLetter: z.string().trim().max(8).optional(),
+        filingCheckId: z.string().trim().min(1).max(80).optional(),
+        pdfPath: z.string().trim().min(1).max(500).optional(),
+        spec: z.record(z.string(), z.unknown()).optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+
 const SOURCE_ORIGINS = new Set<EvidenceSourceOrigin>([
   'client_provided',
   'opposing_discovery_r30_1',
@@ -178,28 +246,105 @@ const SOURCE_ORIGINS = new Set<EvidenceSourceOrigin>([
   'public_record',
 ]);
 
-function tryExecOffline(bin: string, args: string[]): string | null {
-  try {
-    return execFileSync(bin, args, {
-      encoding: 'utf8',
-      timeout: 20_000,
-      maxBuffer: 12 * 1024 * 1024,
-      env: { PATH: process.env.PATH || '/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
-    });
-  } catch {
-    return null;
-  }
+function isPdfMimeOrExt(mimeType: string, filename: string): boolean {
+  return mimeType.toLowerCase() === 'application/pdf' || /\.pdf$/i.test(filename);
 }
 
-function extractPdfInfoOffline(pdfPath: string): { text: string; pageCount: number | null } {
-  const info = tryExecOffline('pdfinfo', [pdfPath]);
-  let pageCount: number | null = null;
-  if (info) {
-    const m = info.match(/^Pages:\s+(\d+)/m);
-    if (m) pageCount = Number(m[1]);
+function isImageMimeOrExt(mimeType: string, filename: string): boolean {
+  const mt = mimeType.toLowerCase();
+  return (
+    mt === 'image/png' ||
+    mt === 'image/jpeg' ||
+    mt === 'image/jpg' ||
+    mt === 'image/tiff' ||
+    mt === 'image/tif' ||
+    mt === 'image/webp' ||
+    /\.(png|jpe?g|tiff?|webp)$/i.test(filename)
+  );
+}
+
+function isTextMimeOrExt(mimeType: string, filename: string): boolean {
+  return mimeType.toLowerCase().startsWith('text/') || /\.(txt|md|csv|json)$/i.test(filename);
+}
+
+function enrichEvidenceForApi(matterId: string, ev: MatterEvidence) {
+  const ocrStatus = getExhibitOcrStatus(matterId, ev.id);
+  const quarantine = loadEvidenceQuarantineReport(matterId, ev.id);
+  return {
+    ...ev,
+    filename: path.basename(ev.relPath),
+    ocrTextPath: ev.ocrTextPath ?? ocrStatus.textPath,
+    ocrPdfPath: ocrStatus.ocrPdfPath,
+    ocrPerformed: ocrStatus.hasSearchablePdf,
+    ocr: ocrStatus,
+    quarantine,
+    quarantineRiskLevel: quarantine?.riskLevel ?? null,
+    quarantineScreenedAt: quarantine?.screenedAt ?? null,
+  };
+}
+
+function readEvidenceTextSafe(matterId: string, ev: MatterEvidence, maxBytes = 500_000): string {
+  const candidates: string[] = [];
+  if (ev.ocrTextPath) candidates.push(ev.ocrTextPath);
+  candidates.push(`evidence/ocr/${ev.id}.txt`);
+  if (isTextMimeOrExt(ev.mimeType, ev.relPath)) candidates.push(ev.relPath);
+
+  for (const rel of candidates) {
+    try {
+      const abs = resolveMatterFilePath(matterId, rel);
+      if (!fsSync.existsSync(abs)) continue;
+      const lst = fsSync.lstatSync(abs);
+      if (lst.isSymbolicLink() || !lst.isFile()) continue;
+      const buf = fsSync.readFileSync(abs);
+      return (buf.byteLength > maxBytes ? buf.subarray(0, maxBytes) : buf).toString('utf8');
+    } catch {
+      /* try next candidate */
+    }
   }
-  const text = (tryExecOffline('pdftotext', [pdfPath, '-']) ?? '').trim();
-  return { text, pageCount };
+  return '';
+}
+
+function mapPdfErrorStatus(err: unknown): 400 | 403 | 404 {
+  const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+  if (msg.includes('not found') || msg.includes('does not exist')) return 404;
+  if (msg.includes('escape') || msg.includes('symlink') || msg.includes('containment')) return 403;
+  return 400;
+}
+
+function resolveContainedEvidencePdf(matterId: string, ev: MatterEvidence): { pdfAbs: string; allowedRoot: string } {
+  const allowedRoot = fsSync.realpathSync(matterRootDir(matterId));
+  const ocrPdfAbs = resolveMatterFilePath(matterId, `evidence/ocr/${ev.id}.pdf`);
+  if (fsSync.existsSync(ocrPdfAbs)) {
+    const safe = assertSafePdfPath(ocrPdfAbs, allowedRoot);
+    return { pdfAbs: safe.realPath, allowedRoot };
+  }
+  const origAbs = resolveMatterFilePath(matterId, ev.relPath);
+  if (!fsSync.existsSync(origAbs)) {
+    throw new Error('Evidence file not found on disk.');
+  }
+  const safe = assertSafePdfPath(origAbs, allowedRoot);
+  return { pdfAbs: safe.realPath, allowedRoot };
+}
+
+function resolveContainedFilingPdf(
+  check: NonNullable<ReturnType<typeof lookupOwnedFilingCheck>>,
+  rawVariant: string | undefined,
+): { pdfAbs: string; allowedRoot: string; variant: 'filing_copy' | 'service_copy' } {
+  const norm = String(rawVariant ?? 'filing_copy').trim().toLowerCase();
+  const variant: 'filing_copy' | 'service_copy' =
+    norm === 'service_copy' || norm === 'service_pdf' ? 'service_copy' : 'filing_copy';
+  const arts = extractArtifactsMeta(check);
+  const targetRel =
+    variant === 'service_copy'
+      ? arts.servicePdfRelPath
+      : arts.filingPdfRelPath ?? (check.artifactPath?.toLowerCase().endsWith('.pdf') ? check.artifactPath : null);
+  if (!targetRel) {
+    throw new Error(`PDF variant "${variant}" not found for this filing check.`);
+  }
+  const allowedRoot = fsSync.realpathSync(resolveMatterFilePath(check.matterId, 'filings'));
+  const absPath = resolveMatterFilePath(check.matterId, targetRel);
+  const safe = assertSafePdfPath(absPath, allowedRoot);
+  return { pdfAbs: safe.realPath, allowedRoot, variant };
 }
 
 function lookupOwnedFilingCheck(userId: string, checkId: string, expectedMatterId?: string) {
@@ -301,6 +446,28 @@ legalApi.get('/jurisdictions', (c) => {
     };
   });
   return c.json({ jurisdictions });
+});
+
+legalApi.post('/deploy-team', async (c) => {
+  const user = c.get('user');
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = deployTeamSchema.parse(rawBody) ?? {};
+  try {
+    const result = await deployLegalTeam(user.id, body);
+    return c.json({
+      ...result,
+      canlaw: {
+        ...result.canlaw,
+        ok: result.canlaw.active,
+      },
+    });
+  } catch (err: any) {
+    if (err instanceof UserError) {
+      const status = /MAX_BOTS/i.test(err.message) ? 409 : 400;
+      return c.json({ ok: false, error: err.message }, status);
+    }
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 500);
+  }
 });
 
 // ---------- 3. Conflict Checks (registered BEFORE /matters/:id) ----------
@@ -572,7 +739,7 @@ legalApi.get('/matters/:id', (c) => {
   return c.json({
     matter,
     parties: listMatterParties(user.id, matter.id),
-    evidence: listMatterEvidence(user.id, matter.id).map((e) => ({ ...e, filename: path.basename(e.relPath) })),
+    evidence: listMatterEvidence(user.id, matter.id).map((e) => enrichEvidenceForApi(matter.id, e)),
     citations: listMatterCitations(matter.id),
     deadlines: listMatterDeadlines(user.id, matter.id),
   });
@@ -631,16 +798,13 @@ legalApi.post('/matters/:id/parties', async (c) => {
   }
 });
 
-// ---------- 8. Matter Evidence (25 MB Append-Only Upload + Authority PDF Upgrade) ----------
+// ---------- 8. Matter Evidence (25 MB Append-Only Upload + 300 DPI OCR + Hostile Screening + PDF Preview) ----------
 
 legalApi.get('/matters/:id/evidence', (c) => {
   const user = c.get('user');
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
-  const evidence = listMatterEvidence(user.id, matter.id).map((e) => ({
-    ...e,
-    filename: path.basename(e.relPath),
-  }));
+  const evidence = listMatterEvidence(user.id, matter.id).map((e) => enrichEvidenceForApi(matter.id, e));
   return c.json({ evidence });
 });
 
@@ -720,13 +884,11 @@ legalApi.post('/matters/:id/evidence', async (c) => {
   }
 
   try {
-    const isTextLike =
-      mimeType.startsWith('text/') ||
-      /\.(txt|md|csv|json)$/i.test(filename);
-    const isPdf = mimeType === 'application/pdf' || /\.pdf$/i.test(filename);
+    const isTextLike = isTextMimeOrExt(mimeType, filename);
+    const isPdf = isPdfMimeOrExt(mimeType, filename);
+    const isImage = isImageMimeOrExt(mimeType, filename);
 
     let extractedText: string | null = isTextLike ? bytes.toString('utf8') : null;
-    let pageCount: number | null = null;
 
     // Persist original append-only (`0444` + SHA-256)
     const saved = await storeOriginalEvidence({
@@ -739,34 +901,53 @@ legalApi.post('/matters/:id/evidence', async (c) => {
       sourceOrigin,
       publicationBan,
       ocrText: extractedText,
-      pageCount,
+      pageCount: null,
     });
 
-    // If PDF, run offline `pdfinfo` + `pdftotext` on the saved immutable file to populate OCR text & page_count
-    if (isPdf) {
+    // Automatically run 300 DPI OCR / text-layer extraction on PDFs & images without ever mutating evidence/originals/
+    let ocr: OcrPipelineResult | null = null;
+    if (isPdf || isImage) {
       const absOriginal = resolveMatterFilePath(matter.id, saved.relPath);
-      const pdfExtracted = extractPdfInfoOffline(absOriginal);
-      pageCount = pdfExtracted.pageCount;
-      extractedText = pdfExtracted.text || null;
-      let ocrRel: string | null = saved.ocrTextPath;
-      if (extractedText) {
-        ocrRel = `evidence/ocr/${saved.id}_${path.basename(saved.relPath)}.txt`;
-        const ocrAbs = resolveMatterFilePath(matter.id, ocrRel);
-        fsSync.writeFileSync(ocrAbs, extractedText, { encoding: 'utf8', mode: 0o600 });
-        try {
-          fsSync.chmodSync(ocrAbs, 0o444);
-        } catch {
-          /* ignore */
-        }
+      try {
+        ocr = await runExhibitOcrPipeline({
+          matterId: matter.id,
+          evidenceId: saved.id,
+          originalAbsPath: absOriginal,
+          mimeType,
+        });
+      } catch (ocrErr: any) {
+        ocr = {
+          ocrPerformed: false,
+          hasTextLayer: false,
+          textPath: null,
+          ocrPdfPath: null,
+          pageCount: null,
+          textChars: 0,
+          warning: `OCR failed: ${String(ocrErr?.message ?? ocrErr).slice(0, 240)}`,
+        };
       }
-      db.prepare('UPDATE matter_evidence SET page_count=?, ocr_text_path=? WHERE id=? AND matter_id=?').run(
-        pageCount,
-        ocrRel,
-        saved.id,
-        matter.id,
-      );
-      saved.pageCount = pageCount;
-      saved.ocrTextPath = ocrRel;
+    }
+
+    const latestSaved = getMatterEvidence(matter.id, saved.id) ?? saved;
+    if (!extractedText) {
+      const fromOcr = readEvidenceTextSafe(matter.id, latestSaved);
+      if (fromOcr.trim()) extractedText = fromOcr;
+    }
+
+    // Automatically run Hostile Opposing-Evidence Quarantine screening on opposing discovery & Crown disclosure
+    let quarantine: EvidenceQuarantineReport | null = null;
+    if (isRestrictedDiscoveryOrigin(sourceOrigin)) {
+      try {
+        quarantine = await screenHostileEvidence({
+          userId: user.id,
+          matterId: matter.id,
+          evidenceId: latestSaved.id,
+          sourceOrigin,
+          rawText: extractedText ?? '',
+        });
+      } catch {
+        quarantine = null;
+      }
     }
 
     // Upgrade `metadata_only` authority (e.g. ONSC/ONSCDC/ONCJ) to `full_text` when an official authority PDF/text is uploaded
@@ -783,13 +964,151 @@ legalApi.post('/matters/:id/evidence', async (c) => {
 
     return c.json(
       {
-        evidence: { ...saved, filename: path.basename(saved.relPath) },
+        evidence: enrichEvidenceForApi(matter.id, latestSaved),
+        ocr,
+        quarantine,
         ...(authorityCitation ? { authorityCitation } : {}),
       },
       201,
     );
   } catch (err: any) {
     return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+legalApi.post('/matters/:id/evidence/:evidenceId/ocr', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const ev = getMatterEvidence(matter.id, c.req.param('evidenceId'));
+  if (!ev) return c.json({ error: 'Evidence not found' }, 404);
+
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = ocrTriggerSchema.parse(rawBody) ?? {};
+
+  try {
+    const absOriginal = resolveMatterFilePath(matter.id, ev.relPath);
+    const ocr = await runExhibitOcrPipeline({
+      matterId: matter.id,
+      evidenceId: ev.id,
+      originalAbsPath: absOriginal,
+      mimeType: ev.mimeType,
+      forceOcr: body.forceOcr,
+      lang: body.lang,
+      dpi: body.dpi,
+      maxPages: body.maxPages,
+    });
+    const latestEv = getMatterEvidence(matter.id, ev.id) ?? ev;
+    return c.json({
+      ok: true,
+      ...ocr,
+      ocr,
+      evidence: enrichEvidenceForApi(matter.id, latestEv),
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+legalApi.post('/matters/:id/evidence/:evidenceId/screen', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const ev = getMatterEvidence(matter.id, c.req.param('evidenceId'));
+  if (!ev) return c.json({ error: 'Evidence not found' }, 404);
+
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = screenEvidenceSchema.parse(rawBody) ?? {};
+
+  try {
+    let rawText = readEvidenceTextSafe(matter.id, ev);
+    if (!rawText.trim() && (isPdfMimeOrExt(ev.mimeType, ev.relPath) || isImageMimeOrExt(ev.mimeType, ev.relPath))) {
+      try {
+        const absOriginal = resolveMatterFilePath(matter.id, ev.relPath);
+        await runExhibitOcrPipeline({
+          matterId: matter.id,
+          evidenceId: ev.id,
+          originalAbsPath: absOriginal,
+          mimeType: ev.mimeType,
+        });
+        const refreshed = getMatterEvidence(matter.id, ev.id) ?? ev;
+        rawText = readEvidenceTextSafe(matter.id, refreshed);
+      } catch {
+        /* screen whatever text is available */
+      }
+    }
+
+    let botId: string | undefined;
+    if (body.botId) {
+      const ownedBot = getBotRow(body.botId);
+      if (ownedBot && ownedBot.user_id === user.id) botId = ownedBot.id;
+    }
+
+    const report = await screenHostileEvidence({
+      userId: user.id,
+      matterId: matter.id,
+      evidenceId: ev.id,
+      sourceOrigin: ev.sourceOrigin,
+      rawText,
+      botId,
+      useModelPrePass: body.useModelPrePass,
+    });
+    return c.json({
+      ok: true,
+      report,
+      quarantine: report,
+      ...report,
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+legalApi.get('/matters/:id/evidence/:evidenceId/pdf-info', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const ev = getMatterEvidence(matter.id, c.req.param('evidenceId'));
+  if (!ev) return c.json({ error: 'Evidence not found' }, 404);
+
+  try {
+    const { pdfAbs, allowedRoot } = resolveContainedEvidencePdf(matter.id, ev);
+    const info = await getPdfInfo(pdfAbs, allowedRoot);
+    return c.json(info);
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, mapPdfErrorStatus(err));
+  }
+});
+
+legalApi.get('/matters/:id/evidence/:evidenceId/page/:page', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const ev = getMatterEvidence(matter.id, c.req.param('evidenceId'));
+  if (!ev) return c.json({ error: 'Evidence not found' }, 404);
+
+  const page = Number(c.req.param('page'));
+  if (!Number.isInteger(page) || page < 1) {
+    return c.json({ error: 'Page number must be a positive integer.' }, 400);
+  }
+  const dpiRaw = c.req.query('dpi');
+  const dpi = dpiRaw !== undefined ? Number(dpiRaw) : 150;
+
+  try {
+    const { pdfAbs, allowedRoot } = resolveContainedEvidencePdf(matter.id, ev);
+    const rendered = await renderPdfPagePng(pdfAbs, page, dpi, allowedRoot);
+    return new Response(new Uint8Array(rendered.png), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=60',
+        'X-Content-Type-Options': 'nosniff',
+        'X-PDF-Page': String(rendered.page),
+        'X-PDF-Page-Count': String(rendered.pageCount),
+      },
+    });
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, mapPdfErrorStatus(err));
   }
 });
 
@@ -800,6 +1119,37 @@ legalApi.get('/matters/:id/citations', (c) => {
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   return c.json({ citations: listMatterCitations(matter.id) });
+});
+
+legalApi.get('/matters/:id/schedules', (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const rawIds = c.req.query('citationIds');
+  const citationIds = rawIds
+    ? rawIds
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
+  const includeLegislationText = c.req.query('includeLegislationText') !== '0';
+  const res = buildRule4061Schedules(matter.id, { citationIds, includeLegislationText });
+  return c.json({
+    ok: true,
+    ...res,
+    scheduleA: res.scheduleA.map((a) => ({
+      ...a,
+      citationId: a.id,
+      canonicalCitation: a.citation,
+      badge: a.verificationBadge,
+    })),
+    scheduleB: res.scheduleB.map((b) => ({
+      ...b,
+      citationId: b.id,
+      canonicalCitation: b.citation,
+    })),
+    verifiedCount: res.scheduleA.length + res.scheduleB.length,
+  });
 });
 
 // ---------- 10. Matter Deadlines & Anonymized .ics ----------
@@ -951,6 +1301,163 @@ legalApi.post('/matters/:id/filing-checks/:checkId/attest', (c) =>
 legalApi.get('/matters/:id/filing-checks/:checkId/export', (c) =>
   handleExportFilingCheck(c, c.req.param('checkId'), c.req.param('id')),
 );
+
+// Visual PDF preview BEFORE human attestation so counsel/SRLs can inspect pages before attesting
+// (strictly contained inside matter filings/ dir; /export remains hard-gated on verdict !== 'block' && attested_by_user_at).
+legalApi.get('/matters/:id/filing-checks/:checkId/pdf-info', async (c) => {
+  const user = c.get('user');
+  const check = lookupOwnedFilingCheck(user.id, c.req.param('checkId'), c.req.param('id'));
+  if (!check) return c.json({ error: 'Filing check not found' }, 404);
+
+  try {
+    const { pdfAbs, allowedRoot, variant } = resolveContainedFilingPdf(check, c.req.query('variant'));
+    const info = await getPdfInfo(pdfAbs, allowedRoot);
+    return c.json({ ...info, variant });
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, mapPdfErrorStatus(err));
+  }
+});
+
+legalApi.get('/matters/:id/filing-checks/:checkId/page/:page', async (c) => {
+  const user = c.get('user');
+  const check = lookupOwnedFilingCheck(user.id, c.req.param('checkId'), c.req.param('id'));
+  if (!check) return c.json({ error: 'Filing check not found' }, 404);
+
+  const page = Number(c.req.param('page'));
+  if (!Number.isInteger(page) || page < 1) {
+    return c.json({ error: 'Page number must be a positive integer.' }, 400);
+  }
+  const dpiRaw = c.req.query('dpi');
+  const dpi = dpiRaw !== undefined ? Number(dpiRaw) : 150;
+
+  try {
+    const { pdfAbs, allowedRoot } = resolveContainedFilingPdf(check, c.req.query('variant'));
+    const rendered = await renderPdfPagePng(pdfAbs, page, dpi, allowedRoot);
+    return new Response(new Uint8Array(rendered.png), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=60',
+        'X-Content-Type-Options': 'nosniff',
+        'X-PDF-Page': String(rendered.page),
+        'X-PDF-Page-Count': String(rendered.pageCount),
+      },
+    });
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, mapPdfErrorStatus(err));
+  }
+});
+
+legalApi.post('/matters/:id/bundle-record', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+
+  const body = bundleRecordSchema.parse(await c.req.json());
+
+  try {
+    const resolvedItems = body.items.map((item) => {
+      if (item.pdfPath) {
+        if (path.isAbsolute(item.pdfPath)) {
+          throw new Error('Absolute pdfPath values are forbidden; use matter-relative paths.');
+        }
+        // Validate strict containment inside the active matter directory
+        const abs = resolveMatterFilePath(matter.id, item.pdfPath);
+        return {
+          tabLabel: item.tabLabel,
+          pdfPath: abs,
+          ...(item.exhibitLetter ? { exhibitLetter: item.exhibitLetter } : {}),
+        };
+      }
+      if (item.filingCheckId) {
+        const fc = lookupOwnedFilingCheck(user.id, item.filingCheckId, matter.id);
+        if (!fc) throw new Error(`Filing check "${item.filingCheckId}" not found in this matter.`);
+        const arts = extractArtifactsMeta(fc);
+        const rel = arts.filingPdfRelPath ?? (fc.artifactPath?.toLowerCase().endsWith('.pdf') ? fc.artifactPath : null);
+        if (!rel) throw new Error(`Filing check "${item.filingCheckId}" has no PDF artifact to bundle.`);
+        const abs = resolveMatterFilePath(matter.id, rel);
+        return {
+          tabLabel: item.tabLabel,
+          pdfPath: abs,
+          ...(item.exhibitLetter ? { exhibitLetter: item.exhibitLetter } : {}),
+        };
+      }
+      if (item.spec) {
+        return {
+          tabLabel: item.tabLabel,
+          spec: normalizeCourtSpecForMatter(item.spec, matter),
+          ...(item.exhibitLetter ? { exhibitLetter: item.exhibitLetter } : {}),
+        };
+      }
+      return {
+        tabLabel: item.tabLabel,
+        ...(item.evidenceId ? { evidenceId: item.evidenceId } : {}),
+        ...(item.exhibitLetter ? { exhibitLetter: item.exhibitLetter } : {}),
+      };
+    });
+
+    const res = await assembleMotionRecordBundle({
+      userId: user.id,
+      matterId: matter.id,
+      title: body.title,
+      jurisdiction: body.jurisdiction || matter.jurisdiction,
+      items: resolvedItems,
+      includeSchedules: body.includeSchedules,
+      includeBacksheet: body.includeBacksheet,
+      citationIds: body.citationIds,
+      volumeCapPages: body.volumeCapPages,
+      volumeCapMb: body.volumeCapMb,
+      courtName: body.courtName,
+      courtFileNumber: body.courtFileNumber,
+      deponentName: body.deponentName,
+      unswornWatermark: body.unswornWatermark,
+    });
+
+    return c.json(
+      {
+        ok: true,
+        filingCheckId: res.filingCheckId,
+        filingCheck: serializeFilingCheckForApi(res.filingCheck),
+        volumes: res.volumes.map((v) => ({
+          volumeNumber: v.volumeNumber,
+          totalVolumes: v.totalVolumes,
+          path: v.relPath,
+          relPath: v.relPath,
+          pageCount: v.pageCount,
+          byteSize: v.byteSize,
+          sha256: v.sha256,
+          isPdfA: v.isPdfA,
+          bookmarks: v.bookmarks,
+        })),
+        totalPages: res.totalPages,
+        bookmarks: res.bookmarks,
+        schedules: res.schedules
+          ? {
+              ok: true,
+              ...res.schedules,
+              scheduleA: res.schedules.scheduleA.map((a) => ({
+                ...a,
+                citationId: a.id,
+                canonicalCitation: a.citation,
+                badge: a.verificationBadge,
+              })),
+              scheduleB: res.schedules.scheduleB.map((b) => ({
+                ...b,
+                citationId: b.id,
+                canonicalCitation: b.citation,
+              })),
+              verifiedCount: res.schedules.scheduleA.length + res.schedules.scheduleB.length,
+            }
+          : null,
+        validation: res.validation,
+        warnings: res.warnings,
+      },
+      201,
+    );
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
 
 // ---------- 12. Matter Time Entries & CSV ----------
 

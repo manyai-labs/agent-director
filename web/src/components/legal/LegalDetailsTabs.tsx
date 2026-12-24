@@ -9,12 +9,17 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  FileSearch,
   FileText,
   Gavel,
   Plus,
   RefreshCw,
   Scale,
   ShieldAlert,
+  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import {
@@ -25,16 +30,21 @@ import {
   isSafeExternalUrl,
   legalApi,
   type ComputedDeadline,
+  type EvidenceQuarantineReport,
+  type EvidenceScreenResult,
   type Matter,
   type MatterCitation,
   type MatterDeadline,
   type MatterEvidence,
   type MatterTimeEntry,
+  type Rule4061SchedulesResponse,
   type SourceOrigin,
   type WorkspaceMode,
 } from '../../lib/legalApi';
 import { lsGet, lsSet } from '../../lib/storage';
 import { formatBytes, shortDate } from '../config/ui';
+import { FilingBuilderModal } from '../modals/FilingBuilderModal';
+import { PdfPageViewer } from './PdfPageViewer';
 
 export type LegalTabKey = 'evidence' | 'citations' | 'deadlines' | 'workflow';
 
@@ -60,6 +70,46 @@ function nextExhibitLabel(count: number): string {
   const idx = count;
   const letter = idx < 26 ? String.fromCharCode(65 + idx) : `${Math.floor(idx / 26)}${String.fromCharCode(65 + (idx % 26))}`;
   return `Exhibit ${letter}`;
+}
+
+function normalizeQuarantineReport(res: EvidenceScreenResult): EvidenceQuarantineReport {
+  const inner = res.report ?? res.quarantine;
+  if (inner) return inner;
+  return {
+    screenedAt: res.screenedAt ?? Date.now(),
+    sourceOrigin: res.sourceOrigin,
+    riskLevel: res.riskLevel ?? 'clean',
+    findings: res.findings ?? [],
+    quarantinedSummary: res.quarantinedSummary ?? null,
+    fencedExcerpt: res.fencedExcerpt ?? null,
+  };
+}
+
+function InlineEvidencePdfPreview({
+  matterId,
+  evidenceId,
+  title,
+}: {
+  matterId: string;
+  evidenceId: string;
+  title: string;
+}) {
+  const fetchInfo = useCallback(
+    () => legalApi.evidencePdfInfo(matterId, evidenceId),
+    [matterId, evidenceId],
+  );
+  const pageUrl = useCallback(
+    (page: number) => legalApi.evidencePdfPageUrl(matterId, evidenceId, page),
+    [matterId, evidenceId],
+  );
+  return (
+    <PdfPageViewer
+      title={title}
+      fetchInfo={fetchInfo}
+      pageUrl={pageUrl}
+      maxHeightClass="max-h-[42vh]"
+    />
+  );
 }
 
 function formatDueRelative(dueAt: number): { label: string; pill: string } {
@@ -164,6 +214,19 @@ export function LegalDetailsTabs({
   const [draggingFile, setDraggingFile] = useState(false);
   const [copiedHashId, setCopiedHashId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Wave 2: Filing Builder modal, OCR, Quarantine screening, Inline PDF exhibit preview, Schedules A & B
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [previewEvidenceId, setPreviewEvidenceId] = useState<string | null>(null);
+  const [ocrBusyId, setOcrBusyId] = useState<string | null>(null);
+  const [ocrNotes, setOcrNotes] = useState<Record<string, { searchable: boolean; note: string; isWarn?: boolean }>>({});
+  const [screenBusyId, setScreenBusyId] = useState<string | null>(null);
+  const [quarantineById, setQuarantineById] = useState<Record<string, EvidenceQuarantineReport>>({});
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [schedulesLoading, setSchedulesLoading] = useState(false);
+  const [schedulesData, setSchedulesData] = useState<Rule4061SchedulesResponse | null>(null);
+  const [schedulesError, setSchedulesError] = useState<string | null>(null);
+  const [copiedSchedules, setCopiedSchedules] = useState(false);
 
   // Citations state
   const [citations, setCitations] = useState<MatterCitation[] | null>(null);
@@ -283,6 +346,15 @@ export function LegalDetailsTabs({
     setCustomRuleRef('');
     setTimeDescription('');
     setComputedDeadlines([]);
+    setBuilderOpen(false);
+    setPreviewEvidenceId(null);
+    setOcrBusyId(null);
+    setOcrNotes({});
+    setScreenBusyId(null);
+    setQuarantineById({});
+    setSchedulesOpen(false);
+    setSchedulesData(null);
+    setSchedulesError(null);
 
     if (!matterId) {
       setEvidence(null);
@@ -346,6 +418,88 @@ export function LegalDetailsTabs({
       await navigator.clipboard.writeText(sha256);
       setCopiedHashId(id);
       setTimeout(() => setCopiedHashId((cur) => (cur === id ? null : cur)), 1400);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  const handleRunOcr = async (item: MatterEvidence) => {
+    if (!matterId || ocrBusyId) return;
+    setOcrBusyId(item.id);
+    setEvidenceError(null);
+    try {
+      const res = await legalApi.ocrEvidence(matterId, item.id);
+      const searchable = Boolean(res.ocrPerformed || res.hasTextLayer || res.textPath || res.ocrPdfPath);
+      const summaryNote = res.warning
+        ? res.warning
+        : res.ocrPerformed
+          ? `300 DPI OCR complete${res.pageCount ? ` (${res.pageCount} pp)` : ''}${
+              typeof res.textChars === 'number' ? ` · ${res.textChars.toLocaleString()} chars` : ''
+            }`
+          : res.hasTextLayer
+            ? `Selectable text extracted${
+                typeof res.textChars === 'number' ? ` (${res.textChars.toLocaleString()} chars)` : ''
+              }`
+            : 'OCR completed.';
+      setOcrNotes((prev) => ({
+        ...prev,
+        [item.id]: { searchable, note: summaryNote, isWarn: Boolean(res.warning) },
+      }));
+      await loadEvidence();
+    } catch (err) {
+      setEvidenceError((err as Error).message || 'Could not run OCR on exhibit.');
+    } finally {
+      setOcrBusyId(null);
+    }
+  };
+
+  const handleScreenEvidence = async (item: MatterEvidence) => {
+    if (!matterId || screenBusyId) return;
+    setScreenBusyId(item.id);
+    setEvidenceError(null);
+    try {
+      const res = await legalApi.screenEvidence(matterId, item.id);
+      const report = normalizeQuarantineReport(res);
+      setQuarantineById((prev) => ({ ...prev, [item.id]: report }));
+    } catch (err) {
+      setEvidenceError((err as Error).message || 'Could not screen exhibit for prompt-injection / hostile content.');
+    } finally {
+      setScreenBusyId(null);
+    }
+  };
+
+  const loadSchedules = useCallback(async () => {
+    if (!matterId) return;
+    setSchedulesLoading(true);
+    setSchedulesError(null);
+    try {
+      const res = await legalApi.getSchedules(matterId);
+      setSchedulesData(res);
+    } catch (err) {
+      setSchedulesError((err as Error).message || 'Could not generate Rule 4.06.1 Schedules A & B.');
+    } finally {
+      setSchedulesLoading(false);
+    }
+  }, [matterId]);
+
+  const handleToggleSchedules = () => {
+    const next = !schedulesOpen;
+    setSchedulesOpen(next);
+    if (next && !schedulesData && !schedulesLoading) {
+      void loadSchedules();
+    }
+  };
+
+  const copySchedulesMarkdown = async () => {
+    if (!schedulesData) return;
+    const text =
+      schedulesData.markdown ||
+      [schedulesData.scheduleAMarkdown, schedulesData.scheduleBMarkdown].filter(Boolean).join('\n\n') ||
+      JSON.stringify({ scheduleA: schedulesData.scheduleA ?? [], scheduleB: schedulesData.scheduleB ?? [] }, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSchedules(true);
+      setTimeout(() => setCopiedSchedules(false), 1400);
     } catch {
       // clipboard unavailable
     }
@@ -514,8 +668,21 @@ export function LegalDetailsTabs({
 
   return (
     <div className="space-y-3">
+      {/* Primary Court Filing & Motion Record Action */}
+      <div className="px-4 pt-1 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="open-filing-builder-btn"
+          className="btn btn--primary btn--sm text-xs w-full justify-center"
+          onClick={() => setBuilderOpen(true)}
+        >
+          <FilePlus2 size={13} />
+          <span>+ Assemble Filing / Motion Record</span>
+        </button>
+      </div>
+
       {/* Legal Sub-Tabs (uses role="group" so DetailsPanel keeps a single role="tablist") */}
-      <div className="px-4 pt-1 flex justify-center">
+      <div className="px-4 flex justify-center">
         <div className="segmented flex-wrap justify-center" role="group" aria-label="Matter legal sections">
           <button
             type="button"
@@ -718,6 +885,33 @@ export function LegalDetailsTabs({
                   };
                   const name = item.filename || item.relPath.split('/').pop() || item.relPath;
                   const hasBan = Boolean(item.publicationBan?.active || item.publicationBan?.note);
+                  const isPdfExhibit =
+                    item.mimeType === 'application/pdf' ||
+                    item.relPath.toLowerCase().endsWith('.pdf') ||
+                    Boolean(item.ocrPdfPath);
+                  const isImageExhibit =
+                    item.mimeType.startsWith('image/') ||
+                    /\.(png|jpe?g|tiff?|webp)$/i.test(item.relPath);
+                  const isOcrEligible = isPdfExhibit || isImageExhibit;
+                  const localOcr = ocrNotes[item.id];
+                  const isOcrSearchable = Boolean(
+                    item.ocrTextPath || item.ocrPdfPath || item.ocrPerformed || localOcr?.searchable,
+                  );
+                  const quarantineReport =
+                    quarantineById[item.id] ??
+                    item.quarantine ??
+                    (item.quarantineRiskLevel
+                      ? {
+                          screenedAt: item.quarantineScreenedAt ?? item.createdAt,
+                          riskLevel: item.quarantineRiskLevel,
+                          findings: [],
+                        }
+                      : null);
+                  const isRestrictedDiscovery =
+                    item.sourceOrigin === 'opposing_discovery_r30_1' ||
+                    item.sourceOrigin === 'crown_disclosure';
+                  const isPreviewingPdf = previewEvidenceId === item.id;
+
                   return (
                     <div key={item.id} className="p-2.5 text-xs space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
@@ -755,6 +949,36 @@ export function LegalDetailsTabs({
                             <span className={`wb-pill ${origin.restricted ? 'wb-pill--warn' : ''}`}>
                               {origin.shortLabel}
                             </span>
+                            {isOcrSearchable && (
+                              <span className="wb-pill wb-pill--ok">
+                                <FileSearch size={10} />
+                                <span>OCR Searchable</span>
+                              </span>
+                            )}
+                            {quarantineReport && (
+                              <span
+                                className={`wb-pill ${
+                                  quarantineReport.riskLevel === 'clean'
+                                    ? 'wb-pill--ok'
+                                    : quarantineReport.riskLevel === 'suspicious'
+                                      ? 'wb-pill--warn'
+                                      : 'wb-pill--danger font-semibold'
+                                }`}
+                              >
+                                {quarantineReport.riskLevel === 'clean' ? (
+                                  <ShieldCheck size={10} />
+                                ) : (
+                                  <ShieldAlert size={10} />
+                                )}
+                                <span>
+                                  {quarantineReport.riskLevel === 'clean'
+                                    ? 'Clean'
+                                    : quarantineReport.riskLevel === 'suspicious'
+                                      ? 'Suspicious'
+                                      : 'Hostile'}
+                                </span>
+                              </span>
+                            )}
                             {hasBan && (
                               <span className="wb-pill wb-pill--danger">
                                 Pub Ban{item.publicationBan?.statuteRef ? `: ${item.publicationBan.statuteRef}` : ''}
@@ -763,6 +987,112 @@ export function LegalDetailsTabs({
                           </div>
                         </div>
                       </div>
+
+                      {/* Exhibit Actions: OCR, Hostile Screening (Opposing Discovery / Crown Disclosure), Inline PDF Preview */}
+                      {(isOcrEligible || isRestrictedDiscovery || isPdfExhibit) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isOcrEligible && !isOcrSearchable && (
+                            <button
+                              type="button"
+                              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                              disabled={ocrBusyId !== null}
+                              onClick={() => void handleRunOcr(item)}
+                            >
+                              <FileSearch size={10} />
+                              <span>{ocrBusyId === item.id ? 'Running OCR…' : 'Run OCR'}</span>
+                            </button>
+                          )}
+                          {isRestrictedDiscovery && (
+                            <button
+                              type="button"
+                              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                              disabled={screenBusyId !== null}
+                              onClick={() => void handleScreenEvidence(item)}
+                            >
+                              <ShieldAlert size={10} />
+                              <span>
+                                {screenBusyId === item.id
+                                  ? 'Screening…'
+                                  : quarantineReport
+                                    ? 'Re-screen'
+                                    : 'Screen'}
+                              </span>
+                            </button>
+                          )}
+                          {isPdfExhibit && (
+                            <button
+                              type="button"
+                              className={`wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] ${
+                                isPreviewingPdf ? 'font-semibold border-[var(--wb-ink)]' : ''
+                              }`}
+                              onClick={() =>
+                                setPreviewEvidenceId((cur) => (cur === item.id ? null : item.id))
+                              }
+                              aria-expanded={isPreviewingPdf}
+                            >
+                              {isPreviewingPdf ? <EyeOff size={10} /> : <Eye size={10} />}
+                              <span>{isPreviewingPdf ? 'Hide PDF' : 'Preview PDF'}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {localOcr && (
+                        <div
+                          className={`rounded-md px-2 py-1 text-[11px] ${
+                            localOcr.isWarn
+                              ? 'bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)]'
+                              : 'bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)]'
+                          }`}
+                        >
+                          {localOcr.note}
+                        </div>
+                      )}
+
+                      {quarantineReport &&
+                        (quarantineReport.riskLevel !== 'clean' ||
+                          quarantineReport.quarantinedSummary ||
+                          quarantineReport.findings.length > 0) && (
+                          <div
+                            className={`rounded-md px-2 py-1.5 text-[11px] space-y-1 ${
+                              quarantineReport.riskLevel === 'hostile'
+                                ? 'bg-[var(--wb-danger-bg)] text-[var(--wb-danger-ink)]'
+                                : quarantineReport.riskLevel === 'suspicious'
+                                  ? 'bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)]'
+                                  : 'bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)]'
+                            }`}
+                          >
+                            <div className="font-semibold">
+                              Quarantine Screen: {quarantineReport.riskLevel.toUpperCase()}
+                              {quarantineReport.findings.length > 0
+                                ? ` (${quarantineReport.findings.length} finding${
+                                    quarantineReport.findings.length === 1 ? '' : 's'
+                                  })`
+                                : ''}
+                            </div>
+                            {quarantineReport.quarantinedSummary && (
+                              <div className="leading-snug">{quarantineReport.quarantinedSummary}</div>
+                            )}
+                            {quarantineReport.findings.length > 0 && (
+                              <ul className="list-disc pl-4 space-y-0.5">
+                                {quarantineReport.findings.slice(0, 5).map((f, idx) => (
+                                  <li key={idx}>
+                                    {f.rule || f.kind ? <strong>{f.rule || f.kind}: </strong> : null}
+                                    {f.message || f.detail || 'Flagged untrusted pattern'}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+
+                      {isPreviewingPdf && (
+                        <InlineEvidencePdfPreview
+                          matterId={matter.id}
+                          evidenceId={item.id}
+                          title={item.exhibitLabel ? `${item.exhibitLabel} — ${name}` : name}
+                        />
+                      )}
 
                       {item.publicationBan?.note && (
                         <div className="rounded-md bg-[var(--wb-danger-bg)] text-[var(--wb-danger-ink)] px-2 py-1 text-[11px]">
@@ -807,15 +1137,187 @@ export function LegalDetailsTabs({
           <section className="space-y-2">
             <div className="section-label section-label--row">
               <span>Verified Authorities</span>
-              <button
-                type="button"
-                className="link-btn link-btn--small"
-                onClick={() => void loadCitations()}
-                aria-label="Refresh citations"
-              >
-                <RefreshCw size={12} />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="preview-schedules-btn"
+                  className="link-btn link-btn--small inline-flex items-center gap-1"
+                  onClick={handleToggleSchedules}
+                  aria-expanded={schedulesOpen}
+                >
+                  <BookOpen size={12} />
+                  <span>{schedulesOpen ? 'Hide Schedules A & B' : 'Preview Rule 4.06.1 Schedules A & B'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="link-btn link-btn--small"
+                  onClick={() => void loadCitations()}
+                  aria-label="Refresh citations"
+                >
+                  <RefreshCw size={12} />
+                </button>
+              </div>
             </div>
+
+            {schedulesOpen && (
+              <div className="panel-card p-3 space-y-2.5 text-xs" data-testid="schedules-preview-panel">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--wb-ink)]">
+                    Rule 4.06.1 Schedules A &amp; B (Verified Only)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {schedulesData && (
+                      <button
+                        type="button"
+                        className="wb-pill cursor-pointer hover:border-[var(--wb-ink)]"
+                        onClick={() => void copySchedulesMarkdown()}
+                      >
+                        {copiedSchedules ? <Check size={10} /> : <Copy size={10} />}
+                        <span>{copiedSchedules ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="cfg-icon-btn !w-6 !h-6"
+                      disabled={schedulesLoading}
+                      onClick={() => void loadSchedules()}
+                      aria-label="Reload Schedules A & B"
+                      title="Refresh Schedules"
+                    >
+                      <RefreshCw size={11} />
+                    </button>
+                  </div>
+                </div>
+
+                {schedulesLoading ? (
+                  <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                    Building Rule 4.06.1 Schedules A &amp; B from verified matter citations…
+                  </div>
+                ) : schedulesError ? (
+                  <div className="cfg-error text-xs">{schedulesError}</div>
+                ) : schedulesData ? (
+                  <div className="space-y-3">
+                    {typeof schedulesData.excludedUnverifiedCount === 'number' &&
+                      schedulesData.excludedUnverifiedCount > 0 && (
+                        <div className="rounded-md bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] px-2 py-1 text-[11px]">
+                          Excluded {schedulesData.excludedUnverifiedCount} unverified citation(s) — only
+                          verified authorities are included in Schedules A &amp; B.
+                        </div>
+                      )}
+
+                    {schedulesData.warnings && schedulesData.warnings.length > 0 && (
+                      <div className="rounded-md bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] px-2 py-1 text-[11px] space-y-0.5">
+                        {schedulesData.warnings.map((w, i) => (
+                          <div key={i}>{w}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Schedule A — Authorities */}
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--wb-ink-muted)]">
+                        Schedule A — List of Authorities ({schedulesData.scheduleA?.length ?? 0})
+                      </div>
+                      {schedulesData.scheduleA && schedulesData.scheduleA.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {schedulesData.scheduleA.map((a, idx) => {
+                            const label =
+                              a.canonicalCitation || a.citation || a.rawCitation || a.caseName || a.title || `Authority ${idx + 1}`;
+                            const isFull = a.verificationDepth === 'full_text';
+                            return (
+                              <div
+                                key={`${label}-${idx}`}
+                                className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] px-2.5 py-1.5 space-y-1"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    {isSafeExternalUrl(a.canliiUrl) ? (
+                                      <a
+                                        href={a.canliiUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 font-medium text-[var(--wb-ok-ink)] hover:underline break-words"
+                                      >
+                                        <span>{label}</span>
+                                        <ExternalLink size={10} className="shrink-0" />
+                                      </a>
+                                    ) : (
+                                      <span className="font-medium text-[var(--wb-ink)] break-words">
+                                        {label}
+                                      </span>
+                                    )}
+                                    {a.caseName && a.caseName !== label && (
+                                      <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                                        {a.caseName}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`wb-pill shrink-0 ${
+                                      isFull ? 'wb-pill--ok' : 'wb-pill--warn'
+                                    }`}
+                                  >
+                                    {a.badge || (isFull ? 'FULL_TEXT' : 'METADATA_ONLY')}
+                                  </span>
+                                </div>
+                                {a.pinpointParagraphs && a.pinpointParagraphs.length > 0 && (
+                                  <div className="text-[10.5px] font-mono text-[var(--wb-ink-subtle)]">
+                                    Pinpoints: {a.pinpointParagraphs.join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : schedulesData.scheduleAMarkdown ? (
+                        <pre className="wb-code-block !max-h-40 whitespace-pre-wrap">
+                          {schedulesData.scheduleAMarkdown}
+                        </pre>
+                      ) : (
+                        <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                          No verified case authorities in Schedule A yet.
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Schedule B — Statutes, Regulations & Rules */}
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--wb-border)]">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--wb-ink-muted)]">
+                        Schedule B — Statutes, Regulations &amp; Rules ({schedulesData.scheduleB?.length ?? 0})
+                      </div>
+                      {schedulesData.scheduleB && schedulesData.scheduleB.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {schedulesData.scheduleB.map((leg, idx) => (
+                            <div
+                              key={`${leg.canonicalCitation || leg.title || idx}`}
+                              className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] px-2.5 py-1.5 space-y-1"
+                            >
+                              <div className="font-medium text-[var(--wb-ink)]">
+                                {leg.title || leg.canonicalCitation || leg.citation}
+                                {leg.section ? ` — ${leg.section}` : ''}
+                              </div>
+                              {leg.text && (
+                                <div className="text-[11px] text-[var(--wb-ink-muted)] whitespace-pre-wrap line-clamp-4">
+                                  {leg.text}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : schedulesData.scheduleBMarkdown ? (
+                        <pre className="wb-code-block !max-h-40 whitespace-pre-wrap">
+                          {schedulesData.scheduleBMarkdown}
+                        </pre>
+                      ) : (
+                        <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                          No verified legislation excerpts in Schedule B yet.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-1 px-1">
               {(
@@ -1360,6 +1862,18 @@ export function LegalDetailsTabs({
             </div>
           </section>
         </div>
+      )}
+
+      {builderOpen && (
+        <FilingBuilderModal
+          matter={matter}
+          workspaceMode={workspaceMode}
+          onClose={() => setBuilderOpen(false)}
+          onAssembled={() => {
+            void loadEvidence();
+            void loadCitations();
+          }}
+        />
       )}
     </div>
   );

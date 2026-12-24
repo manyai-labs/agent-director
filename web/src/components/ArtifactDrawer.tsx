@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { configApi, type FilePreviewResponse } from '../lib/configApi';
+import { legalApi } from '../lib/legalApi';
+import { PdfPageViewer } from './legal/PdfPageViewer';
 import { Markdown } from './Markdown';
 
 interface Props {
@@ -56,6 +58,9 @@ export function ArtifactDrawer({ botId, filePath, onClose }: Props) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isPdfPath = filePath.toLowerCase().endsWith('.pdf');
+  const isPdf = isPdfPath || (data ? String(data.kind) === 'pdf' : false);
+
   useEffect(() => {
     let alive = true;
     setData(null);
@@ -65,13 +70,28 @@ export function ArtifactDrawer({ botId, filePath, onClose }: Props) {
       .then((res) => {
         if (!alive) return;
         setData(res);
-        setMode(res.kind === 'code' ? 'source' : 'preview');
+        const resIsPdf = isPdfPath || String(res.kind) === 'pdf';
+        setMode(resIsPdf ? 'preview' : res.kind === 'code' ? 'source' : 'preview');
       })
       .catch((e) => {
-        if (alive) setError((e as Error).message || 'Could not preview file');
+        if (!alive) return;
+        // For PDF files, allow PdfPageViewer to render via /pdf-info & /pdf-page even if text preview fails
+        if (!isPdfPath) {
+          setError((e as Error).message || 'Could not preview file');
+        }
       });
     return () => { alive = false; };
-  }, [botId, filePath]);
+  }, [botId, filePath, isPdfPath]);
+
+  const fetchWorkspacePdfInfo = useCallback(
+    () => legalApi.workspacePdfInfo(botId, filePath),
+    [botId, filePath],
+  );
+
+  const workspacePdfPageUrl = useCallback(
+    (page: number) => legalApi.workspacePdfPageUrl(botId, filePath, page),
+    [botId, filePath],
+  );
 
   const csvRows = useMemo(() => (data?.kind === 'csv' && data.content ? parseCsvRows(data.content) : []), [data]);
 
@@ -92,7 +112,7 @@ export function ArtifactDrawer({ botId, filePath, onClose }: Props) {
           <div className="text-[11px] text-[var(--wb-ink-subtle)] truncate">{filePath}</div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {data && data.kind !== 'image' && (
+          {data && data.kind !== 'image' && !isPdf && (
             <div className="inline-flex rounded-md border border-[var(--wb-border)] overflow-hidden text-[11px]" role="tablist" aria-label="Artifact view mode">
               <button
                 type="button"
@@ -131,7 +151,15 @@ export function ArtifactDrawer({ botId, filePath, onClose }: Props) {
       </div>
 
       <div className="p-3 overflow-auto max-h-[60vh] text-xs leading-relaxed">
-        {error ? (
+        {isPdf ? (
+          <PdfPageViewer
+            title={data?.name ?? filePath.split('/').pop() ?? filePath}
+            fetchInfo={fetchWorkspacePdfInfo}
+            pageUrl={workspacePdfPageUrl}
+            downloadUrl={data?.rawUrl ? `${data.rawUrl}&download=1` : undefined}
+            maxHeightClass="max-h-[48vh]"
+          />
+        ) : error ? (
           <div className="text-red-600 dark:text-red-400">{error}</div>
         ) : !data ? (
           <div className="text-[var(--wb-ink-subtle)]">Loading artifact…</div>

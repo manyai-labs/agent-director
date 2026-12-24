@@ -1,0 +1,318 @@
+id: ca-qc-cs
+name: Cour supérieure du Québec / Superior Court of Québec — Civil
+short_name: QC CS / QCCS
+country: CA
+province_or_scope: QC
+court_name: COUR SUPÉRIEURE DU QUÉBEC / SUPERIOR COURT OF QUÉBEC
+court_system: Code de procédure civile (CQLR c. C-25.01) / Code of Civil Procedure
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "CQLR c. C-25.01 (Code de procédure civile / Code of Civil Procedure)"
+    url: "https://www.legisquebec.gouv.qc.ca/en/document/cs/C-25.01"
+  - citation: "CQLR c. CCQ-1991 (Code civil du Québec / Civil Code of Québec)"
+    url: "https://www.legisquebec.gouv.qc.ca/en/document/cs/CCQ-1991"
+  - citation: "CQLR c. C-25.01, r. 0.2.1 (Règlement de la Cour supérieure du Québec en matière civile / Regulation of the Superior Court of Québec in civil matters)"
+    url: "https://www.legisquebec.gouv.qc.ca/en/document/cr/C-25.01,%20r.%200.2.1"
+  - citation: "CQLR c. P-39.1 (Act respecting the protection of personal information in the private sector — Law 25 / Loi 25, ss. 12.1 & 17)"
+    url: "https://www.legisquebec.gouv.qc.ca/en/document/cs/P-39.1"
+practice_directions:
+  - title: "Cour supérieure du Québec — Directives de la Cour supérieure (Montréal & Québec)"
+    url: "https://coursuperieureduquebec.ca/en/directives-and-notices/"
+  - title: "Cour supérieure du Québec — Notice regarding Artificial Intelligence / Barreau du Québec Guide pratique sur l'IA générative"
+    url: "https://coursuperieureduquebec.ca/en/"
+  - title: "Greffe numérique judiciaire du Québec (GNJQ) — Digital Court Office E-Filing Standards"
+    url: "https://www.quebec.ca/en/justice-and-civil-status/digital-court-office"
+
+forms:
+  heading:
+    code: "ENTÊTE-CS"
+    title: "En-tête bilingue / Bilingual Style of Cause (COUR SUPÉRIEURE / SUPERIOR COURT)"
+    rule_ref: "C.C.P. art. 99 & Reg. Superior Court in Civil Matters ss. 10-12"
+  notice_of_application:
+    code: "DII"
+    title: "Demande introductive d'instance / Originating Application"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "C.C.P. arts. 141-145"
+  notice_of_motion:
+    code: "DCI"
+    title: "Demande en cours d'instance / Application in the Course of a Proceeding"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "C.C.P. arts. 101-104 & Reg. s. 13"
+  procedural_motion:
+    code: "DCI-GP"
+    title: "Demande de gestion de l'instance / Case Management Application"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "C.C.P. arts. 158-160"
+  affidavit:
+    code: "DSS"
+    title: "Déclaration sous serment / Sworn Statement"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "C.C.P. arts. 105-106 & Reg. s. 14"
+  service_affidavit:
+    code: "SIGN"
+    title: "Preuve de notification / Proof of Notification (Bailiff / Electronic / Sworn)"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "C.C.P. arts. 109-138"
+  factum:
+    code: "PLAN"
+    title: "Plan d'argumentation / Outline of Argument"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "Reg. Superior Court in Civil Matters s. 24 & Local Directives"
+  memo_of_fact_and_law:
+    code: "PLAN"
+    title: "Plan d'argumentation et cahier d'autorités / Outline of Argument & Book of Authorities"
+    heading_code: "ENTÊTE-CS"
+    rule_ref: "Reg. Superior Court in Civil Matters s. 24"
+  backsheet:
+    code: "ENDOS"
+    title: "Endos / Back (Bilingual Court File No., Style of Cause & Counsel / SRL Coordinates)"
+    required: false
+    rule_ref: "Reg. Superior Court in Civil Matters s. 12"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Arial"
+    - "Georgia"
+    - "Tahoma"
+    - "Calibri"
+  forbidden_fonts: []
+  line_spacing: 1.5
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: true
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "Reg. Superior Court in Civil Matters ss. 10-14 (Letter 215.9 x 279.4 mm, >= 12pt readable font, 1.5 or double line spacing, consecutively numbered paragraphs, bilingual EN/FR caption supported)"
+
+limits:
+  factum_motion:
+    max_pages: 10
+    max_words: null
+    leave_override: true
+    rule_ref: "Directive de la Cour supérieure (Plan d'argumentation typically <= 10 pages for practice division motions unless judge orders otherwise)"
+  memo_of_fact_and_law:
+    max_pages: 10
+    max_words: null
+    leave_override: true
+    rule_ref: "Directive de la Cour supérieure (Plan d'argumentation)"
+  notice_of_motion:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "C.C.P. art. 101 (concise factual & legal allegations in numbered paragraphs)"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "C.C.P. art. 105 (Déclaration sous serment limited to personal-knowledge facts)"
+
+pdf_technical:
+  portals:
+    gnjq:
+      name: "Greffe numérique judiciaire du Québec (GNJQ) / Digital Court Office"
+      max_file_mb: 100
+      max_bundle_mb: 100
+      max_pages: 500
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: true
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "sections"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9\\u00C0-\\u017F._ ()'-]+\\.pdf$"
+  naming_example: "500-17-123457-263 - Demande en cours d'instance - Demandeur - 2026-12-24.pdf"
+
+# Base holiday calendar uses ca-fc-court-holidays for zero-code-change compatibility with rulepacks.ts.
+# Quebec-specific statutory non-juridical days (C.C.P. art. 82) are documented below and in every rule note.
+deadlines:
+  calendar: ca-fc-court-holidays
+  exclude_weekends_holidays_under_days: 0
+  all_business_days: false
+  seasonal_recess: null
+  statutory_holidays:
+    - name: "Jour de l'An / New Year's Day"
+      date_rule: "01-01"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Lendemain du Jour de l'An / Day after New Year's Day"
+      date_rule: "01-02"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Vendredi saint / Good Friday"
+      date_rule: "easter-2"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Lundi de Pâques / Easter Monday"
+      date_rule: "easter+1"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Journée nationale des patriotes / National Patriots' Day"
+      date_rule: "monday_before_may_25"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Fête nationale du Québec (Saint-Jean-Baptiste)"
+      date_rule: "06-24"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Fête du Canada / Canada Day"
+      date_rule: "07-01"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Fête du Travail / Labour Day"
+      date_rule: "first_monday_september"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Action de grâce / Thanksgiving Day"
+      date_rule: "second_monday_october"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Veille de Noël / Christmas Eve"
+      date_rule: "12-24"
+      rule_ref: "C.C.P. art. 82(1) (non-juridical court day)"
+    - name: "Noël / Christmas Day"
+      date_rule: "12-25"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Lendemain de Noël / Boxing Day"
+      date_rule: "12-26"
+      rule_ref: "C.C.P. art. 82(1)"
+    - name: "Veille du Jour de l'An / New Year's Eve"
+      date_rule: "12-31"
+      rule_ref: "C.C.P. art. 82(1) (non-juridical court day)"
+  rules:
+    - id: qc_dci_notice_presentation
+      label: "Notifier la Demande en cours d'instance (Avis de présentation) / Notify Application in the Course of a Proceeding"
+      trigger: hearing_date
+      offset_days: 3
+      direction: before
+      day_type: business
+      cutoff_time: "16:30"
+      rule_ref: "C.C.P. art. 101 & art. 82-83"
+      conferral_required: true
+      notes: "Notify at least 3 working days before presentation (10 days for contestation/safeguard where ordered). Check Quebec statutory holidays under C.C.P. art. 82: Saint-Jean-Baptiste (June 24), Journée nationale des patriotes (Monday before May 25), Jan 1-2, Dec 24-26, Dec 31, Good Friday, Easter Monday, July 1, Labour Day, Thanksgiving."
+    - id: qc_dci_filing_greffe
+      label: "Déposer au greffe (GNJQ) la demande, déclaration sous serment et pièces / File Application, Sworn Statement & Exhibits"
+      trigger: hearing_date
+      offset_days: 2
+      direction: before
+      day_type: business
+      cutoff_time: "16:30"
+      rule_ref: "Reg. Superior Court in Civil Matters s. 29 & C.C.P. art. 82"
+      conferral_required: false
+      notes: "File at least 2 working days before presentation (verify Montreal vs Quebec Division practice directives; exclude C.C.P. art. 82 holidays incl. Saint-Jean-Baptiste June 24 & Journée nationale des patriotes)."
+    - id: qc_plan_argumentation
+      label: "Communiquer et déposer le Plan d'argumentation et cahier d'autorités / Serve & File Outline of Argument & Authorities"
+      trigger: hearing_date
+      offset_days: 5
+      direction: before
+      day_type: business
+      cutoff_time: "16:30"
+      rule_ref: "Reg. Superior Court in Civil Matters s. 24 & Local Directives"
+      conferral_required: false
+      notes: "Verify case protocol (protocole de l'instance, C.C.P. art. 148) and division directive; exclude Saint-Jean-Baptiste (June 24), Journée nationale des patriotes, and C.C.P. art. 82 non-juridical days."
+    - id: qc_response_answer
+      label: "Déposer la réponse à la Demande introductive d'instance / File Answer to Originating Application"
+      trigger: service_date
+      offset_days: 15
+      direction: after
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "C.C.P. art. 145 & art. 83"
+      conferral_required: false
+      notes: "15 calendar days from notification of Originating Application (rolls to next juridical day if landing on weekend or C.C.P. art. 82 holiday including Saint-Jean-Baptiste June 24 or Journée nationale des patriotes)."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - ramq_number
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+    - family_identifying_info_art_16
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "C.C.P. arts. 12, 16; Reg. s. 15; Quebec Law 25 (CQLR c. P-39.1, ss. 12.1 & 17)"
+  notes: "QUEBEC LAW 25 COMPLIANCE: (1) Cross-border transfer outside Québec requires a documented Privacy Impact Assessment (PIA / EFVP, Law 25 s. 17) attested in matter metadata before any cloud inference; strict_local is default. (2) Automated-decision notice (Law 25 s. 12.1): disclose whenever any decision affecting an individual is made exclusively through automated processing of personal information (human review is mandatory here). (3) Permanently remove SIN/NAS, RAMQ, bank/card numbers, and protected minor/family identifiers (C.C.P. art. 16) from PDF/DOCX text layers."
+
+citations_and_ai:
+  citation_standard: "quebec-mcgill-lexum-soquij-canlii (neutral regex: \\b(?:19|20)\\d{2}\\s+(?:QCCA|QCCS|QCCQ|SCC|CSC|CanLII)\\s+\\d+\\b)"
+  citation_regex: "\\b(?:19|20)\\d{2}\\s+(?:QCCA|QCCS|QCCQ|SCC|CSC|CanLII)\\s+\\d+\\b"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "Cour supérieure du Québec AI Candour Notice, Code of Professional Conduct of Lawyers (CQLR c. B-1, r. 3.1) & Civil Code of Québec Hallucination Guard"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: |
+      ATTESTATION DE VÉRIFICATION DES AUTORITÉS ET DU CODE CIVIL DU QUÉBEC /
+      VERIFICATION NOTICE — AUTHORITIES & CIVIL CODE OF QUÉBEC
+
+      Every article of the Code civil du Québec (CQLR c. CCQ-1991), Code de procédure civile
+      (CQLR c. C-25.01), and decision cited (QCCA / QCCS / QCCQ / SCC via CanLII, SOQUIJ, or
+      LégisQuébec) must be verified by a human against official primary sources prior to filing.
+      Common-law doctrines from other Canadian provinces MUST NOT be conflated with Québec civil law.
+
+      Date : ________________________       Signature : _______________________________
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "Cour supérieure du Québec Notice on AI, Barreau du Québec Guide pratique sur l'IA générative & Quebec Law 25 s. 12.1 (Automated-Decision Notice)"
+    boilerplate: "Avis de transparence / Candour Warning: Any generative AI drafting assistance used in preparing this proceeding has been independently verified against LégisQuébec (C.c.Q. / C.p.c.), CanLII, and SOQUIJ primary texts. No fabricated Civil Code articles or common-law hallucinations may be filed. Under Quebec Law 25 (s. 12.1), no legal decision or court submission is made exclusively through automated processing; human review and responsibility remain non-delegable."
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: false
+  allow_info_and_belief_on_applications: false
+  strict_personal_knowledge: true
+  hearsay_rule_ref: "C.C.P. art. 105 & C.c.Q. arts. 2843, 2870 (Déclaration sous serment must state precise, personal-knowledge facts; hearsay is inadmissible unless an art. 2870 C.c.Q. exception is established)"
+  forbid_legal_argument_rule_ref: "C.C.P. art. 105 & art. 99 (facts only in sworn statement; legal argument belongs in the Plan d'argumentation)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "C.C.P. arts. 109-138 (Notification by bailiff / huissier for Originating Applications; technological means permitted between represented parties)"
+
+commissioning:
+  draft_watermark: "PROJET NON ASSERMENTÉ / UNSWORN DRAFT — DOIT ÊTRE ASSERMENTÉ DEVANT UN COMMISSAIRE À L'ASSERMENTATION"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    Pièce « {letter} » / Exhibit "{letter}"
+    Mentionnée dans la déclaration sous serment de {deponent_name},
+    affirmée solennellement devant moi à {municipality}, Québec,
+    le _____ jour de ________________ 20____.
+
+    _____________________________________________
+    Commissaire à l'assermentation pour le Québec /
+    Commissioner for Oaths for Québec (#_________)
+  in_person_jurat_template: |
+    AFFIRMÉ SOLENNELLEMENT (OU ASSERMENTÉ) DEVANT MOI /
+    SOLEMNLY AFFIRMED (OR SWORN) BEFORE ME
+    à / at {municipality}, Québec, le / on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    Commissaire à l'assermentation (#___)         {deponent_name}
+    Commissioner for Oaths for Québec
+  remote_commissioning_reg: "Directive du ministère de la Justice du Québec — Assermentation à distance par moyen technologique (Loi sur les tribunaux judiciaires, CQLR c. T-16, art. 214 et suiv.)"
+  remote_jurat_template: |
+    AFFIRMÉ SOLENNELLEMENT À DISTANCE / SOLEMNLY AFFIRMED REMOTELY
+    par / by {deponent_name} situé(e) à / located at {deponent_location},
+    devant moi à / before me at {commissioner_location}, Québec,
+    le / on ________________________, 20____, par moyen technologique audio-vidéo en direct
+    ({video_platform}), après vérification de l'identité conformément aux directives du ministère de la Justice du Québec.
+
+    ____________________________________          ____________________________________
+    Commissaire à l'assermentation (#___)         {deponent_name}
+    Commissioner for Oaths for Québec
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

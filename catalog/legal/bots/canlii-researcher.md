@@ -22,6 +22,8 @@ workspace_modes:
   - lawyer
   - srl
 privacy_default: strict_local
+skill_packs:
+  - canlii-research-noting-up
 ---
 
 # CanLII Researcher

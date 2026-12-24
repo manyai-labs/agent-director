@@ -3,6 +3,7 @@ import type { AvatarColor, AvatarShape, Bot, CatalogBot } from '@shared/types';
 import { BotAvatar, PICKER_SHAPES } from '../../avatar/BotAvatar';
 import { api } from '../../lib/api';
 import { configApi } from '../../lib/configApi';
+import { legalApi, type DeployLegalTeamResult } from '../../lib/legalApi';
 import { COLOR_ORDER, palette } from '../../lib/colors';
 import { useStore } from '../../store';
 import { Icon } from '../Icon';
@@ -50,6 +51,8 @@ export function CreateBotModal() {
   const [dirSyncing, setDirSyncing] = useState(false);
   const [dirNotice, setDirNotice] = useState<string | null>(null);
   const [hiringSlug, setHiringSlug] = useState<string | null>(null);
+  const [deployingTeam, setDeployingTeam] = useState(false);
+  const [teamSummary, setTeamSummary] = useState<DeployLegalTeamResult | null>(null);
 
   const close = useCallback(() => setModal(null), [setModal]);
   const isMarkdownInput = Boolean(
@@ -95,6 +98,34 @@ export function CreateBotModal() {
       setError((e as Error).message);
     } finally {
       setDirSyncing(false);
+    }
+  };
+
+  const deployLegalTeam = async () => {
+    if (deployingTeam) return;
+    setDeployingTeam(true);
+    setError(null);
+    setDirNotice(null);
+    try {
+      const res = await legalApi.deployLegalTeam({
+        includeOllama: true,
+        includeCanlaw: true,
+        createWarRoom: true,
+      });
+      setTeamSummary(res);
+      await useStore.getState().loadBots();
+      const createdCount = res.createdBots?.length ?? 0;
+      const reusedCount = res.reusedBots?.length ?? 0;
+      setDirNotice(
+        res.message ||
+          `Legal Team ready (${createdCount} created, ${reusedCount} reused${
+            res.warRoom ? `, "${res.warRoom.name}" room active` : ''
+          }).`,
+      );
+    } catch (e) {
+      setError((e as Error).message || 'Could not deploy Legal Team.');
+    } finally {
+      setDeployingTeam(false);
     }
   };
 
@@ -213,6 +244,58 @@ export function CreateBotModal() {
               </div>
               {mode === 'directory' ? (
                 <div className="w-full space-y-2.5 text-left">
+                  <div className="rounded-xl border border-[var(--wb-border-strong)] bg-[var(--wb-surface)] p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--wb-ink)]">
+                          Canadian &amp; U.S. Legal AI Team Bundle
+                        </div>
+                        <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                          Deploy all 5 legal specialist bots + skill packs + CanLaw MCP + Local Ollama + Legal War Room in 1 click.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="deploy-legal-team-btn"
+                        className="btn btn--primary btn--sm shrink-0"
+                        disabled={deployingTeam || hiringSlug !== null}
+                        onClick={() => void deployLegalTeam()}
+                      >
+                        {deployingTeam ? 'Deploying…' : 'Deploy 5-Bot Legal Team + War Room'}
+                      </button>
+                    </div>
+                    {teamSummary && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] text-emerald-700 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="font-semibold">
+                            5-Bot Legal Team deployed
+                            {teamSummary.skillsAttached ? ` · ${teamSummary.skillsAttached} skill pack(s) attached` : ''}
+                          </div>
+                          <div className="opacity-90">
+                            {teamSummary.canlaw?.ok ? 'CanLaw MCP active' : 'CanLaw MCP skipped'}
+                            {' · '}
+                            {teamSummary.ollama?.ok
+                              ? `Ollama ready (${teamSummary.ollama.recommendedModel || 'local'})`
+                              : 'Ollama offline'}
+                            {teamSummary.warRoom ? ` · Room: ${teamSummary.warRoom.name}` : ''}
+                          </div>
+                        </div>
+                        {teamSummary.warRoom?.id && (
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--sm text-xs shrink-0"
+                            onClick={() => {
+                              useStore.getState().selectBot(teamSummary.warRoom!.id);
+                              close();
+                            }}
+                          >
+                            Open Legal War Room
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   <div className="flex items-center gap-2">
                     <input
                       className="text-input flex-1 text-xs"

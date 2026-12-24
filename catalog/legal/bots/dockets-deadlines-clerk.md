@@ -14,6 +14,12 @@ workspace_modes:
   - lawyer
   - srl
 privacy_default: strict_local
+skill_packs:
+  - ca-on-civil-motion-factum
+  - ca-on-family-motion
+  - ca-fc-motion-memo
+  - ca-bc-sc-application
+  - ca-ab-kb-application
 ---
 
 # Dockets & Deadlines Clerk

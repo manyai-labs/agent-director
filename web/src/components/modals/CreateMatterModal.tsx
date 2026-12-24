@@ -121,17 +121,18 @@ export function CreateMatterModal({
 
   useEffect(() => {
     if (propJurisdictions?.length) {
-      setJurisdictions(propJurisdictions);
-      return;
+      setJurisdictions((prev) => (propJurisdictions.length >= prev.length ? propJurisdictions : prev));
     }
     let alive = true;
     legalApi
       .listJurisdictions()
       .then((res) => {
-        if (alive && res.jurisdictions?.length) setJurisdictions(res.jurisdictions);
+        if (alive && res.jurisdictions?.length) {
+          setJurisdictions(res.jurisdictions);
+        }
       })
       .catch(() => {
-        // Keep DEFAULT_JURISDICTIONS fallback
+        // Keep DEFAULT_JURISDICTIONS (all 7 rulepacks including ca-qc-cs and us-fed-frcp) fallback
       });
     return () => {
       alive = false;
@@ -154,6 +155,10 @@ export function CreateMatterModal({
       setPrivacyTier('strict_local');
     } else if (nextId === 'ca-fc') {
       setPracticeArea('Federal / Judicial Review');
+    } else if (nextId === 'ca-qc-cs') {
+      setPracticeArea('Civil Litigation');
+    } else if (nextId === 'us-fed-frcp') {
+      setPracticeArea('Civil Litigation');
     }
   };
 
@@ -353,6 +358,9 @@ export function CreateMatterModal({
                 </select>
                 {activeJurisdiction.rulesCitation && (
                   <div className="cfg-field__hint">{activeJurisdiction.rulesCitation}</div>
+                )}
+                {activeJurisdiction.aiPracticeDirection && (
+                  <div className="cfg-field__hint">{activeJurisdiction.aiPracticeDirection}</div>
                 )}
               </div>
 

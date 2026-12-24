@@ -14,6 +14,16 @@ workspace_modes:
   - lawyer
   - srl
 privacy_default: strict_local
+skill_packs:
+  - affidavit-integrity-commissioning
+  - canlii-research-noting-up
+  - ca-on-civil-motion-factum
+  - ca-on-family-motion
+  - ca-fc-motion-memo
+  - ca-bc-sc-application
+  - ca-ab-kb-application
+  - ca-qc-motion
+  - us-fed-motion-brief
 ---
 
 # Filing Compliance Auditor

@@ -10,11 +10,17 @@ import {
   type CourtDocumentSpecInput,
   type CourtDocumentType,
 } from './assembler.js';
+import { assembleMotionRecordBundle, buildRule4061Schedules } from './bundler.js';
 import {
   auditDraftCitationsAndQuotes,
   getMatterCitationByCanonical,
   listMatterCitations,
 } from './citation-gate.js';
+import {
+  loadEvidenceQuarantineReport,
+  safeEvidenceExcerptForAgent,
+  screenHostileEvidence,
+} from './hostile-defense.js';
 import {
   calculateCalendarDate,
   checkVerbatimQuote,
@@ -26,6 +32,8 @@ import {
   ensureMatterDirectories,
   getMatter,
   getMatterEvidence,
+  getMatterFilingCheck,
+  isRestrictedDiscoveryOrigin,
   listMatterDeadlines,
   listMatterEvidence,
   listMatterParties,
@@ -37,6 +45,7 @@ import {
   resolveMatterFilePath,
   saveMatterFilingCheck,
 } from './matters.js';
+import { getExhibitOcrStatus } from './ocr-pipeline.js';
 import {
   computeCourtDeadlines,
   getJurisdictionRulepack,
@@ -829,9 +838,18 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
   {
     name: 'list_matter_evidence',
     description:
-      'List all chain-of-custody evidence exhibits (with SHA-256 digests, exhibit labels, source_origin tags, and OCR paths) and verified citations stored in the active matter.',
+      'List all chain-of-custody evidence exhibits (with SHA-256 digests, exhibit labels, source_origin tags, OCR status, and hostile-evidence quarantine risk level) and verified citations stored in the active matter. Opposing discovery and Crown disclosure excerpts are always sanitized and fenced via safeEvidenceExcerptForAgent.',
     parameters: obj({
       matter_id: { type: 'string', description: 'Optional matter ID (defaults to active matter).' },
+      include_excerpts: {
+        type: 'boolean',
+        description:
+          'When true, include bounded text excerpts from OCR/text exhibits (opposing/Crown exhibits are sanitized and fenced inside <untrusted_data source="opposing_evidence">).',
+      },
+      evidence_id: {
+        type: 'string',
+        description: 'Optional single evidence ID to inspect in detail (returns sanitized/fenced excerpt when OCR/text is available).',
+      },
     }),
     activity: 'working',
     label: 'Listing matter evidence',
@@ -839,13 +857,77 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
       try {
         const matter = resolveScopedMatter(ctx, a?.matter_id);
         if (!matter) return { output: JSON.stringify({ ok: false, error: 'No active matter found.' }) };
-        const evidence = listMatterEvidence(ctx.userId, matter.id);
+        const allEvidence = listMatterEvidence(ctx.userId, matter.id);
+        const targetId = typeof a?.evidence_id === 'string' && a.evidence_id.trim() ? a.evidence_id.trim() : null;
+        const selected = targetId ? allEvidence.filter((e) => e.id === targetId) : allEvidence;
+        const includeExcerpts = Boolean(a?.include_excerpts) || Boolean(targetId);
+
+        const readLocalExcerptText = (ev: (typeof selected)[number]): string | null => {
+          const candidates: string[] = [];
+          if (ev.ocrTextPath) candidates.push(ev.ocrTextPath);
+          candidates.push(`evidence/ocr/${ev.id}.txt`);
+          if (ev.mimeType.startsWith('text/') || /\.(txt|md|csv|json)$/i.test(ev.relPath)) {
+            candidates.push(ev.relPath);
+          }
+          for (const rel of candidates) {
+            try {
+              const abs = resolveMatterFilePath(matter.id, rel);
+              if (!fsSync.existsSync(abs)) continue;
+              const lst = fsSync.lstatSync(abs);
+              if (lst.isSymbolicLink() || !lst.isFile()) continue;
+              return fsSync.readFileSync(abs, 'utf8');
+            } catch {
+              /* ignore */
+            }
+          }
+          return null;
+        };
+
+        const enrichedEvidence = selected.map((ev) => {
+          const ocr = getExhibitOcrStatus(matter.id, ev.id);
+          const quarantine = loadEvidenceQuarantineReport(matter.id, ev.id);
+          const restricted = isRestrictedDiscoveryOrigin(ev.sourceOrigin);
+
+          let safeExcerpt: string | undefined;
+          if (includeExcerpts || (restricted && quarantine && quarantine.riskLevel !== 'clean')) {
+            const rawText = readLocalExcerptText(ev);
+            if (rawText !== null && rawText.trim()) {
+              const limit = targetId ? 6000 : includeExcerpts ? 2000 : 800;
+              safeExcerpt = restricted
+                ? safeEvidenceExcerptForAgent(matter.id, ev.id, rawText, ev.sourceOrigin, limit)
+                : quarantine && quarantine.riskLevel !== 'clean'
+                  ? safeEvidenceExcerptForAgent(matter.id, ev.id, rawText, ev.sourceOrigin, limit)
+                  : rawText.slice(0, limit);
+            }
+          }
+
+          return {
+            ...ev,
+            ocr: {
+              hasOcrText: ocr.hasOcrText,
+              hasSearchablePdf: ocr.hasSearchablePdf,
+              textPath: ocr.textPath,
+              ocrPdfPath: ocr.ocrPdfPath,
+            },
+            quarantine: quarantine
+              ? {
+                  riskLevel: quarantine.riskLevel,
+                  screenedAt: quarantine.screenedAt,
+                  findingCount: quarantine.findings.length,
+                  categories: [...new Set(quarantine.findings.map((f) => f.category))],
+                  strippedZeroWidthCount: quarantine.strippedZeroWidthCount,
+                }
+              : null,
+            ...(safeExcerpt !== undefined ? { safeExcerpt } : {}),
+          };
+        });
+
         const citations = listMatterCitations(matter.id);
         return {
           output: JSON.stringify({
             ok: true,
             matterId: matter.id,
-            evidence,
+            evidence: enrichedEvidence,
             citations: citations.map((c) => ({
               id: c.id,
               canonicalCitation: c.canonicalCitation,
@@ -856,7 +938,7 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
               cachedTextPath: c.cachedTextPath,
             })),
           }),
-          summary: `${evidence.length} exhibit(s), ${citations.length} citation(s)`,
+          summary: `${enrichedEvidence.length} exhibit(s), ${citations.length} citation(s)`,
         };
       } catch (err: any) {
         return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
@@ -1178,6 +1260,263 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
         return {
           output: JSON.stringify({ ok: true, entry }),
           summary: `Logged ${entry.durationMinutes} min`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'build_rule4061_schedules',
+    description:
+      'Generate Ontario Rule 4.06.1 Schedule A (List of Authorities with clickable CanLII URLs and FULL_TEXT vs METADATA_ONLY badges) and Schedule B (Text of Statutes, Regulations and Rules) strictly from verified matter_citations (never includes unverified citations).',
+    parameters: obj({
+      matter_id: { type: 'string', description: 'Optional matter ID (defaults to active matter).' },
+      citation_ids: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional subset of citation IDs or canonical citations to include.',
+      },
+      include_legislation_text: {
+        type: 'boolean',
+        description: 'Include cached statutory/regulatory text in Schedule B (default true).',
+      },
+    }),
+    activity: 'working',
+    label: 'Building Rule 4.06.1 schedules',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx, a?.matter_id);
+        if (!matter) return { output: JSON.stringify({ ok: false, error: 'Active matter is required.' }) };
+        const schedules = buildRule4061Schedules(matter.id, {
+          citationIds: Array.isArray(a?.citation_ids) ? a.citation_ids.map(String) : undefined,
+          includeLegislationText: a?.include_legislation_text !== false,
+        });
+        return {
+          output: JSON.stringify({ ok: true, ...schedules }),
+          summary: `Schedules A (${schedules.scheduleA.length}) & B (${schedules.scheduleB.length})`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'screen_hostile_evidence',
+    description:
+      'Screen an opposing-discovery or Crown-disclosure exhibit (or raw text) for indirect prompt injection, zero-width/Unicode smuggling, white-on-white hidden text, Base64 payloads, and exfiltration cues. Writes a quarantine report and returns a sanitized fenced excerpt.',
+    parameters: obj({
+      matter_id: { type: 'string', description: 'Optional matter ID (defaults to active matter).' },
+      evidence_id: { type: 'string', description: 'Evidence exhibit ID inside the active matter.' },
+      raw_text: { type: 'string', description: 'Optional raw text override to screen (defaults to exhibit OCR/text content).' },
+      source_origin: {
+        type: 'string',
+        description: 'Optional source origin tag (defaults to exhibit source_origin or opposing_discovery_r30_1).',
+      },
+      use_model_pre_pass: {
+        type: 'boolean',
+        description: 'Optionally run zero-tool Quarantined Reader model pre-pass if a privacy-tier-compliant local/ZDR route exists.',
+      },
+    }),
+    activity: 'working',
+    label: 'Screening hostile evidence',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx, a?.matter_id);
+        if (!matter) return { output: JSON.stringify({ ok: false, error: 'Active matter is required.' }) };
+
+        const evidenceId = typeof a?.evidence_id === 'string' && a.evidence_id.trim() ? a.evidence_id.trim() : '';
+        const ev = evidenceId ? getMatterEvidence(matter.id, evidenceId) : null;
+        if (evidenceId && !ev && typeof a?.raw_text !== 'string') {
+          return { output: JSON.stringify({ ok: false, error: `Evidence "${evidenceId}" not found in active matter.` }) };
+        }
+
+        let rawText = typeof a?.raw_text === 'string' ? a.raw_text : '';
+        if (!rawText && ev) {
+          const candidates = [
+            ...(ev.ocrTextPath ? [ev.ocrTextPath] : []),
+            `evidence/ocr/${ev.id}.txt`,
+            ...(ev.mimeType.startsWith('text/') || /\.(txt|md|csv|json)$/i.test(ev.relPath) ? [ev.relPath] : []),
+          ];
+          for (const rel of candidates) {
+            try {
+              const abs = resolveMatterFilePath(matter.id, rel);
+              if (fsSync.existsSync(abs) && fsSync.lstatSync(abs).isFile()) {
+                rawText = fsSync.readFileSync(abs, 'utf8');
+                break;
+              }
+            } catch {
+              /* try next */
+            }
+          }
+        }
+
+        const effectiveEvidenceId = ev?.id || evidenceId || `adhoc_${Date.now()}`;
+        const sourceOrigin =
+          typeof a?.source_origin === 'string' && a.source_origin.trim()
+            ? a.source_origin.trim()
+            : (ev?.sourceOrigin ?? 'opposing_discovery_r30_1');
+
+        const report = await screenHostileEvidence({
+          userId: ctx.userId,
+          matterId: matter.id,
+          evidenceId: effectiveEvidenceId,
+          sourceOrigin,
+          rawText,
+          botId: ctx.botId,
+          useModelPrePass: Boolean(a?.use_model_pre_pass),
+        });
+
+        return {
+          output: JSON.stringify({ ok: true, report }),
+          summary: `Quarantine: ${report.riskLevel.toUpperCase()} (${report.findings.length} finding(s))`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'bundle_motion_record',
+    description:
+      'Assemble a complete multi-tab court Motion Record & Book of Authorities in archival PDF/A-2b with Table of Contents, clickable TOC links, Level-1 bookmarks, Exhibit Cover Endorsements, optional Rule 4.06.1 Schedules A & B, optional Backsheet, automatic volume splitting, and offline Pre-Filing validation (posts a FilingCheckCard for mandatory human attestation).',
+    parameters: obj(
+      {
+        matter_id: { type: 'string', description: 'Optional matter ID (defaults to active matter).' },
+        title: { type: 'string', description: 'Title of the Motion Record or Application Record.' },
+        jurisdiction: { type: 'string', description: 'Optional jurisdiction rulepack ID (defaults to active matter jurisdiction).' },
+        items: {
+          type: 'array',
+          description: 'Ordered tabs to include in the bundle (each specifying tab_label and one of filing_check_id, evidence_id, pdf_path, or spec).',
+          items: {
+            type: 'object',
+            properties: {
+              tab_label: { type: 'string' },
+              tabLabel: { type: 'string' },
+              evidence_id: { type: 'string' },
+              evidenceId: { type: 'string' },
+              exhibit_letter: { type: 'string' },
+              exhibitLetter: { type: 'string' },
+              filing_check_id: { type: 'string' },
+              filingCheckId: { type: 'string' },
+              pdf_path: { type: 'string' },
+              pdfPath: { type: 'string' },
+              spec: { type: 'object' },
+            },
+          },
+        },
+        include_schedules: { type: 'boolean', description: 'Append Rule 4.06.1 Schedule A & B from verified citations.' },
+        include_backsheet: { type: 'boolean', description: 'Append court backsheet (e.g., Form 4C) (default true).' },
+        citation_ids: { type: 'array', items: { type: 'string' }, description: 'Optional subset of citation IDs for schedules.' },
+        volume_cap_pages: { type: 'number', description: 'Optional max pages per volume override.' },
+        volume_cap_mb: { type: 'number', description: 'Optional max MB per volume override.' },
+        deponent_name: { type: 'string', description: 'Optional deponent name for Exhibit Cover Endorsement pages.' },
+      },
+      ['title', 'items'],
+    ),
+    activity: 'drafting_file',
+    label: 'Bundling motion record',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx, a?.matter_id);
+        if (!matter) return { output: JSON.stringify({ ok: false, error: 'Active matter is required.' }) };
+
+        const rawItems = Array.isArray(a?.items) ? a.items : [];
+        if (!rawItems.length) {
+          return { output: JSON.stringify({ ok: false, error: 'Provide at least one tab item in `items`.' }) };
+        }
+
+        const resolvedItems = rawItems.map((rawItem: any, idx: number) => {
+          const tabLabel = String(rawItem?.tab_label ?? rawItem?.tabLabel ?? `Tab ${idx + 1}`).trim();
+          const exhibitLetter =
+            typeof (rawItem?.exhibit_letter ?? rawItem?.exhibitLetter) === 'string'
+              ? String(rawItem.exhibit_letter ?? rawItem.exhibitLetter).trim()
+              : undefined;
+          const rawPdfPath = rawItem?.pdf_path ?? rawItem?.pdfPath;
+          const filingCheckId = rawItem?.filing_check_id ?? rawItem?.filingCheckId;
+          const evidenceId = rawItem?.evidence_id ?? rawItem?.evidenceId;
+
+          if (typeof rawPdfPath === 'string' && rawPdfPath.trim()) {
+            const p = rawPdfPath.trim();
+            if (path.isAbsolute(p)) {
+              throw new Error('Absolute pdf_path values are forbidden; use matter-relative paths.');
+            }
+            return {
+              tabLabel,
+              pdfPath: resolveMatterFilePath(matter.id, p),
+              ...(exhibitLetter ? { exhibitLetter } : {}),
+            };
+          }
+          if (typeof filingCheckId === 'string' && filingCheckId.trim()) {
+            const fc = getMatterFilingCheck(matter.id, filingCheckId.trim());
+            if (!fc) throw new Error(`Filing check "${filingCheckId}" not found in active matter.`);
+            const arts = extractArtifactsMeta(fc);
+            const rel = arts.filingPdfRelPath ?? (fc.artifactPath?.toLowerCase().endsWith('.pdf') ? fc.artifactPath : null);
+            if (!rel) throw new Error(`Filing check "${filingCheckId}" has no PDF artifact.`);
+            return {
+              tabLabel,
+              pdfPath: resolveMatterFilePath(matter.id, rel),
+              ...(exhibitLetter ? { exhibitLetter } : {}),
+            };
+          }
+          if (rawItem?.spec && typeof rawItem.spec === 'object') {
+            return {
+              tabLabel,
+              spec: normalizeCourtSpecForMatter(rawItem.spec, matter),
+              ...(exhibitLetter ? { exhibitLetter } : {}),
+            };
+          }
+          return {
+            tabLabel,
+            ...(typeof evidenceId === 'string' && evidenceId.trim() ? { evidenceId: evidenceId.trim() } : {}),
+            ...(exhibitLetter ? { exhibitLetter } : {}),
+          };
+        });
+
+        const res = await assembleMotionRecordBundle({
+          userId: ctx.userId,
+          matterId: matter.id,
+          title: String(a.title).trim(),
+          jurisdiction:
+            typeof a?.jurisdiction === 'string' && a.jurisdiction.trim() ? a.jurisdiction.trim() : matter.jurisdiction,
+          items: resolvedItems,
+          includeSchedules: Boolean(a?.include_schedules),
+          includeBacksheet: a?.include_backsheet !== false,
+          citationIds: Array.isArray(a?.citation_ids) ? a.citation_ids.map(String) : undefined,
+          volumeCapPages: typeof a?.volume_cap_pages === 'number' ? a.volume_cap_pages : undefined,
+          volumeCapMb: typeof a?.volume_cap_mb === 'number' ? a.volume_cap_mb : undefined,
+          deponentName: typeof a?.deponent_name === 'string' ? a.deponent_name.trim() : undefined,
+        });
+
+        const warnings = res.validation.metadataOnlyAuthorities.map((m) => `${m.citation}: ${m.actionRequired}`);
+        postFilingCheckCardToBot(ctx.botId, ctx.userId, res.filingCheck, warnings);
+
+        return {
+          output: JSON.stringify({
+            ok: true,
+            filingCheckId: res.filingCheckId,
+            verdict: res.filingCheck.verdict,
+            totalPages: res.totalPages,
+            volumes: res.volumes.map((v) => ({
+              volumeNumber: v.volumeNumber,
+              totalVolumes: v.totalVolumes,
+              relPath: v.relPath,
+              pageCount: v.pageCount,
+              byteSize: v.byteSize,
+              isPdfA: v.isPdfA,
+            })),
+            bookmarks: res.bookmarks,
+            schedulesCount: res.schedules
+              ? {
+                  scheduleA: res.schedules.scheduleA.length,
+                  scheduleB: res.schedules.scheduleB.length,
+                  excludedUnverified: res.schedules.excludedUnverifiedCount,
+                }
+              : null,
+            warnings: res.warnings,
+            note: 'FilingCheckCard posted to transcript. Human review & attestation is mandatory before export.',
+          }),
+          summary: `Bundled ${res.volumes.length} vol(s), ${res.totalPages} pp (${res.filingCheck.verdict.toUpperCase()})`,
         };
       } catch (err: any) {
         return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };

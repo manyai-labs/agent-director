@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { db, now } from '../db.js';
 import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
@@ -11,6 +12,7 @@ import { recordAudit } from '../policy/broker.js';
 import { buildVerifiedReceiptMarkdown, computeBotScorecard, runShadowReplayEval, type ShadowReplayReport } from '../runtime/eval-twin.js';
 import { appendRow, describeCron, getBot, getBotRow } from '../store.js';
 import type { Bot, CatalogBot, CatalogFeedbackRecord, CatalogUpdateCheck } from '../types.js';
+import { DEFAULT_LEGAL_BOT_SKILL_PACKS, loadLegalSkillPacks } from './legal-skills.js';
 import {
   catalogTemplateVersion,
   compileMarkdownToBlueprint,
@@ -122,34 +124,205 @@ const BUILTIN_STARTER_BOTS: BuiltinTemplate[] = [
 ];
 
 const LEGAL_CATALOG_BOTS_DIR = path.resolve(
-  new URL('../../../catalog/legal/bots', import.meta.url).pathname,
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../catalog/legal/bots',
 );
 
-function seedLegalCatalogBots(stmt: { run: (...params: unknown[]) => unknown }, ts: number) {
-  if (!fs.existsSync(LEGAL_CATALOG_BOTS_DIR)) return;
+let legalCatalogSyncedInProcess = false;
+
+/**
+ * Extract `skill_packs` slugs declared in a bot template's YAML frontmatter,
+ * falling back to the canonical legal specialist skill pack mapping when
+ * `sourceSlug` matches one of the 5 built-in legal specialist bots.
+ */
+export function extractSkillPackSlugs(markdown: string, sourceSlug?: string | null): string[] {
+  const { frontmatter } = parseMarkdownWithFrontmatter(markdown);
+  const raw = frontmatter.skill_packs ?? frontmatter.skillPacks;
+  const fromFm: string[] = Array.isArray(raw)
+    ? raw.map((x) => String(x).trim().toLowerCase()).filter(Boolean)
+    : typeof raw === 'string' && raw.trim()
+      ? raw
+          .split(',')
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean)
+      : [];
+
+  const slug = (sourceSlug ?? '').trim().toLowerCase();
+  const candidates =
+    fromFm.length > 0
+      ? fromFm
+      : slug && slug in DEFAULT_LEGAL_BOT_SKILL_PACKS
+        ? [...DEFAULT_LEGAL_BOT_SKILL_PACKS[slug]]
+        : [];
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of candidates) {
+    if (!seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/**
+ * Idempotently attach matching `catalog/legal/skills/<slug>/SKILL.md` packs to a bot,
+ * populating `jurisdiction` and `mode_scope` columns while avoiding duplicate names (case-insensitive).
+ */
+export function attachLegalSkillPacksToBot(
+  botId: string,
+  slugs: readonly string[],
+  opts: { ts?: number; skillsDir?: string } = {},
+): { attached: number; attachedNames: string[]; skippedExisting: number } {
+  const packs = loadLegalSkillPacks(slugs, opts.skillsDir);
+  if (!packs.length) return { attached: 0, attachedNames: [], skippedExisting: 0 };
+
+  const existingNames = new Set(
+    (
+      db.prepare('SELECT lower(name) AS lname FROM skills WHERE bot_id=?').all(botId) as { lname: string }[]
+    ).map((r) => r.lname),
+  );
+
+  const skillCols = new Set(
+    (db.prepare('PRAGMA table_info(skills)').all() as { name: string }[]).map((c) => c.name),
+  );
+  const hasLegalScopeCols = skillCols.has('jurisdiction') && skillCols.has('mode_scope');
+
+  const insertWithScope = hasLegalScopeCols
+    ? db.prepare(
+        'INSERT INTO skills(id,bot_id,name,description,body,version,source,jurisdiction,mode_scope,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?,?,?)',
+      )
+    : null;
+  const insertBasic = db.prepare(
+    'INSERT INTO skills(id,bot_id,name,description,body,version,source,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?)',
+  );
+
+  const ts = opts.ts ?? now();
+  let attached = 0;
+  let skippedExisting = 0;
+  const attachedNames: string[] = [];
+
+  for (const pack of packs) {
+    const key = pack.name.trim().toLowerCase();
+    if (!key) continue;
+    if (existingNames.has(key)) {
+      skippedExisting++;
+      continue;
+    }
+    if (insertWithScope) {
+      insertWithScope.run(
+        newId('skl'),
+        botId,
+        pack.name,
+        pack.description,
+        pack.body,
+        'blueprint',
+        pack.jurisdiction,
+        pack.mode_scope,
+        ts,
+        ts,
+      );
+    } else {
+      insertBasic.run(newId('skl'), botId, pack.name, pack.description, pack.body, 'blueprint', ts, ts);
+    }
+    existingNames.add(key);
+    attached++;
+    attachedNames.push(pack.name);
+  }
+
+  return { attached, attachedNames, skippedExisting };
+}
+
+interface PrecompiledLegalCatalogBot {
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  body: string;
+  frontmatterJson: string;
+  requiredToolsJson: string;
+  requiredMcpJson: string;
+}
+
+function loadPrecompiledLegalCatalogBots(): PrecompiledLegalCatalogBot[] {
+  if (!fs.existsSync(LEGAL_CATALOG_BOTS_DIR)) return [];
   const entries = fs
     .readdirSync(LEGAL_CATALOG_BOTS_DIR)
     .filter((f) => f.endsWith('.md'))
     .sort();
+  const out: PrecompiledLegalCatalogBot[] = [];
   for (const file of entries) {
     const full = path.join(LEGAL_CATALOG_BOTS_DIR, file);
     if (!fs.statSync(full).isFile()) continue;
     const md = fs.readFileSync(full, 'utf8');
     const slug = slugifyName(file.replace(/\.md$/i, ''));
     const compiled = compileMarkdownToBlueprint(md, { slug, category: 'Legal' });
-    stmt.run(
+    const skillPacks =
+      slug in DEFAULT_LEGAL_BOT_SKILL_PACKS
+        ? [...DEFAULT_LEGAL_BOT_SKILL_PACKS[slug]]
+        : extractSkillPackSlugs(md, slug);
+    out.push({
       slug,
-      'legal-builtin',
-      compiled.blueprint.bot.name,
-      compiled.category || 'Legal',
-      compiled.blueprint.bot.description,
-      md.slice(0, 24_000),
-      JSON.stringify({
+      name: compiled.blueprint.bot.name,
+      category: compiled.category || 'Legal',
+      description: compiled.blueprint.bot.description,
+      body: md.slice(0, 24_000),
+      frontmatterJson: JSON.stringify({
         schedule: compiled.schedule,
         max_daily_spend_usd: compiled.maxDailySpendUsd,
+        ...(skillPacks.length ? { skill_packs: skillPacks } : {}),
       }),
-      JSON.stringify(compiled.requiredTools),
-      JSON.stringify(compiled.requiredMcp),
+      requiredToolsJson: JSON.stringify(compiled.requiredTools),
+      requiredMcpJson: JSON.stringify(compiled.requiredMcp),
+    });
+  }
+  return out;
+}
+
+// Precompile the 5 built-in legal templates once at module load so cold searchCatalogBots()
+// never incurs synchronous disk reads or YAML parsing during FTS5 latency-critical calls.
+const PRECOMPILED_LEGAL_CATALOG_BOTS: readonly PrecompiledLegalCatalogBot[] = loadPrecompiledLegalCatalogBots();
+
+function seedLegalCatalogBots(ts: number) {
+  if (!PRECOMPILED_LEGAL_CATALOG_BOTS.length) return;
+  const existingRows = db
+    .prepare("SELECT slug, body FROM catalog_bots WHERE source='legal-builtin'")
+    .all() as { slug: string; body: string }[];
+  if (existingRows.length === PRECOMPILED_LEGAL_CATALOG_BOTS.length) {
+    const bySlug = new Map(existingRows.map((r) => [r.slug, r.body]));
+    const allCurrent = PRECOMPILED_LEGAL_CATALOG_BOTS.every((b) => bySlug.get(b.slug) === b.body);
+    if (allCurrent) return;
+  }
+
+  const upsertLegal = db.prepare(
+    `INSERT INTO catalog_bots(
+       slug, source, name, category, description, body, frontmatter_json,
+       required_tools_json, required_mcp_json, works_count, rating_avg, rating_count,
+       author, source_url, added_at, updated_at, raw_json
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(slug) DO UPDATE SET
+       name=excluded.name,
+       category=excluded.category,
+       description=excluded.description,
+       body=excluded.body,
+       frontmatter_json=excluded.frontmatter_json,
+       required_tools_json=excluded.required_tools_json,
+       required_mcp_json=excluded.required_mcp_json,
+       updated_at=excluded.updated_at
+     WHERE catalog_bots.source='legal-builtin'`,
+  );
+  for (const bot of PRECOMPILED_LEGAL_CATALOG_BOTS) {
+    upsertLegal.run(
+      bot.slug,
+      'legal-builtin',
+      bot.name,
+      bot.category,
+      bot.description,
+      bot.body,
+      bot.frontmatterJson,
+      bot.requiredToolsJson,
+      bot.requiredMcpJson,
       0,
       5.0,
       0,
@@ -176,7 +349,7 @@ export function ensureStarterCatalogSeeded() {
     .prepare("SELECT COUNT(*) AS n FROM catalog_bots WHERE source='legal-builtin'")
     .get() as { n: number };
 
-  if (totalRow.n === 0 || legalRow.n === 0) {
+  if (totalRow.n === 0 || legalRow.n === 0 || !legalCatalogSyncedInProcess) {
     db.transaction(() => {
       if (totalRow.n === 0) {
         for (const b of BUILTIN_STARTER_BOTS) {
@@ -207,8 +380,9 @@ export function ensureStarterCatalogSeeded() {
           );
         }
       }
-      seedLegalCatalogBots(stmt, ts);
+      seedLegalCatalogBots(ts);
     })();
+    legalCatalogSyncedInProcess = true;
   }
 }
 
@@ -662,11 +836,22 @@ export function hireMarkdownBot(
 
   const ts = now();
   let skillsImported = 0;
+  const importedSkillNames = new Set<string>();
   for (const s of compiled.blueprint.skills) {
+    const lowerName = s.name.trim().toLowerCase();
+    if (!lowerName || importedSkillNames.has(lowerName)) continue;
     db.prepare(
       'INSERT INTO skills(id,bot_id,name,description,body,version,source,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?,?)',
     ).run(newId('skl'), bot.id, s.name, s.description, s.content, 'blueprint', ts, ts);
+    importedSkillNames.add(lowerName);
     skillsImported++;
+  }
+
+  // Auto-attach declared `skill_packs: [...]` (or canonical legal specialist skill packs)
+  const skillPackSlugs = extractSkillPackSlugs(markdown, opts.sourceCatalogSlug ?? opts.slug);
+  if (skillPackSlugs.length) {
+    const attached = attachLegalSkillPacksToBot(bot.id, skillPackSlugs, { ts });
+    skillsImported += attached.attached;
   }
 
   let routinesImported = 0;

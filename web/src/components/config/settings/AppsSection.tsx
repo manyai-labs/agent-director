@@ -167,6 +167,34 @@ export function AppsSection() {
     }
   };
 
+  const deployLegalTeam = async () => {
+    if (mcpBusy) return;
+    setMcpBusy('preset:legal-team');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await legalApi.deployLegalTeam({
+        includeOllama: true,
+        includeCanlaw: true,
+        createWarRoom: true,
+      });
+      await useStore.getState().loadBots();
+      const created = res.createdBots?.length ?? 0;
+      const reused = res.reusedBots?.length ?? 0;
+      const warRoomNote = res.warRoom ? ` · "${res.warRoom.name}" room ready` : '';
+      const ollamaNote = res.ollama?.ok ? ` · Ollama (${res.ollama.recommendedModel || 'local'})` : '';
+      setNotice(
+        res.message ||
+          `Deployed 5-Bot Legal Team (${created} created, ${reused} reused${warRoomNote}${ollamaNote}).`,
+      );
+      load();
+    } catch (err) {
+      setError((err as Error).message || 'Could not deploy Legal Team.');
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
   const addCanlawPreset = async () => {
     if (mcpBusy) return;
     setMcpBusy('preset:canlaw');
@@ -341,6 +369,14 @@ export function AppsSection() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="cfg-section__label">External MCP Servers · {mcpServers.length}</div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              className="cfg-btn cfg-btn--secondary text-xs"
+              disabled={mcpBusy !== null}
+              onClick={deployLegalTeam}
+            >
+              {mcpBusy === 'preset:legal-team' ? 'Deploying…' : 'Deploy 5-Bot Legal Team + War Room'}
+            </button>
             {!mcpServers.some((s) => s.slug === 'canlaw') && (
               <button
                 type="button"

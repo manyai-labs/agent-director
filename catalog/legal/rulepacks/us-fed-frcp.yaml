@@ -1,0 +1,332 @@
+id: us-fed-frcp
+name: United States Federal District & Appellate Courts (FRCP / FRAP / CM-ECF)
+short_name: US Federal (FRCP/FRAP)
+country: US
+province_or_scope: US-FED
+court_name: UNITED STATES DISTRICT COURT
+court_system: Federal Rules of Civil Procedure (FRCP) & Federal Rules of Appellate Procedure (FRAP)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "Federal Rules of Civil Procedure (FRCP — Rules 5.2, 6, 7(b), 10, 11, 56)"
+    url: "https://www.uscourts.gov/rules-policies/current-rules-practice-procedure/federal-rules-civil-procedure"
+  - citation: "Federal Rules of Appellate Procedure (FRAP — Rules 26, 27, 28, 32 & Form 6 Certificate of Compliance)"
+    url: "https://www.uscourts.gov/rules-policies/current-rules-practice-procedure/federal-rules-appellate-procedure"
+  - citation: "28 U.S.C. § 1746 (Unsworn Declarations Under Penalty of Perjury)"
+    url: "https://uscode.house.gov/view.xhtml?req=granuleid:USC-prelim-title28-section1746&num=0&edition=prelim"
+  - citation: "ABA Formal Opinion 512 (Generative Artificial Intelligence Tools, July 29, 2024)"
+    url: "https://www.americanbar.org/news/abanews/publications/youraba/2024/july-2024/aba-formal-opinion-512/"
+practice_directions:
+  - title: "CM/ECF NextGen Electronic Filing Technical Standards & PDF/A Requirements"
+    url: "https://pacer.uscourts.gov/file-case/court-cmecf-lookup"
+  - title: "FRAP Form 6 — Certificate of Compliance With Type-Volume Limit (FRAP 32(g))"
+    url: "https://www.uscourts.gov/rules-policies/current-rules-practice-procedure/federal-rules-appellate-procedure"
+
+forms:
+  heading:
+    code: "FRCP-10"
+    title: "Caption of Pleadings and Motions (FRCP 10(a))"
+    rule_ref: "FRCP 10(a) & 7(b)(2)"
+  notice_of_motion:
+    code: "FRCP-7B"
+    title: "Notice of Motion and Motion"
+    heading_code: "FRCP-10"
+    rule_ref: "FRCP 7(b)(1)"
+  notice_of_application:
+    code: "FRCP-7B"
+    title: "Motion / Application for Order"
+    heading_code: "FRCP-10"
+    rule_ref: "FRCP 7(b)(1)"
+  application_response:
+    code: "OPP"
+    title: "Memorandum of Law in Opposition to Motion"
+    heading_code: "FRCP-10"
+    rule_ref: "FRCP 7(b) & Local Civil Rules"
+  procedural_motion:
+    code: "FRCP-7B-PROC"
+    title: "Procedural / Administrative Motion"
+    heading_code: "FRCP-10"
+    rule_ref: "FRCP 7(b) & FRAP 27"
+  affidavit:
+    code: "28USC1746"
+    title: "Declaration Under Penalty of Perjury (28 U.S.C. § 1746)"
+    heading_code: "FRCP-10"
+    rule_ref: "28 U.S.C. § 1746 & FRCP 56(c)(4)"
+  service_affidavit:
+    code: "FRCP-5D"
+    title: "Certificate of Service"
+    heading_code: "FRCP-10"
+    rule_ref: "FRCP 5(d)(1)(B) & FRAP 25(d)"
+  factum:
+    code: "MEMO-LAW"
+    title: "Memorandum of Law"
+    heading_code: "FRCP-10"
+    rule_ref: "FRCP 7(b), Local Civil Rules & FRAP 32(a) (incl. FRAP Form 6 Certificate of Compliance)"
+  memo_of_fact_and_law:
+    code: "MEMO-LAW"
+    title: "Memorandum of Law / Appellate Brief"
+    heading_code: "FRCP-10"
+    rule_ref: "FRAP 32(a) & FRAP Form 6"
+  confirmation:
+    code: "FRAP-FORM-6"
+    title: "Certificate of Compliance With Type-Volume Limit (FRAP Form 6)"
+    heading_code: "FRCP-10"
+    rule_ref: "FRAP 32(g)(1) & FRAP Form 6"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Century Schoolbook"
+    - "Georgia"
+    - "Garamond"
+    - "Arial"
+    - "Calibri"
+  forbidden_fonts: []
+  line_spacing: 2.0
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: true
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "FRAP 32(a)(4)-(6) & District Local Civil Rules (Letter 8.5 x 11 in, 1-inch / 25.4 mm margins all sides, double-spaced, >= 12pt District / >= 14pt proportional font on appeal under FRAP 32(a)(5))"
+
+limits:
+  factum_motion:
+    max_pages: 25
+    max_words: 13000
+    leave_override: true
+    rule_ref: "District Local Civil Rules (standard 25-page Memorandum of Law cap) / FRAP 32(a)(7)(B) (13,000-word principal brief cap + FRAP Form 6)"
+  memo_of_fact_and_law:
+    max_pages: 25
+    max_words: 13000
+    leave_override: true
+    rule_ref: "District Local Civil Rules (25pp) / FRAP 32(a)(7)(B) (13,000 words + FRAP Form 6)"
+  factum_appeal:
+    max_pages: 30
+    max_words: 13000
+    leave_override: true
+    rule_ref: "FRAP 32(a)(7)(A)-(B) (30-page safe harbor or 13,000 words with FRAP Form 6 Certificate of Compliance; reply briefs 15pp / 6,500 words)"
+  notice_of_motion:
+    max_pages: 25
+    max_words: 5200
+    leave_override: true
+    rule_ref: "FRCP 7(b) / FRAP 27(d)(2) (appellate motions capped at 5,200 words / 20 pages)"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "28 U.S.C. § 1746 & FRCP 56(c)(4)"
+
+pdf_technical:
+  portals:
+    cm_ecf:
+      name: "CM/ECF NextGen (PACER / US Federal Courts)"
+      max_file_mb: 35
+      max_bundle_mb: 35
+      max_pages: 500
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: true
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "sections"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9._ ()'-]+\\.pdf$"
+  naming_example: "1-26-cv-01234 - Memorandum of Law in Support of Motion - Plaintiff - 2026-12-24.pdf"
+
+# Base holiday calendar uses ca-fc-court-holidays for zero-code-change compatibility with rulepacks.ts.
+# All 11 US Federal Holidays under FRCP 6(a)(6) / FRAP 26(a)(6) are enumerated below and in every rule note.
+deadlines:
+  calendar: ca-fc-court-holidays
+  exclude_weekends_holidays_under_days: 0
+  all_business_days: false
+  seasonal_recess: null
+  us_federal_holidays:
+    - name: "New Year's Day"
+      date_rule: "01-01"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Birthday of Martin Luther King, Jr."
+      date_rule: "third_monday_january"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Washington's Birthday (Presidents' Day)"
+      date_rule: "third_monday_february"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Memorial Day"
+      date_rule: "last_monday_may"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Juneteenth National Independence Day"
+      date_rule: "06-19"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Independence Day"
+      date_rule: "07-04"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Labor Day"
+      date_rule: "first_monday_september"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Columbus Day"
+      date_rule: "second_monday_october"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Veterans Day"
+      date_rule: "11-11"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Thanksgiving Day"
+      date_rule: "fourth_thursday_november"
+      rule_ref: "FRCP 6(a)(6)(A)"
+    - name: "Christmas Day"
+      date_rule: "12-25"
+      rule_ref: "FRCP 6(a)(6)(A)"
+  rules:
+    - id: us_frcp_6c_motion_notice
+      label: "Serve Written Motion, Supporting Declarations & Notice of Hearing"
+      trigger: hearing_date
+      offset_days: 14
+      direction: before
+      day_type: calendar
+      cutoff_time: "23:59"
+      rule_ref: "FRCP 6(c)(1) & FRCP 6(a) (days-are-days; rolls over weekends/US federal holidays)"
+      conferral_required: true
+      notes: "Serve at least 14 days before hearing (many Local Rules require 21-35 days + pre-motion meet-and-confer). Verify against US Federal Holidays (FRCP 6(a)(6)): New Year's Day, MLK Jr. Day, Washington's Birthday, Memorial Day, Juneteenth (June 19), Independence Day (July 4), Labor Day, Columbus Day, Veterans Day, Thanksgiving, Christmas, plus state holidays of the district."
+    - id: us_frcp_opposition_brief
+      label: "File and Serve Opposition Memorandum of Law & Declarations"
+      trigger: service_date
+      offset_days: 14
+      direction: after
+      day_type: calendar
+      cutoff_time: "23:59"
+      rule_ref: "FRCP 6(a) & Local Civil Rules (typical 14-21 calendar days from motion service)"
+      conferral_required: false
+      notes: "Confirm district Local Rule (14 or 21 days); FRCP 6(d) adds 3 days only for non-electronic service (mail/leaving with clerk), NOT CM/ECF electronic service. Verify US Federal Holidays (FRCP 6(a)(6))."
+    - id: us_frcp_reply_brief
+      label: "File and Serve Reply Memorandum of Law"
+      trigger: response_service_date
+      offset_days: 7
+      direction: after
+      day_type: calendar
+      cutoff_time: "23:59"
+      rule_ref: "FRCP 6(a) & Local Civil Rules (typical 7 calendar days after opposition)"
+      conferral_required: false
+      notes: "7 calendar days after service of opposition (or per judge's scheduling order); verify US Federal Holidays (FRCP 6(a)(6)) — rolls to next court business day if landing on weekend or federal holiday."
+    - id: us_frcp_6c2_opposing_affidavits
+      label: "Serve Opposing Declarations / Affidavits Before Hearing"
+      trigger: hearing_date
+      offset_days: 7
+      direction: before
+      day_type: calendar
+      cutoff_time: "23:59"
+      rule_ref: "FRCP 6(c)(2)"
+      conferral_required: false
+      notes: "Opposing declarations must be served at least 7 days before the hearing unless the court permits otherwise. Verify US Federal Holidays (FRCP 6(a)(6))."
+
+redaction:
+  mandatory_before_filing:
+    - ssn_keep_last_4_only
+    - taxpayer_id_keep_last_4_only
+    - dob_year_only
+    - minor_initials_only
+    - financial_account_keep_last_4_only
+    - sin
+    - bank_account
+    - credit_card
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "FRCP 5.2(a) & FRAP 25(a)(5) (Mandatory Privacy Protection for Filings Made with the Court)"
+  notes: "FRCP 5.2(a) MANDATORY REDACTION: Unless the court orders otherwise, any electronic or paper filing may include ONLY: (1) the last four digits of a Social Security Number or Taxpayer-Identification Number; (2) the year of an individual's birth (NEVER full month/day); (3) a minor's initials (NEVER full name); and (4) the last four digits of a financial-account number. Permanently strip from PDF/DOCX text streams — NEVER draw black boxes over live text."
+
+citations_and_ai:
+  citation_standard: "us-bluebook-21st (U.S., F.3d, F.4th, F. Supp. 3d, S. Ct., U.S.C., C.F.R.)"
+  citation_regex: "\\b\\d{1,4}\\s+(?:U\\.S\\.|S\\.\\s*Ct\\.|L\\.\\s*Ed\\.\\s*2d|F\\.(?:2d|3d|4th)|F\\.\\s*Supp\\.(?:\\s*2d|\\s*3d)?|F\\.\\s*App['’]x)\\s+\\d{1,5}\\b"
+  require_canlii_hyperlinks: false
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "FRAP 32(g) / FRAP Form 6 Certificate of Compliance, FRCP 11(b), & ABA Formal Opinion 512"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: |
+      CERTIFICATE OF COMPLIANCE WITH TYPE-VOLUME LIMIT (FRAP FORM 6 / FRAP 32(g))
+      AND STANDING ORDER AI & FRCP 11(b) VERIFICATION CERTIFICATION (ABA FORMAL OPINION 512)
+
+      1. This document complies with the word/page limit of FRAP 32(a)(7)(B) / Local Civil Rules
+         because, excluding the parts exempted by FRAP 32(f), it contains [____] words (<= 13,000)
+         and complies with the typeface and type-style requirements of FRAP 32(a)(5)-(6)
+         (proportionally spaced serif font, >= 14pt on appeal / >= 12pt in district court).
+      2. Consistent with FRCP 11(b), ABA Formal Opinion 512 (July 29, 2024), and applicable
+         Judicial Standing Orders on Generative Artificial Intelligence, I certify that a licensed
+         human attorney (or pro se filer) has independently verified every legal authority (U.S.,
+         F.3d, F.4th, F. Supp. 3d, U.S.C., C.F.R.), pinpoint page, and verbatim quotation against
+         official court reporters or primary databases (e.g., CourtListener, Westlaw, Lexis, govinfo.gov),
+         and accepts full professional responsibility for every representation herein.
+
+      Date: ________________________        Signature: /s/ _______________________________
+                                            [Attorney Name / Bar Number or Pro Se Litigant]
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "ABA Formal Opinion 512 (July 29, 2024), FRCP 11(b) & Individual Judge Standing Orders on Generative AI (check presiding judge's standing order before filing)"
+    boilerplate: "AI & Rule 11(b) Verification Notice (ABA Formal Opinion 512): Check the presiding judge's and circuit's Standing Orders on Generative AI prior to filing. All case citations (U.S., F.3d, F.4th, F. Supp. 3d), statutory texts, and quotations have been verified by a human against primary reporters to prevent fabricated citations (see Mata v. Avianca, Inc., 678 F. Supp. 3d 443 (S.D.N.Y. 2023))."
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: false
+  allow_info_and_belief_on_applications: false
+  strict_personal_knowledge: true
+  hearsay_rule_ref: "FRCP 56(c)(4) & FRE 602 / 802 (Declarations/affidavits must be made on personal knowledge, set out facts admissible in evidence, and show the declarant is competent to testify)"
+  forbid_legal_argument_rule_ref: "FRCP 56(c)(4) & Local Civil Rules (declarations state admissible facts only; legal argument belongs exclusively in the Memorandum of Law)"
+  prohibit_party_personal_service: true
+  service_rule_ref: "FRCP 4(c)(2) (summons/complaint must be served by non-party >= 18) & FRCP 5(b)/(d) (CM/ECF electronic service for subsequent motions)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — MUST BE REVIEWED AND SIGNED UNDER 28 U.S.C. § 1746 OR SWORN BEFORE NOTARY"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    EXHIBIT {letter}
+    Attached to the Declaration of {deponent_name}
+    Executed under penalty of perjury pursuant to 28 U.S.C. § 1746
+    (Verify FRCP 5.2 redaction before CM/ECF filing)
+  in_person_jurat_template: |
+    DECLARATION UNDER PENALTY OF PERJURY (28 U.S.C. § 1746)
+
+    I declare under penalty of perjury under the laws of the United States of America
+    that the foregoing is true and correct.
+
+    Executed on ________________________, 20____, at {municipality}, {province}.
+
+    ____________________________________
+    {deponent_name}
+    (Signature — leave blank until reviewed and personally executed)
+  remote_commissioning_reg: "28 U.S.C. § 1746(1) (Outside the United States) / 28 U.S.C. § 1746(2) (Within the United States) — No Notary Required"
+  remote_jurat_template: |
+    DECLARATION UNDER PENALTY OF PERJURY (28 U.S.C. § 1746)
+
+    I declare under penalty of perjury under the laws of the United States of America
+    that the foregoing is true and correct.
+
+    Executed on ________________________, 20____, at {deponent_location}
+    (remote execution / electronic review via {video_platform}; original wet-ink
+    signature retention per Local CM/ECF Administrative Procedures).
+
+    ____________________________________
+    {deponent_name}
+    (Signature — leave blank until personally executed)
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

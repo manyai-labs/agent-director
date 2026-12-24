@@ -997,15 +997,52 @@ routines:
     await page.locator('.tasks-view').getByText(/Structured Delegations/i).first().waitFor({ timeout: 3000 });
   });
 
-  await test('Legal AI Workbench UI: Matter & Conflict Wizard, SRL Clickwrap & Persistent Banner, Legal Details Tabs, CanLaw MCP Preset & ZDR Provider Toggles', async () => {
+  await test('Legal AI Workbench UI: 1-Click Legal Team Deploy, 7-Jurisdiction Matter & Conflict Wizard, FilingBuilder + PDF Page Viewer, Schedules A & B, SRL Clickwrap, CanLaw & ZDR', async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
     await page.waitForSelector('main.chat', { timeout: 6000 });
 
-    // 1. Open New Matter modal from Sidebar, select ca-on-scj-civil + strict_local, add parties, run Conflict Check & create
+    // 0. CreateBotModal -> Directory tab -> 1-click Deploy 5-Bot Legal Team + War Room
+    await page.getByRole('button', { name: 'New Bot' }).click();
+    await page.waitForSelector('.create-modal', { timeout: 5000 });
+    await page.locator('.create-modal').getByRole('tab', { name: 'Directory' }).click();
+    const deployBtn = page.locator('[data-testid="deploy-legal-team-btn"]');
+    await deployBtn.waitFor({ timeout: 5000 });
+    const deployRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/api/legal/deploy-team') && r.request().method() === 'POST',
+      { timeout: 25_000 },
+    );
+    await deployBtn.click();
+    const deployResp = await deployRespP;
+    assert.equal(deployResp.status(), 200, `Deploy Legal Team failed with ${deployResp.status()}`);
+    await page.locator('.create-modal').getByText(/5-Bot Legal Team deployed/i).waitFor({ timeout: 10_000 });
+    await page.locator('.create-modal .modal__close').click();
+    await page.waitForSelector('.create-modal', { state: 'detached', timeout: 5000 });
+    // Verify deployed legal specialist bots & War Room appear in the sidebar roster
+    await page.locator('.sidebar').getByText('Legal Director').first().waitFor({ timeout: 5000 });
+    await page.locator('.sidebar').getByText('Legal War Room').first().waitFor({ timeout: 5000 });
+
+    // 1. Open New Matter modal from Sidebar, verify all 7 jurisdictions (incl. ca-qc-cs & us-fed-frcp), select ca-on-scj-civil + strict_local, add parties, run Conflict Check & create
     await page.getByRole('button', { name: 'New Matter', exact: true }).click();
     const matterDialog = page.getByRole('dialog', { name: 'Create New Matter' });
     await matterDialog.waitFor({ timeout: 5000 });
+    const jurOptionValues = await matterDialog
+      .locator('#matter-jurisdiction option')
+      .evaluateAll((opts) => opts.map((o) => o.value));
+    for (const expectedJur of [
+      'ca-on-scj-civil',
+      'ca-on-scj-family',
+      'ca-fc',
+      'ca-bc-sc',
+      'ca-ab-kb',
+      'ca-qc-cs',
+      'us-fed-frcp',
+    ]) {
+      assert.ok(
+        jurOptionValues.includes(expectedJur),
+        `CreateMatterModal jurisdiction dropdown missing ${expectedJur}: ${jurOptionValues.join(', ')}`,
+      );
+    }
     await matterDialog.locator('#matter-title').fill('Smith v. Acme — Motion for Summary Judgment');
     await matterDialog.locator('#matter-jurisdiction').selectOption('ca-on-scj-civil');
     await matterDialog.getByRole('radio', { name: /Strict Local/i }).click();
@@ -1043,10 +1080,68 @@ routines:
       'DetailsPanel must preserve role="tablist" count === 1 even when Legal tab is active',
     );
 
+    // 2a. Open FilingBuilderModal -> assemble Form 37A Notice of Motion -> verify inline <PdfPageViewer /> + <FilingCheckCard />
+    await page.locator('[data-testid="open-filing-builder-btn"]').click();
+    const builderModal = page.locator('[data-testid="filing-builder-modal"]');
+    await builderModal.waitFor({ timeout: 5000 });
+    await builderModal.getByText(/Loading matter parties/i).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+
+    const form37Val = await builderModal.locator('#fb-form-code option').evaluateAll((opts) => {
+      const m = opts.find((o) => o.value.startsWith('37A::') || /37A/i.test(o.textContent || ''));
+      return m ? m.value : '';
+    });
+    assert.ok(form37Val, 'Form 37A Notice of Motion must be available in Ontario Civil rulepack');
+    await builderModal.locator('#fb-form-code').selectOption(form37Val);
+    await builderModal.locator('#fb-court-file').fill('CV-26-00099999-0000');
+    await builderModal
+      .getByLabel('Paragraph 1 text')
+      .fill('The moving party requests an order scheduling a case conference and setting a timetable for documentary production.');
+
+    const assembleRespP = page.waitForResponse(
+      (r) => r.url().includes('/api/legal/matters/') && r.url().endsWith('/assemble') && r.request().method() === 'POST',
+      { timeout: 25_000 },
+    );
+    await builderModal.locator('[data-testid="assemble-single-doc-btn"]').click();
+    const assembleStatus = (await assembleRespP).status();
+    assert.ok(assembleStatus === 200 || assembleStatus === 201, `Assemble Form 37A failed with ${assembleStatus}`);
+
+    const pdfViewer = builderModal.locator('[data-testid="pdf-page-viewer"]');
+    await pdfViewer.waitFor({ timeout: 10_000 });
+    await pdfViewer.getByText(/Page 1 \/ \d+/).waitFor({ timeout: 15_000 });
+    const pdfImg = pdfViewer.locator('img').first();
+    await pdfImg.waitFor({ state: 'visible', timeout: 15_000 });
+    const pdfImgStats = await pdfImg.evaluate((el) => ({
+      complete: el.complete,
+      naturalWidth: el.naturalWidth,
+      naturalHeight: el.naturalHeight,
+    }));
+    assert.ok(
+      pdfImgStats.complete && pdfImgStats.naturalWidth > 0 && pdfImgStats.naturalHeight > 0,
+      `Inline PdfPageViewer <img> must render valid PNG bytes, got ${JSON.stringify(pdfImgStats)}`,
+    );
+
+    await builderModal.getByText(/Layer 3 · Mandatory Human Review/i).waitFor({ timeout: 5000 });
+    await builderModal.getByText(/I have personally reviewed this document/i).waitFor({ timeout: 5000 });
+    await builderModal.locator('input[type="checkbox"]').first().waitFor({ timeout: 5000 });
+    await builderModal.getByRole('button', { name: 'Done', exact: true }).click();
+    await builderModal.waitFor({ state: 'detached', timeout: 5000 });
+
+    // 2b. Legal sub-tabs: Evidence, Citations + Preview Rule 4.06.1 Schedules A & B, Deadlines, Time Log
     const legalSections = page.locator('.details [aria-label="Matter legal sections"]');
     await legalSections.getByRole('button', { name: /^Evidence/i }).waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Citations/i }).click();
     await page.locator('.details').getByText('Verified Authorities').waitFor({ timeout: 3000 });
+
+    const schedulesRespP = page.waitForResponse(
+      (r) => r.url().includes('/api/legal/matters/') && r.url().endsWith('/schedules') && r.request().method() === 'GET',
+    );
+    await page.locator('[data-testid="preview-schedules-btn"]').click();
+    assert.equal((await schedulesRespP).status(), 200, 'Schedules A & B endpoint must return 200');
+    const schedPanel = page.locator('[data-testid="schedules-preview-panel"]');
+    await schedPanel.waitFor({ timeout: 5000 });
+    await schedPanel.getByText(/Schedule A — List of Authorities/i).waitFor({ timeout: 3000 });
+    await schedPanel.getByText(/Schedule B — Statutes, Regulations & Rules/i).waitFor({ timeout: 3000 });
+
     await legalSections.getByRole('button', { name: /^Deadlines/i }).click();
     await page.locator('.details').getByText('Deterministic Deadline Calculator').waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Time Log/i }).click();

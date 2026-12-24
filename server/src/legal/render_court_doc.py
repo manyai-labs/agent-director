@@ -1263,7 +1263,7 @@ def try_upgrade_pdfa2b(raw_pdf_path: str, final_pdf_path: str, title: str) -> st
 
     with tempfile.TemporaryDirectory(prefix="court-pdfa-") as td:
         pdfa_def = os.path.join(td, "PDFA_def.ps")
-        safe_title = re.sub(r"[()\\]", "", title)[:120]
+        safe_title = pdf_escape_bytes(to_winansi_bytes(str(title or "")[:120])).decode("ascii")
         pdfa_ps = f"""%!
 /ICCProfile ({icc_path}) def
 [/_objdef {{icc_PDFA}} /type /stream /OBJ pdfmark

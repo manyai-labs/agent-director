@@ -74,12 +74,15 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'legal_cite_check',
   'legal_redact_scan',
   'legal_quote_check',
+  'build_rule4061_schedules',
+  'screen_hostile_evidence',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
 export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'save_file',
   'assemble_court_document',
+  'bundle_motion_record',
   'record_time_entry',
   'send_to_bot',
   'post_to_group',

@@ -12,6 +12,8 @@ export type JurisdictionId =
   | 'ca-fc'
   | 'ca-bc-sc'
   | 'ca-ab-kb'
+  | 'ca-qc-cs'
+  | 'us-fed-frcp'
   | (string & {});
 
 export type SourceOrigin =
@@ -99,6 +101,24 @@ export interface PublicationBanInfo {
   note?: string;
 }
 
+export interface EvidenceQuarantineFinding {
+  rule?: string;
+  kind?: string;
+  severity?: 'low' | 'medium' | 'high' | 'critical' | (string & {});
+  message?: string;
+  detail?: string;
+  snippet?: string;
+}
+
+export interface EvidenceQuarantineReport {
+  screenedAt: number;
+  sourceOrigin?: string;
+  riskLevel: 'clean' | 'suspicious' | 'hostile';
+  findings: EvidenceQuarantineFinding[];
+  quarantinedSummary?: string | null;
+  fencedExcerpt?: string | null;
+}
+
 export interface MatterEvidence {
   id: string;
   matterId: string;
@@ -110,9 +130,14 @@ export interface MatterEvidence {
   byteSize: number;
   pageCount: number | null;
   ocrTextPath: string | null;
+  ocrPdfPath?: string | null;
+  ocrPerformed?: boolean;
   sourceOrigin: SourceOrigin;
   publicationBan: PublicationBanInfo | null;
   taintLevel: number;
+  quarantine?: EvidenceQuarantineReport | null;
+  quarantineRiskLevel?: 'clean' | 'suspicious' | 'hostile' | null;
+  quarantineScreenedAt?: number | null;
   createdAt: number;
 }
 
@@ -221,6 +246,13 @@ export interface MatterTimeEntry {
   createdAt: number;
 }
 
+export interface JurisdictionFormSummary {
+  code: string;
+  title: string;
+  ruleRef?: string;
+  maxPages?: number;
+}
+
 export interface JurisdictionSummary {
   id: string;
   name: string;
@@ -232,7 +264,152 @@ export interface JurisdictionSummary {
   dualCopyRequired?: boolean;
   portalName?: string;
   portalUrl?: string;
-  forms?: { code: string; title: string; maxPages?: number }[];
+  forms?: JurisdictionFormSummary[];
+}
+
+export interface DeployLegalTeamInput {
+  includeOllama?: boolean;
+  includeCanlaw?: boolean;
+  createWarRoom?: boolean;
+}
+
+export interface DeployLegalTeamResult {
+  ok: boolean;
+  bots?: {
+    id: string;
+    name: string;
+    slug?: string;
+    avatarShape?: string;
+    avatarColor?: string;
+    kind?: string;
+  }[];
+  createdBots?: string[];
+  reusedBots?: string[];
+  skillsAttached?: number;
+  warRoom?: { id: string; name: string; created?: boolean } | null;
+  canlaw?: {
+    ok?: boolean;
+    created?: boolean;
+    status?: string;
+    toolCount?: number;
+    message?: string;
+  } | null;
+  ollama?: {
+    ok?: boolean;
+    created?: boolean;
+    credentialId?: string;
+    baseUrl?: string;
+    recommendedModel?: string;
+    models?: string[];
+  } | null;
+  error?: string;
+  message?: string;
+}
+
+export interface PdfInfoResponse {
+  pageCount: number;
+  title?: string | null;
+  pdfVersion?: string | null;
+  variant?: string;
+}
+
+export interface EvidenceScreenResult {
+  ok?: boolean;
+  report?: EvidenceQuarantineReport;
+  quarantine?: EvidenceQuarantineReport;
+  screenedAt?: number;
+  sourceOrigin?: string;
+  riskLevel?: 'clean' | 'suspicious' | 'hostile';
+  findings?: EvidenceQuarantineFinding[];
+  quarantinedSummary?: string | null;
+  fencedExcerpt?: string | null;
+}
+
+export interface EvidenceOcrResult {
+  ok?: boolean;
+  ocrPerformed?: boolean;
+  hasTextLayer?: boolean;
+  textPath?: string | null;
+  ocrPdfPath?: string | null;
+  pageCount?: number | null;
+  textChars?: number;
+  warning?: string;
+  evidence?: MatterEvidence;
+}
+
+export interface ScheduleAuthorityItem {
+  citationId?: string;
+  citation?: string;
+  canonicalCitation?: string;
+  rawCitation?: string;
+  caseName?: string;
+  title?: string;
+  court?: string | null;
+  decisionDate?: string | null;
+  canliiUrl?: string | null;
+  pinpointParagraphs?: string[];
+  verificationDepth?: VerificationDepth | (string & {});
+  badge?: string;
+  treatmentStatus?: TreatmentStatus;
+}
+
+export interface ScheduleLegislationItem {
+  citationId?: string;
+  citation?: string;
+  canonicalCitation?: string;
+  title?: string;
+  section?: string;
+  canliiUrl?: string | null;
+  text?: string | null;
+  verificationDepth?: VerificationDepth | (string & {});
+}
+
+export interface Rule4061SchedulesResponse {
+  ok?: boolean;
+  matterId?: string;
+  scheduleA?: ScheduleAuthorityItem[];
+  scheduleB?: ScheduleLegislationItem[];
+  scheduleAMarkdown?: string;
+  scheduleBMarkdown?: string;
+  markdown?: string;
+  warnings?: string[];
+  verifiedCount?: number;
+  excludedUnverifiedCount?: number;
+}
+
+export interface BundleMotionRecordItem {
+  tabLabel: string;
+  evidenceId?: string;
+  exhibitLetter?: string;
+  filingCheckId?: string;
+}
+
+export interface BundleMotionRecordInput {
+  title: string;
+  includeSchedules?: boolean;
+  includeBacksheet?: boolean;
+  items: BundleMotionRecordItem[];
+}
+
+export interface BundledVolumeInfo {
+  volumeNumber: number;
+  totalVolumes: number;
+  path: string;
+  pageCount: number;
+  byteSize: number;
+  isPdfA?: boolean;
+}
+
+export interface BundleMotionRecordResult {
+  ok: boolean;
+  filingCheckId?: string;
+  filingCheck?: MatterFilingCheck;
+  volumes?: BundledVolumeInfo[];
+  totalPages?: number;
+  bookmarks?: { label: string; page: number }[];
+  schedules?: Rule4061SchedulesResponse;
+  validation?: Record<string, unknown>;
+  error?: string;
 }
 
 export interface ConflictCheckMatch {
@@ -370,6 +547,14 @@ export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
     dualCopyRequired: false,
     portalName: 'Justice Services Online (JSO) & Case Center',
     portalUrl: 'https://www.ontario.ca/page/file-civil-court-documents-online',
+    forms: [
+      { code: '37A', title: 'Notice of Motion', ruleRef: 'R. 37.06' },
+      { code: '4D', title: 'Affidavit', ruleRef: 'R. 4.06' },
+      { code: 'FACTUM', title: 'Factum', ruleRef: 'R. 4.06.1' },
+      { code: '16B', title: 'Affidavit of Service', ruleRef: 'R. 16.09' },
+      { code: '16B.1', title: "Lawyer's Certificate of Service", ruleRef: 'R. 16.09' },
+      { code: '37B', title: 'Confirmation of Motion', ruleRef: 'R. 37.10.1' },
+    ],
   },
   {
     id: 'ca-on-scj-family',
@@ -382,6 +567,14 @@ export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
     dualCopyRequired: true,
     portalName: 'Justice Services Online — Family Submissions',
     portalUrl: 'https://www.ontario.ca/page/file-family-court-documents-online',
+    forms: [
+      { code: '14', title: 'Notice of Motion', ruleRef: 'FLR R. 14' },
+      { code: '14A', title: 'Affidavit (General)', ruleRef: 'FLR R. 14' },
+      { code: '14B', title: 'Motion Form (Procedural / Consent)', ruleRef: 'FLR R. 14' },
+      { code: 'FACTUM', title: 'Factum (Long Motion / Summary Judgment)', ruleRef: 'FLR R. 14' },
+      { code: '6B', title: 'Affidavit of Service', ruleRef: 'FLR R. 6' },
+      { code: '14C', title: 'Confirmation of Motion', ruleRef: 'FLR R. 14(11)' },
+    ],
   },
   {
     id: 'ca-fc',
@@ -394,6 +587,12 @@ export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
     dualCopyRequired: false,
     portalName: 'Federal Court E-Filing Portal',
     portalUrl: 'https://www.fct-cf.gc.ca/en/pages/representing-yourself/e-filing',
+    forms: [
+      { code: '359', title: 'Notice of Motion', ruleRef: 'FCR R. 359' },
+      { code: '80A', title: 'Affidavit', ruleRef: 'FCR R. 80' },
+      { code: 'MEMO', title: 'Memorandum of Fact and Law', ruleRef: 'FCR R. 70' },
+      { code: '146A', title: 'Affidavit of Service', ruleRef: 'FCR R. 146' },
+    ],
   },
   {
     id: 'ca-bc-sc',
@@ -406,6 +605,12 @@ export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
     dualCopyRequired: false,
     portalName: 'Court Services Online (CSO)',
     portalUrl: 'https://justice.gov.bc.ca/cso/index.do',
+    forms: [
+      { code: '32', title: 'Notice of Application', ruleRef: 'SCCR R. 8-1' },
+      { code: '33', title: 'Application Response', ruleRef: 'SCCR R. 8-1' },
+      { code: '109', title: 'Affidavit', ruleRef: 'SCCR R. 22-2' },
+      { code: '15', title: 'Affidavit of Personal Service', ruleRef: 'SCCR R. 4-6' },
+    ],
   },
   {
     id: 'ca-ab-kb',
@@ -418,6 +623,47 @@ export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
     dualCopyRequired: false,
     portalName: "Alberta Court of King's Bench E-Filing",
     portalUrl: 'https://www.albertacourts.ca/kb',
+    forms: [
+      { code: '27', title: 'Application', ruleRef: 'ARC R. 6.3' },
+      { code: '49', title: 'Affidavit', ruleRef: 'ARC R. 13.19' },
+      { code: 'BRIEF', title: 'Brief of Law (Special Application)', ruleRef: 'CPN 2' },
+    ],
+  },
+  {
+    id: 'ca-qc-cs',
+    name: 'Cour supérieure du Québec / Superior Court of Quebec',
+    shortName: 'QC CS',
+    country: 'CA',
+    courtName: 'Cour supérieure du Québec / Superior Court of Quebec',
+    rulesCitation: 'CQLR c. C-25.01 (Code de procédure civile)',
+    aiPracticeDirection: 'Quebec Superior Court AI Candour Notice + Law 25 (s. 12.1 & s. 17 PIA)',
+    dualCopyRequired: false,
+    portalName: 'Greffe numérique judiciaire du Québec (GNJQ)',
+    portalUrl: 'https://www.quebec.ca/justice-et-etat-civil/systeme-judiciaire',
+    forms: [
+      { code: 'DEMANDE', title: "Demande en cours d'instance / Motion", ruleRef: 'CPC art. 101' },
+      { code: 'SERMENT', title: 'Déclaration sous serment / Sworn Statement', ruleRef: 'CPC art. 105' },
+      { code: 'PLAN', title: "Plan d'argumentation / Argumentation Plan", ruleRef: 'R. CSQ' },
+      { code: 'SIGNIFICATION', title: 'Attestation de signification / Proof of Service', ruleRef: 'CPC art. 134' },
+    ],
+  },
+  {
+    id: 'us-fed-frcp',
+    name: 'U.S. Federal District & Appellate Courts (FRCP / FRAP)',
+    shortName: 'US Federal',
+    country: 'US',
+    courtName: 'United States District Court',
+    rulesCitation: 'FRCP / FRAP / CM-ECF Electronic Filing Rules',
+    aiPracticeDirection: 'ABA Formal Opinion 512 AI Certification + FRCP 5.2 Mandatory PII Redaction',
+    dualCopyRequired: false,
+    portalName: 'CM/ECF & PACER',
+    portalUrl: 'https://pacer.uscourts.gov',
+    forms: [
+      { code: 'FRCP-7B', title: 'Notice of Motion (FRCP 7(b))', ruleRef: 'FRCP 7(b)' },
+      { code: '28USC1746', title: 'Declaration Under Penalty of Perjury (28 U.S.C. § 1746)', ruleRef: '28 U.S.C. § 1746' },
+      { code: 'BRIEF', title: 'Memorandum of Law / Brief (FRAP 32(a))', ruleRef: 'FRAP 32(a)' },
+      { code: 'CERT-SVC', title: 'Certificate of Service (FRCP 5(d))', ruleRef: 'FRCP 5(d)' },
+    ],
   },
 ];
 
@@ -645,4 +891,76 @@ export const legalApi = {
       testResult?: { ok: boolean; latencyMs?: number; error?: string };
       message?: string;
     }>('POST', '/mcp-servers/presets/canlaw', {}),
+
+  // ---------------- Wave 2 Legal Workbench Endpoints ----------------
+
+  deployLegalTeam: (body?: DeployLegalTeamInput) =>
+    apiJson<DeployLegalTeamResult>('POST', '/legal/deploy-team', body ?? {}),
+
+  filingPdfInfo: (
+    matterId: string,
+    checkId: string,
+    variant?: 'filing_copy' | 'service_copy',
+  ) => {
+    const qs = variant ? `?variant=${encodeURIComponent(variant)}` : '';
+    return apiJson<PdfInfoResponse>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/filing-checks/${encodeURIComponent(checkId)}/pdf-info${qs}`,
+    );
+  },
+
+  filingPdfPageUrl: (
+    matterId: string,
+    checkId: string,
+    page: number,
+    variant?: 'filing_copy' | 'service_copy',
+  ): string => {
+    const qs = variant ? `?variant=${encodeURIComponent(variant)}` : '';
+    return `/api/legal/matters/${encodeURIComponent(matterId)}/filing-checks/${encodeURIComponent(checkId)}/page/${encodeURIComponent(String(page))}${qs}`;
+  },
+
+  evidencePdfInfo: (matterId: string, evidenceId: string) =>
+    apiJson<PdfInfoResponse>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/evidence/${encodeURIComponent(evidenceId)}/pdf-info`,
+    ),
+
+  evidencePdfPageUrl: (matterId: string, evidenceId: string, page: number): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/evidence/${encodeURIComponent(evidenceId)}/page/${encodeURIComponent(String(page))}`,
+
+  screenEvidence: (matterId: string, evidenceId: string) =>
+    apiJson<EvidenceScreenResult>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/evidence/${encodeURIComponent(evidenceId)}/screen`,
+      {},
+    ),
+
+  ocrEvidence: (matterId: string, evidenceId: string) =>
+    apiJson<EvidenceOcrResult>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/evidence/${encodeURIComponent(evidenceId)}/ocr`,
+      {},
+    ),
+
+  getSchedules: (matterId: string) =>
+    apiJson<Rule4061SchedulesResponse>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/schedules`,
+    ),
+
+  bundleMotionRecord: (matterId: string, body: BundleMotionRecordInput) =>
+    apiJson<BundleMotionRecordResult>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/bundle-record`,
+      body,
+    ),
+
+  workspacePdfInfo: (botId: string, path: string) =>
+    apiJson<PdfInfoResponse>(
+      'GET',
+      `/bots/${encodeURIComponent(botId)}/files/pdf-info?path=${encodeURIComponent(path)}`,
+    ),
+
+  workspacePdfPageUrl: (botId: string, path: string, page: number): string =>
+    `/api/bots/${encodeURIComponent(botId)}/files/pdf-page?path=${encodeURIComponent(path)}&page=${encodeURIComponent(String(page))}`,
 };

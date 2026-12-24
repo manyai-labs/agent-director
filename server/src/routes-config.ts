@@ -19,6 +19,7 @@ import { getRuntimeSettings } from './runtime-settings.js';
 import { noteControlHandback } from './runtime/run-engine.js';
 import { engineInfo, engineKind, forgetEngineOptions, restartEngine, stopOwnScreen } from './engine.js';
 import { idleConfig, viewerCount } from './idle.js';
+import { getPdfInfo, renderPdfPagePng } from './legal/pdf-preview.js';
 import type { LibraryFile } from './types.js';
 
 const enginePatchSchema = z.object({
@@ -408,6 +409,30 @@ configApi.get('/bots/:id/files/preview', async (c) => {
         rawUrl: `/api/bots/${b.id}/files/raw?path=${encodeURIComponent(rel)}`,
       });
     }
+    if (ext === '.pdf') {
+      let pageCount: number | null = null;
+      let title: string | null = null;
+      let pdfVersion: string | null = null;
+      try {
+        const info = await getPdfInfo(real, root);
+        pageCount = info.pageCount;
+        title = info.title;
+        pdfVersion = info.pdfVersion;
+      } catch {
+        /* PdfPageViewer surfaces detailed errors via /files/pdf-info if corrupt */
+      }
+      return c.json({
+        name: path.basename(real),
+        path: rel,
+        kind: 'pdf',
+        ext,
+        size: st.size,
+        pageCount,
+        title,
+        pdfVersion,
+        rawUrl: `/api/bots/${b.id}/files/raw?path=${encodeURIComponent(rel)}`,
+      });
+    }
     const MAX_PREVIEW_BYTES = 200_000;
     const truncated = st.size > MAX_PREVIEW_BYTES;
     const toRead = Math.min(st.size, MAX_PREVIEW_BYTES);
@@ -435,6 +460,69 @@ configApi.get('/bots/:id/files/preview', async (c) => {
     });
   } catch {
     return c.json({ error: 'not found' }, 404);
+  }
+});
+
+configApi.get('/bots/:id/files/pdf-info', async (c) => {
+  const b = ownBot(c.get('user').id, c.req.param('id'));
+  if (!b) return c.json({ error: 'not found' }, 404);
+  const rel = safeRel(c.req.query('path'));
+  if (!rel) return c.json({ error: 'bad path' }, 400);
+  const file = resolveWorkspacePath(b.id, rel);
+  if (!file) return c.json({ error: 'not found' }, 404);
+  const root = fs.realpathSync(workspaceDirFor(b.id));
+  try {
+    const info = await getPdfInfo(file, root);
+    return c.json(info);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const lower = msg.toLowerCase();
+    const status =
+      lower.includes('not found') || lower.includes('does not exist')
+        ? 404
+        : lower.includes('escape') || lower.includes('symlink')
+          ? 403
+          : 400;
+    return c.json({ error: msg }, status);
+  }
+});
+
+configApi.get('/bots/:id/files/pdf-page', async (c) => {
+  const b = ownBot(c.get('user').id, c.req.param('id'));
+  if (!b) return c.json({ error: 'not found' }, 404);
+  const rel = safeRel(c.req.query('path'));
+  if (!rel) return c.json({ error: 'bad path' }, 400);
+  const page = Number(c.req.query('page') ?? '1');
+  if (!Number.isInteger(page) || page < 1) {
+    return c.json({ error: 'Page number must be a positive integer.' }, 400);
+  }
+  const dpiRaw = c.req.query('dpi');
+  const dpi = dpiRaw !== undefined ? Number(dpiRaw) : 150;
+  const file = resolveWorkspacePath(b.id, rel);
+  if (!file) return c.json({ error: 'not found' }, 404);
+  const root = fs.realpathSync(workspaceDirFor(b.id));
+  try {
+    const rendered = await renderPdfPagePng(file, page, dpi, root);
+    return new Response(new Uint8Array(rendered.png), {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'private, max-age=60',
+        'X-Content-Type-Options': 'nosniff',
+        'X-PDF-Page': String(rendered.page),
+        'X-PDF-Page-Count': String(rendered.pageCount),
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const lower = msg.toLowerCase();
+    const status =
+      lower.includes('not found') || lower.includes('does not exist')
+        ? 404
+        : lower.includes('escape') || lower.includes('symlink')
+          ? 403
+          : 400;
+    return c.json({ error: msg }, status);
   }
 });
 
