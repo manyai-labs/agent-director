@@ -36,7 +36,7 @@ Understand exact API coverage boundaries:
 ## 4. Mandatory Noting-Up & Verification Ledger
 
 Record each field independently — never conflate "page exists" with "good law":
-1. **Canonical Neutral Citation & CanLII URL** (e.g., `Hryniak v. Mauldin, 2014 SCC 7`, `https://canlii.ca/t/g2s18`).
+1. **Canonical Neutral Citation & CanLII URL** (format: `<Case Name>, <YYYY> <COURT> <#>` and `<verified-canlii-url>` returned by a live tool or uploaded official PDF — **never** invent or echo a `canlii.ca/t/...` URL from memory or examples when offline).
 2. **Verification Depth:** `full_text` | `metadata_only` | `unverified`.
 3. **Pinpoint Paragraph(s) & Exact Proposition:** Confirm the cited paragraph actually states the proposition (preventing misgrounded citations).
 4. **Verbatim Quote Check:** Character-exact match (normalizing line endings only; no silent ellipsis repair or paraphrase passed off as verbatim).
