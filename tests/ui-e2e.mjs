@@ -1146,6 +1146,7 @@ routines:
     await page.locator('.details').getByText('Deterministic Deadline Calculator').waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Timeline/i }).click();
     await page.locator('.details').getByText('Chronological Evidence Timeline').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="contradictions-matrix-section"]').waitFor({ timeout: 3000 });
     await page.locator('.details').getByText(/Firm Precedent Library/i).waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Time Log/i }).click();
     await page.locator('.details').getByText('Log Time Entry').waitFor({ timeout: 3000 });
@@ -1176,13 +1177,13 @@ routines:
     await page.locator('main.chat').getByRole('radio', { name: /Lawyer Mode/i }).click();
     await page.locator('main.chat').getByText(/Self-Rep Mode — Legal Information Only/i).waitFor({ state: 'detached', timeout: 5000 });
 
-    // 4. App Settings -> Connected apps shows + Add CanLaw MCP & + Add Graphiti Legal Graph; Model Providers shows ZDR Verified & Disable Prompt Cache
+    // 4. App Settings -> Connected apps shows CanLaw & Graphiti Legal Graph (either installed by deployLegalTeam or + Add preset button); Model Providers shows ZDR Verified & Disable Prompt Cache
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const appSet = page.locator('.app-settings');
     await appSet.waitFor({ timeout: 5000 });
     await appSet.locator('.app-settings__nav').getByRole('button', { name: 'Connected apps' }).click();
-    await appSet.getByRole('button', { name: /\+ Add CanLaw MCP/i }).waitFor({ timeout: 5000 });
-    await appSet.getByRole('button', { name: /\+ Add Graphiti Legal Graph/i }).waitFor({ timeout: 5000 });
+    await appSet.getByText(/Add CanLaw MCP|CanLaw/i).first().waitFor({ timeout: 5000 });
+    await appSet.getByText(/Add Graphiti Legal Graph|Graphiti Legal Graph/i).first().waitFor({ timeout: 5000 });
     await appSet.locator('.app-settings__nav').getByRole('button', { name: 'Model Providers' }).click();
     await appSet.getByLabel(/ZDR Verified/i).first().waitFor({ timeout: 5000 });
     await appSet.getByLabel(/Disable Prompt Cache/i).first().waitFor({ timeout: 5000 });

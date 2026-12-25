@@ -454,15 +454,34 @@ export async function deployLegalTeam(
       skillsAttached += hired.imported.skills;
     }
 
-    // Bind newly deployed (or unconfigured) legal specialists to Local Ollama when reachable
+    // Bind newly deployed (or unconfigured) legal specialists:
+    // Prefer active ZDR-verified Venice Private AI (deepseek-v4-1-flash-1214-unrestricted)
+    // with Local Ollama fallback when configured; otherwise bind directly to Local Ollama
     // so `strict_local` matters work out-of-the-box without hitting cloud/CLI privacy blocks.
-    if (ollama.ok && ollama.recommendedModel && !bot.provider && !bot.model) {
-      db.prepare("UPDATE bots SET provider='custom', model=?, auth_preference='api_key_only', updated_at=? WHERE id=?").run(
-        ollama.recommendedModel,
-        now(),
-        bot.id,
-      );
-      bot = getBot(bot.id) ?? bot;
+    if (!bot.provider && !bot.model) {
+      const veniceZdr = db
+        .prepare(
+          "SELECT id FROM provider_credentials WHERE user_id=? AND provider_id='venice' AND status='active' AND zdr_verified=1 LIMIT 1",
+        )
+        .get(userId) as { id: string } | undefined;
+      if (veniceZdr) {
+        db.prepare(
+          "UPDATE bots SET provider='venice', model='deepseek-v4-1-flash-1214-unrestricted', auth_preference='api_key_only', fallback_provider_id=?, fallback_model_id=?, updated_at=? WHERE id=?",
+        ).run(
+          ollama.ok && ollama.recommendedModel ? 'custom' : null,
+          ollama.ok && ollama.recommendedModel ? ollama.recommendedModel : null,
+          now(),
+          bot.id,
+        );
+        bot = getBot(bot.id) ?? bot;
+      } else if (ollama.ok && ollama.recommendedModel) {
+        db.prepare("UPDATE bots SET provider='custom', model=?, auth_preference='api_key_only', updated_at=? WHERE id=?").run(
+          ollama.recommendedModel,
+          now(),
+          bot.id,
+        );
+        bot = getBot(bot.id) ?? bot;
+      }
     }
 
     // Bind active CanLaw & Graphiti Legal Graph MCP servers to matching legal specialists

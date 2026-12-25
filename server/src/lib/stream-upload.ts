@@ -77,9 +77,9 @@ export interface StreamToFileResult {
  * Always closes the handle and removes partial files on error or limit overflow.
  */
 export async function streamToFile(opts: StreamToFileOptions): Promise<StreamToFileResult> {
+  const reader = opts.stream.getReader();
   const fh = await fsp.open(opts.destPath, opts.flags, opts.mode);
   const hash = opts.computeSha256 ? crypto.createHash('sha256') : null;
-  const reader = opts.stream.getReader();
   let byteSize = 0;
   let failed = false;
 
@@ -117,12 +117,71 @@ export async function streamToFile(opts: StreamToFileOptions): Promise<StreamToF
     throw err;
   } finally {
     try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+    try {
       await fh.close();
     } catch {
       /* ignore close errors */
     }
     if (failed) {
       await fsp.unlink(opts.destPath).catch(() => {});
+    }
+  }
+}
+
+/** Read at most `maxBytes` from the start of a regular text file without loading large files into RAM. */
+export function readBoundedPrefixSync(absPath: string, maxBytes: number): string {
+  const fd = fs.openSync(absPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return '';
+    const len = Math.min(stat.size, Math.max(0, maxBytes));
+    if (len <= 0) return '';
+    const buf = Buffer.allocUnsafe(len);
+    let offset = 0;
+    while (offset < len) {
+      const n = fs.readSync(fd, buf, offset, len - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Read a Web `ReadableStream` into memory only up to `maxBytes`, aborting with `PayloadTooLargeError` if exceeded. */
+export async function readBoundedStreamBytes(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError(maxBytes);
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total);
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
     }
   }
 }

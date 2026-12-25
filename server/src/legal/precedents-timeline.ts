@@ -3,7 +3,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { db, now } from '../db.js';
 import { newId } from '../lib/ids.js';
+import { readBoundedPrefixSync } from '../lib/stream-upload.js';
 import {
+  assertSkillOrPrecedentSafeForMatter,
   getMatter,
   getMatterEvidence,
   isRestrictedDiscoveryOrigin,
@@ -89,7 +91,12 @@ export function scrubClientIdentifiers(
   });
   nameTokens.sort((a, b) => b.text.length - a.text.length);
   for (const nt of nameTokens) {
-    applyReplace(new RegExp(`\\b${escapeRegExp(nt.text)}\\b`, 'gi'), nt.placeholder, 'party_name');
+    // Unicode/punctuation-safe boundary so names like "Éric" or "Acme Inc." match reliably
+    applyReplace(
+      new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(nt.text)}(?![\\p{L}\\p{N}_])`, 'giu'),
+      nt.placeholder,
+      'party_name',
+    );
   }
 
   if (matter?.courtFileNumber && matter.courtFileNumber.trim().length >= 3) {
@@ -100,9 +107,13 @@ export function scrubClientIdentifiers(
   }
 
   applyReplace(/\b\d{3}[-\s]\d{3}[-\s]\d{3}\b/g, '[REDACTED_SIN_SSN]', 'sin_ssn');
+  applyReplace(/\b(?:SIN|SSN)\s*(?:#|No\.?)?\s*:?\s*\d{9}\b/gi, '[REDACTED_SIN_SSN]', 'sin_ssn');
+  applyReplace(/\b\d{4}-\d{3}-\d{3}-[A-Z]{2}\b/g, '[REDACTED_HEALTH_CARD]', 'health_card');
+  applyReplace(/\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][\s-]?\d[ABCEGHJ-NPRSTV-Z]\d\b/gi, '[REDACTED_POSTAL]', 'postal_code');
   applyReplace(/\b(?:\d[ -]?){12,19}\b/g, '[REDACTED_ACCOUNT]', 'financial_account');
-  applyReplace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]', 'email');
-  applyReplace(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g, '[REDACTED_PHONE]', 'phone');
+  // Length-bounded non-backtracking email regex (prevents O(N^2) ReDoS on pathological text)
+  applyReplace(/[A-Z0-9._%+-]{1,64}@[A-Z0-9-]{1,63}(?:\.[A-Z0-9-]{1,63}){1,6}/gi, '[REDACTED_EMAIL]', 'email');
+  applyReplace(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]', 'phone');
 
   return {
     scrubbedText: out,
@@ -219,7 +230,7 @@ export function promoteToPrecedent(opts: {
           : 'Blocked (Rule 30.1 Deemed Undertaking): This exhibit is tagged as opposing discovery and cannot be promoted to the Firm Precedent Library.',
       );
     }
-    if (ev.publicationBan && (ev.publicationBan as Record<string, unknown>).active) {
+    if (ev.publicationBan) {
       recordLegalAudit({
         userId: opts.userId,
         matterId: matter.id,
@@ -236,11 +247,26 @@ export function promoteToPrecedent(opts: {
       if (textRel) {
         try {
           const abs = resolveMatterFilePath(matter.id, textRel);
-          sourceText = fsSync.readFileSync(abs, 'utf8').slice(0, 80_000).trim();
+          sourceText = readBoundedPrefixSync(abs, 80_000).trim();
         } catch {
           sourceText = '';
         }
       }
+    }
+  } else if (matter) {
+    const matterSafe = assertSkillOrPrecedentSafeForMatter(matter.id, true);
+    if (!matterSafe.allowed) {
+      recordLegalAudit({
+        userId: opts.userId,
+        matterId: matter.id,
+        actor: 'policy',
+        action: 'legal:precedent_blocked',
+        detail: { reason: 'tainted_matter_raw_text_blocked', title: opts.title },
+      });
+      throw new PrecedentRestrictedError(
+        matterSafe.reason ||
+          'Blocked: cannot promote untagged text from a matter containing Rule 30.1 discovery or Crown disclosure.',
+      );
     }
   }
 
@@ -250,10 +276,11 @@ export function promoteToPrecedent(opts: {
 
   const parties = matter ? listMatterParties(opts.userId, matter.id) : [];
   const scrub = scrubClientIdentifiers(sourceText, parties, matter);
+  const titleScrub = scrubClientIdentifiers(opts.title.trim(), parties, matter);
   const id = newId('prc');
   const ts = now();
   const cleanTags = (opts.tags ?? [])
-    .map((t) => t.trim().toLowerCase().slice(0, 40))
+    .map((t) => scrubClientIdentifiers(t.trim(), parties, matter).scrubbedText.toLowerCase().slice(0, 40))
     .filter(Boolean)
     .slice(0, 20);
 
@@ -265,7 +292,7 @@ export function promoteToPrecedent(opts: {
   ).run(
     id,
     opts.userId,
-    opts.title.trim().slice(0, 160),
+    titleScrub.scrubbedText.slice(0, 160),
     (opts.category ?? 'motion').trim().slice(0, 40),
     (opts.jurisdiction ?? matter?.jurisdiction ?? 'ca-on-scj-civil').trim().slice(0, 64),
     (opts.formCode ?? '').trim().slice(0, 40),
@@ -397,7 +424,7 @@ export function buildMatterEvidenceTimeline(userId: string, matterId: string): M
     if (candidateRel) {
       try {
         const abs = resolveMatterFilePath(matter.id, candidateRel);
-        rawText = fsSync.readFileSync(abs, 'utf8');
+        rawText = readBoundedPrefixSync(abs, 400_000);
       } catch {
         rawText = '';
       }
@@ -457,7 +484,12 @@ export function buildMatterEvidenceTimeline(userId: string, matterId: string): M
 }
 
 export function exportTimelineCsv(timeline: MatterTimelineResult): string {
-  const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const esc = (v: string) => {
+    let s = String(v ?? '');
+    // Neutralize CSV formula injection in spreadsheet clients (Excel/LibreOffice/Sheets)
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
   const header = ['Date (ISO)', 'Date in Document', 'Type', 'Exhibit / Rule', 'Document', 'Source Origin', 'SHA-256', 'Event Summary'].join(',');
   const rows = timeline.events.map((ev) =>
     [
@@ -556,6 +588,7 @@ function buildZipBuffer(files: { name: string; content: Buffer }[]): Buffer {
 
 function xmlEsc(s: string): string {
   return String(s ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -568,25 +601,20 @@ function docxCell(text: string, bold = false): string {
   return `<w:tc><w:p><w:r>${rPr}<w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p></w:tc>`;
 }
 
-export function exportTimelineDocx(timeline: MatterTimelineResult): Buffer {
-  const headerRow = `<w:tr>${docxCell('Date', true)}${docxCell('Exhibit / Rule', true)}${docxCell('Document & Origin', true)}${docxCell('Event Summary', true)}</w:tr>`;
-  const bodyRows =
-    timeline.events.length > 0
-      ? timeline.events
-          .map(
-            (ev) =>
-              `<w:tr>${docxCell(ev.dateIso)}${docxCell(ev.exhibitLabel)}${docxCell(
-                `${ev.documentName} (${ev.sourceOrigin})`,
-              )}${docxCell(ev.summary)}</w:tr>`,
-          )
-          .join('')
-      : `<w:tr>${docxCell('—')}${docxCell('—')}${docxCell('No dated entries yet')}${docxCell('Upload exhibits with OCR/text or add deadlines to populate this chronology.')}</w:tr>`;
+export function buildSimpleDocxBuffer(
+  title: string,
+  subtitle: string,
+  headers: string[],
+  rows: string[][],
+): Buffer {
+  const headerRow = `<w:tr>${headers.map((h) => docxCell(h, true)).join('')}</w:tr>`;
+  const bodyRows = rows.map((row) => `<w:tr>${row.map((cell) => docxCell(cell)).join('')}</w:tr>`).join('');
 
   const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr><w:t>CHRONOLOGICAL EVIDENCE TIMELINE</w:t></w:r></w:p>
-    <w:p><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">Matter: ${xmlEsc(timeline.matterTitle)} (${xmlEsc(timeline.matterNumber)})${timeline.courtFileNumber ? `  |  Court File No.: ${xmlEsc(timeline.courtFileNumber)}` : ''}  |  Jurisdiction: ${xmlEsc(timeline.jurisdiction)}</w:t></w:r></w:p>
+    <w:p><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr><w:t xml:space="preserve">${xmlEsc(title)}</w:t></w:r></w:p>
+    <w:p><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">${xmlEsc(subtitle)}</w:t></w:r></w:p>
     <w:tbl>
       <w:tblPr>
         <w:tblBorders>
@@ -622,4 +650,27 @@ export function exportTimelineDocx(timeline: MatterTimelineResult): Buffer {
     { name: '_rels/.rels', content: Buffer.from(rels, 'utf8') },
     { name: 'word/document.xml', content: Buffer.from(docXml, 'utf8') },
   ]);
+}
+
+export function exportTimelineDocx(timeline: MatterTimelineResult): Buffer {
+  const rows =
+    timeline.events.length > 0
+      ? timeline.events.map((ev) => [
+          ev.dateIso,
+          ev.exhibitLabel,
+          `${ev.documentName} (${ev.sourceOrigin})`,
+          ev.summary,
+        ])
+      : [['—', '—', 'No dated entries yet', 'Upload exhibits with OCR/text or add deadlines to populate this chronology.']];
+
+  const subtitle = `Matter: ${timeline.matterTitle} (${timeline.matterNumber})${
+    timeline.courtFileNumber ? `  |  Court File No.: ${timeline.courtFileNumber}` : ''
+  }  |  Jurisdiction: ${timeline.jurisdiction}`;
+
+  return buildSimpleDocxBuffer(
+    'CHRONOLOGICAL EVIDENCE TIMELINE',
+    subtitle,
+    ['Date', 'Exhibit / Rule', 'Document & Origin', 'Event Summary'],
+    rows,
+  );
 }

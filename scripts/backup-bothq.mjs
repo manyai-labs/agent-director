@@ -2,7 +2,13 @@
 /**
  * Online WAL-safe backup of Chief of Staff's SQLite database, encryption/VAPID key files,
  * AND immutable Legal Matter files (`data/matters/` — `0444` exhibits, OCR text, court filings),
- * with a `0600` SHA-256 integrity manifest and optional AES-256-GCM database encryption.
+ * with a `0600` SHA-256 integrity manifest and optional scrypt + AES-256-GCM encryption.
+ *
+ * When `--encrypt` (or `BACKUP_ENCRYPT=1`) is enabled:
+ * - Requires an external `BACKUP_PASSPHRASE` (never encrypts with and writes `.vault.key` beside it).
+ * - Encrypts `bothq.db`, `.vault.key`, `.vapid.json`, AND every file under `data/matters/` with
+ *   per-file random 16-byte salt + `scryptSync` + 12-byte random IV + AES-256-GCM (`BOTHQE2\n`).
+ * - Leaves zero plaintext keys or privileged client files inside the encrypted snapshot.
  *
  * Usage:
  *   node --env-file-if-exists=.env scripts/backup-bothq.mjs [--out-dir ./data/backups] [--keep 14] [--encrypt] [--skip-matters]
@@ -40,10 +46,53 @@ function sha256File(absPath) {
 }
 
 /**
- * Symlink-safe recursive copy of `data/matters/` preserving immutable `0444` originals,
- * skipping transient `.tmp*` files, and recording SHA-256 checksums for every file.
+ * Streaming AES-256-GCM file encryption with per-file random 16B salt + scryptSync KDF.
+ * Header format: "BOTHQE2\n" (8B) | salt (16B) | iv (12B) | ciphertext (...) | authTag (16B).
  */
-function copyMattersTree(srcRoot, dstRoot, manifestEntries) {
+function encryptFileAesGcm(srcPath, dstPath, passphrase) {
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const inFd = fs.openSync(srcPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  const outFd = fs.openSync(dstPath, fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_WRONLY, 0o600);
+  const buf = Buffer.allocUnsafe(1024 * 1024);
+  let written = 0;
+  try {
+    const header = Buffer.concat([Buffer.from('BOTHQE2\n', 'ascii'), salt, iv]);
+    fs.writeSync(outFd, header);
+    written += header.length;
+    for (;;) {
+      const n = fs.readSync(inFd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      const chunk = cipher.update(n === buf.length ? buf : buf.subarray(0, n));
+      if (chunk.length > 0) {
+        fs.writeSync(outFd, chunk);
+        written += chunk.length;
+      }
+    }
+    const finalChunk = cipher.final();
+    if (finalChunk.length > 0) {
+      fs.writeSync(outFd, finalChunk);
+      written += finalChunk.length;
+    }
+    const tag = cipher.getAuthTag();
+    fs.writeSync(outFd, tag);
+    written += tag.length;
+  } finally {
+    fs.closeSync(inFd);
+    fs.closeSync(outFd);
+  }
+  fs.chmodSync(dstPath, 0o600);
+  return written;
+}
+
+/**
+ * Symlink-safe recursive backup of `data/matters/`.
+ * In plaintext mode, preserves `0444` on originals. In `--encrypt` mode, encrypts every
+ * file to `*.enc` (`0600`) so privileged client documents never sit in plaintext in backups.
+ */
+function copyMattersTree(srcRoot, dstRoot, manifestEntries, passphrase) {
   let fileCount = 0;
   let totalBytes = 0;
 
@@ -53,43 +102,42 @@ function copyMattersTree(srcRoot, dstRoot, manifestEntries) {
     for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
       if (entry.name.startsWith('.tmp') || entry.name.startsWith('.upload_')) continue;
       const srcPath = path.join(srcDir, entry.name);
-      const dstPath = path.join(dstDir, entry.name);
       const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
       const st = fs.lstatSync(srcPath);
       if (st.isSymbolicLink()) continue; // never follow symlinks
       if (st.isDirectory()) {
-        walk(srcPath, dstPath, relPath);
+        walk(srcPath, path.join(dstDir, entry.name), relPath);
       } else if (st.isFile()) {
-        fs.copyFileSync(srcPath, dstPath);
-        const isOriginal = relPath.includes('/evidence/originals/');
-        const mode = isOriginal ? 0o444 : 0o600;
-        try { fs.chmodSync(dstPath, mode); } catch { /* ignore */ }
-        manifestEntries.push({
-          path: `matters/${relPath}`,
-          bytes: st.size,
-          sha256: sha256File(dstPath),
-        });
-        fileCount++;
-        totalBytes += st.size;
+        if (passphrase) {
+          const dstPath = path.join(dstDir, `${entry.name}.enc`);
+          const encBytes = encryptFileAesGcm(srcPath, dstPath, passphrase);
+          manifestEntries.push({
+            path: `matters/${relPath}.enc`,
+            bytes: encBytes,
+            sha256: sha256File(dstPath),
+          });
+          fileCount++;
+          totalBytes += encBytes;
+        } else {
+          const dstPath = path.join(dstDir, entry.name);
+          fs.copyFileSync(srcPath, dstPath);
+          const isOriginal = relPath.includes('/evidence/originals/');
+          const mode = isOriginal ? 0o444 : 0o600;
+          try { fs.chmodSync(dstPath, mode); } catch { /* ignore */ }
+          manifestEntries.push({
+            path: `matters/${relPath}`,
+            bytes: st.size,
+            sha256: sha256File(dstPath),
+          });
+          fileCount++;
+          totalBytes += st.size;
+        }
       }
     }
   };
 
   walk(srcRoot, dstRoot, '');
   return { fileCount, totalBytes };
-}
-
-function encryptFileAesGcm(srcPath, dstPath, keyBytes) {
-  const key = crypto.createHash('sha256').update(keyBytes).digest();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const plain = fs.readFileSync(srcPath);
-  const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  const out = Buffer.concat([Buffer.from('BOTHQE1\n', 'ascii'), iv, tag, enc]);
-  fs.writeFileSync(dstPath, out, { mode: 0o600 });
-  fs.chmodSync(dstPath, 0o600);
-  return out.length;
 }
 
 const args = process.argv.slice(2);
@@ -105,6 +153,12 @@ const backupRoot = path.resolve(rootDir, expandHome(argVal('--out-dir') || proce
 const keep = Math.max(1, Number(argVal('--keep') || process.env.BACKUP_KEEP || 14) || 14);
 const encryptEnabled = args.includes('--encrypt') || process.env.BACKUP_ENCRYPT === '1';
 const skipMatters = args.includes('--skip-matters');
+const passphrase = process.env.BACKUP_PASSPHRASE?.trim() || '';
+
+if (encryptEnabled && passphrase.length < 12) {
+  console.error('[backup] --encrypt requires an external BACKUP_PASSPHRASE (>= 12 chars); refusing to store decryption keys alongside encrypted data.');
+  process.exit(1);
+}
 
 if (!fs.existsSync(dbPath)) {
   console.error(`[backup] Database not found at ${dbPath}`);
@@ -151,9 +205,15 @@ try {
   }
 
   dbSize = fs.statSync(destDb).size;
-  manifestEntries.push({ path: 'bothq.db', bytes: dbSize, sha256: sha256File(destDb) });
+  if (encryptEnabled) {
+    const encPath = path.join(tmpDir, 'bothq.db.enc');
+    encryptedDbBytes = encryptFileAesGcm(destDb, encPath, passphrase);
+    manifestEntries.push({ path: 'bothq.db.enc', bytes: encryptedDbBytes, sha256: sha256File(encPath) });
+    fs.unlinkSync(destDb);
+  } else {
+    manifestEntries.push({ path: 'bothq.db', bytes: dbSize, sha256: sha256File(destDb) });
+  }
 
-  let vaultKeyBytes = null;
   for (const keyFile of ['.vault.key', '.vapid.json']) {
     const srcKey = path.join(dataDir, keyFile);
     let st;
@@ -166,31 +226,29 @@ try {
     if (!st.isFile()) {
       throw new Error(`Refusing to back up non-regular key file: ${srcKey}`);
     }
-    const bytes = fs.readFileSync(srcKey);
-    if (keyFile === '.vault.key') vaultKeyBytes = bytes;
-    const dstKey = path.join(tmpDir, keyFile);
-    fs.writeFileSync(dstKey, bytes, { mode: 0o600 });
-    fs.chmodSync(dstKey, 0o600);
-    copiedKeys.push(keyFile);
-    manifestEntries.push({ path: keyFile, bytes: bytes.length, sha256: sha256File(dstKey) });
-  }
-
-  if (encryptEnabled) {
-    const keySource = process.env.BACKUP_PASSPHRASE
-      ? Buffer.from(process.env.BACKUP_PASSPHRASE, 'utf8')
-      : vaultKeyBytes;
-    if (!keySource || keySource.length === 0) {
-      throw new Error('--encrypt requires BACKUP_PASSPHRASE or an existing data/.vault.key');
+    if (encryptEnabled) {
+      const dstKeyEnc = path.join(tmpDir, `${keyFile}.enc`);
+      const encBytes = encryptFileAesGcm(srcKey, dstKeyEnc, passphrase);
+      copiedKeys.push(`${keyFile}.enc`);
+      manifestEntries.push({ path: `${keyFile}.enc`, bytes: encBytes, sha256: sha256File(dstKeyEnc) });
+    } else {
+      const bytes = fs.readFileSync(srcKey);
+      const dstKey = path.join(tmpDir, keyFile);
+      fs.writeFileSync(dstKey, bytes, { mode: 0o600 });
+      fs.chmodSync(dstKey, 0o600);
+      copiedKeys.push(keyFile);
+      manifestEntries.push({ path: keyFile, bytes: bytes.length, sha256: sha256File(dstKey) });
     }
-    const encPath = path.join(tmpDir, 'bothq.db.enc');
-    encryptedDbBytes = encryptFileAesGcm(destDb, encPath, keySource);
-    manifestEntries.push({ path: 'bothq.db.enc', bytes: encryptedDbBytes, sha256: sha256File(encPath) });
-    fs.unlinkSync(destDb);
   }
 
   const mattersSrc = path.join(dataDir, 'matters');
   if (!skipMatters && fs.existsSync(mattersSrc) && fs.lstatSync(mattersSrc).isDirectory()) {
-    mattersSummary = copyMattersTree(mattersSrc, path.join(tmpDir, 'matters'), manifestEntries);
+    mattersSummary = copyMattersTree(
+      mattersSrc,
+      path.join(tmpDir, 'matters'),
+      manifestEntries,
+      encryptEnabled ? passphrase : null,
+    );
   }
 
   const manifestPath = path.join(tmpDir, 'manifest.json');
@@ -202,6 +260,7 @@ try {
         createdAt: new Date().toISOString(),
         integrity,
         encrypted: encryptEnabled,
+        kdf: encryptEnabled ? 'scrypt-aes-256-gcm-v2' : 'none',
         files: manifestEntries,
       },
       null,

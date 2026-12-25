@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookMarked,
   CalendarClock,
@@ -19,6 +19,7 @@ import {
   type MatterEvidence,
   type MatterTimelineResult,
 } from '../../lib/legalApi';
+import { ContradictionsMatrixSection } from './ContradictionsMatrixSection';
 
 export interface TimelineAndPrecedentsPanelProps {
   matter: Matter;
@@ -42,17 +43,38 @@ export function TimelineAndPrecedentsPanel({ matter, evidence }: TimelineAndPrec
   const [promoteNotice, setPromoteNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const activeMatterRef = useRef(matter.id);
+  const timelineSeqRef = useRef(0);
+  activeMatterRef.current = matter.id;
+
   const loadTimeline = useCallback(async () => {
+    const targetMatterId = matter.id;
+    const seq = ++timelineSeqRef.current;
     setLoadingTimeline(true);
     setTimelineErr(null);
     try {
-      const res = await legalApi.getMatterTimeline(matter.id);
+      const res = await legalApi.getMatterTimeline(targetMatterId);
+      if (activeMatterRef.current !== targetMatterId || timelineSeqRef.current !== seq) return;
       setTimeline(res.timeline);
     } catch (err) {
+      if (activeMatterRef.current !== targetMatterId || timelineSeqRef.current !== seq) return;
       setTimelineErr((err as Error).message || 'Could not generate evidence timeline.');
     } finally {
-      setLoadingTimeline(false);
+      if (activeMatterRef.current === targetMatterId && timelineSeqRef.current === seq) {
+        setLoadingTimeline(false);
+      }
     }
+  }, [matter.id]);
+
+  // Clear per-matter draft state & timeline strictly on matter switch (ethical wall UX)
+  useEffect(() => {
+    setTimeline(null);
+    setPTitle('');
+    setPFormCode('');
+    setPEvidenceId('');
+    setPRawText('');
+    setShowPromote(false);
+    setPromoteNotice(null);
   }, [matter.id]);
 
   const loadPrecedents = useCallback(async () => {
@@ -203,6 +225,8 @@ export function TimelineAndPrecedentsPanel({ matter, evidence }: TimelineAndPrec
           </div>
         )}
       </section>
+
+      <ContradictionsMatrixSection matter={matter} evidenceCount={evidence.length} />
 
       <section className="space-y-2">
         <div className="section-label section-label--row">

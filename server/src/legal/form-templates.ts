@@ -344,6 +344,29 @@ export interface InspectedFormTemplate {
   fields: { id: string; label: string; type: 'text' | 'checkbox' | 'select'; currentValue: string }[];
 }
 
+const MAX_FORM_TEMPLATE_BYTES = 50 * 1024 * 1024; // 50 MB safety cap for AcroForm/DOCX inspection & filling
+
+function assertValidFormTemplateFile(absInput: string, isPdf: boolean, isDocx: boolean): void {
+  const st = fsSync.statSync(absInput);
+  if (!st.isFile()) throw new Error('Uploaded form template is not a regular file.');
+  if (st.size > MAX_FORM_TEMPLATE_BYTES) {
+    throw new Error('Uploaded form template exceeds the 50 MB form-filling limit.');
+  }
+  const fd = fsSync.openSync(absInput, fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW);
+  try {
+    const magic = Buffer.alloc(8);
+    const n = fsSync.readSync(fd, magic, 0, 8, 0);
+    if (isPdf && (n < 5 || magic.subarray(0, 5).toString('ascii') !== '%PDF-')) {
+      throw new Error('Uploaded PDF template failed %PDF- magic header verification.');
+    }
+    if (isDocx && (n < 4 || magic[0] !== 0x50 || magic[1] !== 0x4b || magic[2] !== 0x03 || magic[3] !== 0x04)) {
+      throw new Error('Uploaded DOCX template failed ZIP/OOXML magic header verification.');
+    }
+  } finally {
+    fsSync.closeSync(fd);
+  }
+}
+
 export async function inspectMatterFormTemplate(
   userId: string,
   matterId: string,
@@ -355,9 +378,12 @@ export async function inspectMatterFormTemplate(
   if (!ev) throw new Error('Template evidence record not found in this matter.');
   const absPath = resolveMatterFilePath(matter.id, ev.relPath);
   const lower = absPath.toLowerCase();
-  if (!lower.endsWith('.pdf') && !lower.endsWith('.docx')) {
+  const isPdf = lower.endsWith('.pdf');
+  const isDocx = lower.endsWith('.docx');
+  if (!isPdf && !isDocx) {
     throw new Error('Only PDF (AcroForm) and Word (.docx) official form templates can be inspected.');
   }
+  assertValidFormTemplateFile(absPath, isPdf, isDocx);
 
   const script = resolveFillFormScript();
   const { stdout } = await execFileAsync('python3', [script, '--mode', 'inspect', '--input', absPath], {
@@ -505,7 +531,7 @@ export async function fillOfficialCourtForm(opts: {
         deponentName,
         juratMode: opts.values.remote_commissioning ? 'remote' : 'in_person',
         aiUsed: opts.aiUsed !== false,
-        redactPiiForFilingCopy: tpl.jurisdiction === 'ca-on-scj-family',
+        dualCopy: tpl.jurisdiction === 'ca-on-scj-family',
       },
       matter,
     );
@@ -553,6 +579,7 @@ export async function fillOfficialCourtForm(opts: {
   if (!isDocx && !isPdf) {
     throw new Error('Uploaded template must be a `.pdf` (AcroForm) or `.docx` file.');
   }
+  assertValidFormTemplateFile(absInput, isPdf, isDocx);
 
   const runToken = newId('frm');
   const stem = path
@@ -681,6 +708,10 @@ export async function fillOfficialCourtForm(opts: {
       flattened: Boolean(parsed.flattened),
       isPdfA: Boolean(parsed.isPdfA),
     };
+  } catch (err) {
+    await fs.unlink(outPdfAbs).catch(() => {});
+    if (outDocxAbs) await fs.unlink(outDocxAbs).catch(() => {});
+    throw err;
   } finally {
     await fs.unlink(tmpValuesPath).catch(() => {});
   }

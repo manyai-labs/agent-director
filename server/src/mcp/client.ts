@@ -1,7 +1,6 @@
 import { db, now } from '../db.js';
 import { env, isLoopbackUrl } from '../env.js';
 import { newId } from '../lib/ids.js';
-import { getRuntimeSettingOverride, isInstanceOwner, updateRuntimeSettings } from '../runtime-settings.js';
 import {
   enforceGraphitiMatterWall,
   GRAPHITI_DEFAULT_TIMEOUT_MS,
@@ -394,12 +393,17 @@ function parseJsonRpcResponse(text: string, contentType: string, expectedId: num
   return parsed;
 }
 
+function allowGraphitiPresetLoopback(slug: string | null | undefined, url: string | null | undefined): boolean {
+  return Boolean(env.localOnly && slug === GRAPHITI_PRESET_SLUG && url && isLoopbackUrl(url));
+}
+
 async function rpcPost(
   url: string,
   authHeaders: Record<string, string>,
   payload: Record<string, unknown>,
   sessionId?: string | null,
   timeoutMs = DEFAULT_MCP_TIMEOUT_MS,
+  allowLocal = false,
 ): Promise<{ body: any; sessionId: string | null }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -408,12 +412,16 @@ async function rpcPost(
   };
   if (sessionId) headers['mcp-session-id'] = sessionId;
 
-  const res = await ssrfSafeFetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(clampMcpTimeoutMs(timeoutMs)),
-  });
+  const res = await ssrfSafeFetch(
+    url,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(clampMcpTimeoutMs(timeoutMs)),
+    },
+    allowLocal ? { allowLocal: true } : undefined,
+  );
   const nextSession = res.headers.get('mcp-session-id') ?? sessionId ?? null;
   const ct = (res.headers.get('content-type') ?? '').toLowerCase();
   const raw = await res.text();
@@ -434,6 +442,7 @@ async function initializeMcpSession(
   url: string,
   authHeaders: Record<string, string>,
   timeoutMs = DEFAULT_MCP_TIMEOUT_MS,
+  allowLocal = false,
 ): Promise<string | null> {
   try {
     const init = await rpcPost(
@@ -451,19 +460,24 @@ async function initializeMcpSession(
       },
       null,
       Math.min(clampMcpTimeoutMs(timeoutMs), 30_000),
+      allowLocal,
     );
     // Send initialized notification before tools/list or tools/call so FastMCP / stateful Streamable HTTP servers accept requests.
-    await ssrfSafeFetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-        ...authHeaders,
-        ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
+    await ssrfSafeFetch(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          ...authHeaders,
+          ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        signal: AbortSignal.timeout(3_000),
       },
-      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-      signal: AbortSignal.timeout(3_000),
-    }).catch(() => {});
+      allowLocal ? { allowLocal: true } : undefined,
+    ).catch(() => {});
     return init.sessionId;
   } catch {
     // Some lightweight stateless Streamable HTTP MCP servers handle tools/list directly without initialize.
@@ -475,16 +489,18 @@ export async function fetchRemoteMcpTools(
   url: string,
   authHeaders: Record<string, string>,
   timeoutMs = DEFAULT_MCP_TIMEOUT_MS,
+  allowLocal = false,
 ): Promise<CachedMcpTool[]> {
-  await validateExternalUrl(url);
+  await validateExternalUrl(url, allowLocal ? { allowLocal: true } : undefined);
   const effTimeout = clampMcpTimeoutMs(timeoutMs);
-  const sessionId = await initializeMcpSession(url, authHeaders, effTimeout);
+  const sessionId = await initializeMcpSession(url, authHeaders, effTimeout, allowLocal);
   const { body } = await rpcPost(
     url,
     authHeaders,
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
     sessionId,
     effTimeout,
+    allowLocal,
   );
   const rawTools: any[] = Array.isArray(body?.result?.tools) ? body.result.tools : [];
   return rawTools
@@ -527,9 +543,10 @@ export async function callRemoteMcpTool(
     );
   }
 
-  await validateExternalUrl(row.url);
+  const allowLocal = allowGraphitiPresetLoopback(row.slug, row.url);
+  await validateExternalUrl(row.url, allowLocal ? { allowLocal: true } : undefined);
   const authHeaders = decryptServerAuthHeader(row);
-  const sessionId = await initializeMcpSession(row.url, authHeaders, timeoutMs);
+  const sessionId = await initializeMcpSession(row.url, authHeaders, timeoutMs, allowLocal);
   const { body } = await rpcPost(
     row.url,
     authHeaders,
@@ -541,6 +558,7 @@ export async function callRemoteMcpTool(
     },
     sessionId,
     timeoutMs,
+    allowLocal,
   );
   const result = body?.result ?? {};
   const isError = Boolean(result.isError);
@@ -621,7 +639,7 @@ export async function createMcpServer(
     cleanUrl = cleanUrl || `stdio://${slug}`;
   } else {
     if (!cleanUrl) throw new Error('MCP server URL is required for HTTP transport.');
-    await validateExternalUrl(cleanUrl);
+    await validateExternalUrl(cleanUrl, allowGraphitiPresetLoopback(slug, cleanUrl) ? { allowLocal: true } : undefined);
   }
 
   const id = newId('mcp');
@@ -780,7 +798,7 @@ export async function updateMcpServer(
   } else {
     if (patch.url !== undefined || curTransport !== 'http') {
       if (!nextUrl) throw new Error('MCP server URL is required for HTTP transport.');
-      await validateExternalUrl(nextUrl);
+      await validateExternalUrl(nextUrl, allowGraphitiPresetLoopback(cur.slug, nextUrl) ? { allowLocal: true } : undefined);
     }
     if (curTransport === 'stdio') {
       nextCommand = null;
@@ -902,7 +920,7 @@ export async function refreshMcpServerTools(
       }));
     } else {
       const authHeaders = decryptServerAuthHeader(row);
-      tools = await fetchRemoteMcpTools(row.url, authHeaders, timeoutMs);
+      tools = await fetchRemoteMcpTools(row.url, authHeaders, timeoutMs, allowGraphitiPresetLoopback(row.slug, row.url));
     }
     const ts = now();
     db.prepare(
@@ -1020,16 +1038,6 @@ export async function installGraphitiLegalPreset(
   const url = (opts.url?.trim() || process.env.GRAPHITI_MCP_URL?.trim() || GRAPHITI_DEFAULT_URL).trim();
   if (!isLoopbackUrl(url)) {
     throw new Error('Graphiti Legal Knowledge Graph preset strictly requires a loopback URL (127.0.0.1 / localhost).');
-  }
-  if (env.localOnly && !env.allowLocalModelUrls) {
-    try {
-      const userRow = db.prepare('SELECT email FROM users WHERE id=?').get(userId) as { email?: string | null } | undefined;
-      if (isInstanceOwner(userRow) && getRuntimeSettingOverride('allowLocalModelUrls') === undefined) {
-        updateRuntimeSettings({ allowLocalModelUrls: true });
-      }
-    } catch {
-      /* ignore when runtime_settings absent */
-    }
   }
 
   const timeoutMs = clampMcpTimeoutMs(opts.timeoutMs ?? GRAPHITI_DEFAULT_TIMEOUT_MS);

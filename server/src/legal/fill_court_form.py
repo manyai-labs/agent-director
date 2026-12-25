@@ -79,14 +79,23 @@ def _decode_pdf_string(raw_bytes: bytes) -> str:
 
 
 def _extract_pdf_text_blobs(pdf_bytes: bytes) -> list[bytes]:
-    """Return raw PDF bytes plus decompressed FlateDecode streams for field inspection."""
+    """Return raw PDF bytes plus bounded decompressed FlateDecode streams for field inspection."""
     blobs = [pdf_bytes]
+    total_decompressed = 0
+    max_per_stream = 4_000_000
+    max_total = 16_000_000
     for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, re.DOTALL):
+        if total_decompressed >= max_total:
+            break
         chunk = m.group(1)
-        if len(chunk) > 8_000_000:
+        if len(chunk) > 4_000_000:
             continue
         try:
-            decompressed = zlib.decompress(chunk)
+            dobj = zlib.decompressobj()
+            decompressed = dobj.decompress(chunk, max_per_stream)
+            if dobj.unconsumed_tail:
+                continue  # reject potential zlib bomb
+            total_decompressed += len(decompressed)
             if b"/T" in decompressed or b"/FT" in decompressed:
                 blobs.append(decompressed)
         except Exception:
@@ -161,11 +170,26 @@ def _paragraph_text(p_elem: ET.Element) -> str:
     return "".join(t.text or "" for t in p_elem.iter(f"{{{W_NS}}}t"))
 
 
+MAX_ZIP_ENTRY_BYTES = 10_000_000
+MAX_ZIP_TOTAL_BYTES = 32_000_000
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, name: str, remaining: int) -> bytes:
+    limit = min(MAX_ZIP_ENTRY_BYTES, max(0, remaining))
+    with zf.open(name, "r") as fp:
+        data = fp.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"DOCX member {name} exceeds safe decompression size limit.")
+    return data
+
+
 def inspect_docx_template(docx_path: str) -> dict:
     fields: dict[str, dict] = {}
+    total_read = 0
     with zipfile.ZipFile(docx_path, "r") as zf:
         for part in _docx_xml_parts(zf):
-            xml_bytes = zf.read(part)
+            xml_bytes = _read_zip_member_bounded(zf, part, MAX_ZIP_TOTAL_BYTES - total_read)
+            total_read += len(xml_bytes)
             try:
                 root = ET.fromstring(xml_bytes)
             except ET.ParseError:
@@ -197,10 +221,11 @@ def _gs_flatten_to_pdfa(input_pdf: str, output_pdf: str) -> dict:
 
     cmd = [
         gs_bin,
+        "-dSAFER",
+        "-P-",
         "-dPDFA=2",
         "-dBATCH",
         "-dNOPAUSE",
-        "-dNOOUTERSAVE",
         "-sProcessColorModel=DeviceRGB",
         "-sDEVICE=pdfwrite",
         "-dPDFACompatibilityPolicy=1",
@@ -208,18 +233,22 @@ def _gs_flatten_to_pdfa(input_pdf: str, output_pdf: str) -> dict:
         "-dEmbedAllFonts=true",
         "-dSubsetFonts=true",
         f"-sOutputFile={output_pdf}",
+        "--",
         input_pdf,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
     if res.returncode != 0 or not os.path.exists(output_pdf) or os.path.getsize(output_pdf) < 200:
         fallback_cmd = [
             gs_bin,
+            "-dSAFER",
+            "-P-",
             "-dBATCH",
             "-dNOPAUSE",
             "-sDEVICE=pdfwrite",
             "-dPreserveAnnots=false",
             "-dEmbedAllFonts=true",
             f"-sOutputFile={output_pdf}",
+            "--",
             input_pdf,
         ]
         res2 = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
@@ -307,7 +336,8 @@ def _render_simple_pdfa_from_lines(title: str, lines: list[str], output_pdf: str
         )
     )
 
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+    out_dir = os.path.dirname(os.path.abspath(output_pdf)) or "."
+    with tempfile.NamedTemporaryFile(suffix=".pdf", dir=out_dir, delete=False) as tf:
         tf.write(out)
         tmp_raw = tf.name
     try:
@@ -324,10 +354,12 @@ def fill_docx_template(input_docx: str, output_docx: str, output_pdf: str, value
     replaced_fields: set[str] = set()
     extracted_lines: list[str] = []
 
+    total_read = 0
     with zipfile.ZipFile(input_docx, "r") as zin, zipfile.ZipFile(output_docx, "w", zipfile.ZIP_DEFLATED) as zout:
         parts = set(_docx_xml_parts(zin))
         for item in zin.infolist():
-            raw = zin.read(item.filename)
+            raw = _read_zip_member_bounded(zin, item.filename, MAX_ZIP_TOTAL_BYTES - total_read)
+            total_read += len(raw)
             if item.filename not in parts:
                 zout.writestr(item, raw)
                 continue
@@ -402,17 +434,17 @@ def fill_acroform_pdf(input_pdf: str, output_pdf: str, values: dict) -> dict:
         if raw_ft == "Btn":
             truthy = bool(val) and str(val).lower() not in ("false", "0", "off", "no")
             token = b"/Yes" if truthy else b"/Off"
-            updated = re.sub(rb"/V\s*(?:/[A-Za-z0-9_.-]+|\((?:\\.|[^\\)])*\))", b"/V " + token, chunk)
+            updated = re.sub(rb"/V\s*(?:/[A-Za-z0-9_.-]+|\((?:\\.|[^\\)])*\))", lambda _m: b"/V " + token, chunk)
             if b"/V " not in updated:
                 updated = updated[:-2] + b" /V " + token + b" >>"
-            updated = re.sub(rb"/AS\s*/[A-Za-z0-9_.-]+", b"/AS " + token, updated)
+            updated = re.sub(rb"/AS\s*/[A-Za-z0-9_.-]+", lambda _m: b"/AS " + token, updated)
             return updated
 
         escaped = b"(" + _pdf_escape(str(val)) + b")"
         updated = re.sub(rb"/AP\s*<<[^<>]*>>", b"", chunk)
         updated = re.sub(rb"/AP\s+\d+\s+\d+\s+R", b"", updated)
         if re.search(rb"/V\s*(?:\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>)", updated):
-            updated = re.sub(rb"/V\s*(?:\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>)", b"/V " + escaped, updated, count=1)
+            updated = re.sub(rb"/V\s*(?:\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>)", lambda _m: b"/V " + escaped, updated, count=1)
         else:
             updated = updated[:-2] + b" /V " + escaped + b" >>"
         return updated
@@ -422,7 +454,8 @@ def fill_acroform_pdf(input_pdf: str, output_pdf: str, values: dict) -> dict:
     if b"/AcroForm" in patched and b"/NeedAppearances" not in patched:
         patched = patched.replace(b"/AcroForm <<", b"/AcroForm << /NeedAppearances true ", 1)
 
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+    out_dir = os.path.dirname(os.path.abspath(output_pdf)) or "."
+    with tempfile.NamedTemporaryFile(suffix=".pdf", dir=out_dir, delete=False) as tf:
         tf.write(patched)
         tmp_filled = tf.name
 

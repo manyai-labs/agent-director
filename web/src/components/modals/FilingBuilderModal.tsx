@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -428,17 +428,29 @@ export function FilingBuilderModal({
       if (prev.some((t) => t.kind === 'filing' && t.filingCheckId === fc.id)) {
         return prev.filter((t) => !(t.kind === 'filing' && t.filingCheckId === fc.id));
       }
+      const docTitle = (fc.quoteAudit as any)?._artifacts?.documentTitle;
       return [
         ...prev,
         {
           key: nextKey('btab'),
           kind: 'filing',
           filingCheckId: fc.id,
-          tabLabel: `Form ${fc.formCode} (${fc.verdict.toUpperCase()})`,
+          tabLabel: docTitle ? `${docTitle} (Form ${fc.formCode})` : `Form ${fc.formCode} (${fc.verdict.toUpperCase()})`,
           meta: fc.filingPdfPath || fc.artifactPath,
         },
       ];
     });
+  };
+
+  const addCheckAndOpenBundle = (checkId: string) => {
+    const found = filingChecks.find((c) => c.id === checkId);
+    if (found && !isFilingInBundle(found.id)) {
+      toggleFilingInBundle(found);
+    }
+    setAssembledCard(null);
+    setBundleMeta(null);
+    setError(null);
+    setTab('bundle');
   };
 
   const toggleEvidenceInBundle = (ev: MatterEvidence, idx: number) => {
@@ -551,6 +563,7 @@ export function FilingBuilderModal({
       deponentName: selectedForm.isAffidavit ? deponentName.trim() || applicants[0] : undefined,
       aiUsed,
       redactPiiForFilingCopy,
+      dualCopy: redactPiiForFilingCopy,
     };
 
     try {
@@ -704,15 +717,22 @@ export function FilingBuilderModal({
     });
   }, [activeOfficialForm, formSourceMode, applicantsText, respondentsText, courtName, courtFileNumber]);
 
+  const inspectSeqRef = useRef(0);
+
   const handleInspectUploadedForm = async (evidenceId: string) => {
+    const seq = ++inspectSeqRef.current;
     setSelectedUploadEvidenceId(evidenceId);
     setInspectedTemplate(null);
     setOfficialFormValues({});
-    if (!evidenceId) return;
+    if (!evidenceId) {
+      setInspectBusy(false);
+      return;
+    }
     setInspectBusy(true);
     setError(null);
     try {
       const res = await legalApi.inspectFormTemplate(matter.id, evidenceId);
+      if (inspectSeqRef.current !== seq) return;
       setInspectedTemplate(res);
       const defaults: Record<string, unknown> = {};
       for (const f of res.fields) {
@@ -720,9 +740,10 @@ export function FilingBuilderModal({
       }
       setOfficialFormValues(defaults);
     } catch (err) {
+      if (inspectSeqRef.current !== seq) return;
       setError((err as Error).message || 'Could not inspect uploaded court form fields.');
     } finally {
-      setInspectBusy(false);
+      if (inspectSeqRef.current === seq) setInspectBusy(false);
     }
   };
 
@@ -812,18 +833,31 @@ export function FilingBuilderModal({
         {assembledCard ? (
           <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm text-xs"
-                onClick={() => {
-                  setAssembledCard(null);
-                  setBundleMeta(null);
-                  setError(null);
-                }}
-              >
-                <ArrowLeft size={13} />
-                <span>Back to Builder</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm text-xs"
+                  onClick={() => {
+                    setAssembledCard(null);
+                    setBundleMeta(null);
+                    setError(null);
+                  }}
+                >
+                  <ArrowLeft size={13} />
+                  <span>Back to Builder</span>
+                </button>
+                {!bundleMeta && assembledCard.formCode !== 'MOTION_RECORD' && (
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm text-xs"
+                    onClick={() => addCheckAndOpenBundle(assembledCard.checkId)}
+                    data-testid="add-filing-to-bundle-btn"
+                  >
+                    <FolderArchive size={13} />
+                    <span>Add to Motion Record Bundle</span>
+                  </button>
+                )}
+              </div>
 
               {resultHasDualCopy && (
                 <div
@@ -1453,7 +1487,7 @@ export function FilingBuilderModal({
                   </button>
                 </div>
               </form>
-            ) : (
+            ) : tab === 'bundle' ? (
               /* Motion Record Bundle Tab */
               <form onSubmit={handleAssembleBundle} className="flex-1 min-h-0 flex flex-col">
                 <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
@@ -1475,7 +1509,7 @@ export function FilingBuilderModal({
                     {/* Assembled Filings */}
                     <section className="space-y-2">
                       <div className="cfg-section__label">
-                        1. Select Assembled Filings ({pdfEligibleFilings.length})
+                        1. Select Assembled Filings &amp; Official Forms ({pdfEligibleFilings.length})
                       </div>
                       <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] divide-y divide-[var(--wb-border)] max-h-52 overflow-y-auto">
                         {pdfEligibleFilings.length === 0 ? (
@@ -1500,8 +1534,9 @@ export function FilingBuilderModal({
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="font-semibold text-[var(--wb-ink)]">
-                                      Form {fc.formCode}
+                                      {(fc.quoteAudit as any)?._artifacts?.documentTitle || `Form ${fc.formCode}`}
                                     </span>
+                                    <span className="wb-pill font-mono">{fc.formCode}</span>
                                     <span
                                       className={`wb-pill ${
                                         fc.verdict === 'pass'
@@ -1704,7 +1739,7 @@ export function FilingBuilderModal({
                   </button>
                 </div>
               </form>
-            )}
+            ) : null}
 
             {tab === 'forms' && (
               <form onSubmit={handleFillOfficialForm} className="flex-1 min-h-0 flex flex-col">
@@ -1717,6 +1752,7 @@ export function FilingBuilderModal({
                         className={formSourceMode === 'builtin' ? 'is-active' : ''}
                         onClick={() => {
                           setFormSourceMode('builtin');
+                          setOfficialFormValues({});
                           setError(null);
                         }}
                       >
@@ -1728,6 +1764,9 @@ export function FilingBuilderModal({
                         className={formSourceMode === 'uploaded' ? 'is-active' : ''}
                         onClick={() => {
                           setFormSourceMode('uploaded');
+                          setOfficialFormValues({});
+                          setInspectedTemplate(null);
+                          setSelectedUploadEvidenceId('');
                           setError(null);
                         }}
                       >

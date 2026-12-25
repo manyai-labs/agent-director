@@ -100,8 +100,8 @@ export function resolveMatterFilePath(matterId: string, relPath: string, opts: {
   let cur = realRoot;
   for (const seg of segs) {
     cur = path.join(cur, seg);
-    if (fsSync.existsSync(cur)) {
-      const lst = fsSync.lstatSync(cur);
+    const lst = fsSync.lstatSync(cur, { throwIfNoEntry: false });
+    if (lst) {
       if (lst.isSymbolicLink()) throw new Error('Symlinks are forbidden inside matter directories');
       const realCur = fsSync.realpathSync(cur);
       if (realCur !== realRoot && !realCur.startsWith(`${realRoot}${path.sep}`)) {

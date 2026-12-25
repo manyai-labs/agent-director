@@ -469,6 +469,7 @@ export interface CourtDocumentSpecInput {
   deponentName?: string;
   aiUsed?: boolean;
   redactPiiForFilingCopy?: boolean;
+  dualCopy?: boolean;
 }
 
 // ---------------- Request Payload Types ----------------
@@ -596,6 +597,59 @@ export interface OfficialFormTemplate {
   officialSourceUrl: string;
   description: string;
   fields: OfficialFormField[];
+}
+
+export interface ContradictionSideRef {
+  evidenceId: string;
+  filename: string;
+  exhibitLabel: string | null;
+  sourceOrigin: string;
+  side: 'opposing' | 'own';
+  page: number | null;
+  value: string;
+  excerpt: string;
+}
+
+export interface ContradictionFinding {
+  id: string;
+  kind: 'amount_conflict' | 'date_conflict' | 'polarity_conflict' | 'missing_exhibit';
+  severity: 'high' | 'medium';
+  summary: string;
+  sharedAnchors: string[];
+  crossSide: boolean;
+  sourceA: ContradictionSideRef;
+  sourceB?: ContradictionSideRef;
+  impeachmentNote: string;
+}
+
+export interface MissingExhibitGap {
+  refLabel: string;
+  normalizedLetter: string;
+  citedIn: {
+    evidenceId: string;
+    filename: string;
+    page: number | null;
+    excerpt: string;
+  }[];
+}
+
+export interface MatterContradictionsReport {
+  matterId: string;
+  matterTitle: string;
+  jurisdiction: string;
+  evidenceScanned: number;
+  hasRestrictedDiscovery: boolean;
+  findings: ContradictionFinding[];
+  missingExhibits: MissingExhibitGap[];
+  summary: {
+    totalFindings: number;
+    crossSideCount: number;
+    amountConflicts: number;
+    dateConflicts: number;
+    polarityConflicts: number;
+    missingExhibitCount: number;
+  };
+  generatedAt: string;
 }
 
 export interface InspectedFormTemplate {
@@ -911,6 +965,7 @@ export const legalApi = {
     matterId: string,
     payload: UploadEvidenceInput,
     onProgress?: (p: UploadProgress) => void,
+    signal?: AbortSignal,
   ): Promise<{ evidence: MatterEvidence; ocr?: { ocrPerformed?: boolean; hasTextLayer?: boolean; deferred?: boolean; warning?: string } | null }> => {
     if (payload.file.size > MAX_EVIDENCE_BYTES) {
       throw new ApiError(
@@ -943,6 +998,7 @@ export const legalApi = {
       headers,
       onProgress,
       MAX_EVIDENCE_BYTES,
+      signal,
     );
   },
 
@@ -1221,4 +1277,13 @@ export const legalApi = {
 
   timelineDocxUrl: (matterId: string): string =>
     `/api/legal/matters/${encodeURIComponent(matterId)}/timeline.docx`,
+
+  getMatterContradictions: (matterId: string) =>
+    apiJson<{ ok: true; report: MatterContradictionsReport }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/contradictions`,
+    ),
+
+  exportContradictionsDocxUrl: (matterId: string): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/contradictions.docx`,
 };

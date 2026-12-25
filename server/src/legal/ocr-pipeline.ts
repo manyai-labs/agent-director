@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { db } from '../db.js';
+import { readBoundedPrefixSync } from '../lib/stream-upload.js';
 import { ensureMatterDirectories, matterRootDir, resolveMatterFilePath } from './matters.js';
 
 const execFileAsync = promisify(execFile);
@@ -303,9 +304,9 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
   const tesseractBin = resolveBinary('/usr/bin/tesseract', 'tesseract');
   const gsBin = resolveBinary('/usr/bin/gs', 'gs');
 
-  // 1. Plain-text exhibits: copy normalized text to evidence/ocr/<evidenceId>.txt without running OCR
+  // 1. Plain-text exhibits: copy bounded prefix to evidence/ocr/<evidenceId>.txt without loading 500MB into RAM
   if (isTextInput(opts.mimeType, realOriginal)) {
-    const raw = await fs.readFile(realOriginal, 'utf8');
+    const raw = readBoundedPrefixSync(realOriginal, 4 * 1024 * 1024);
     const trimmedLen = raw.trim().length;
     await writeTextAtomicInOcrDir(ocrRealDir, ocrTxtAbs, raw);
     updateMatterEvidenceOcrRecord(opts.matterId, evidenceId, ocrTxtRel, null);

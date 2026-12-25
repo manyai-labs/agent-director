@@ -6,7 +6,7 @@ import { UserError } from '../bots.js';
 import { db } from '../db.js';
 import { env } from '../env.js';
 import { requireUser, type AuthVars } from '../lib/auth.js';
-import { decodeHeaderValue, PayloadTooLargeError } from '../lib/stream-upload.js';
+import { decodeHeaderValue, PayloadTooLargeError, readBoundedPrefixSync, readBoundedStreamBytes } from '../lib/stream-upload.js';
 import { dispatchLegalFilingAlert } from '../notify/out-of-band.js';
 import { getBotRow, updateRow } from '../store.js';
 import { assembleMotionRecordBundle, buildRule4061Schedules } from './bundler.js';
@@ -20,6 +20,10 @@ import {
   inspectMatterFormTemplate,
   listOfficialFormTemplates,
 } from './form-templates.js';
+import {
+  buildMatterContradictions,
+  exportContradictionsDocx,
+} from './contradictions.js';
 import {
   buildMatterEvidenceTimeline,
   deletePrecedent,
@@ -349,11 +353,9 @@ function readEvidenceTextSafe(matterId: string, ev: MatterEvidence, maxBytes = 5
   for (const rel of candidates) {
     try {
       const abs = resolveMatterFilePath(matterId, rel);
-      if (!fsSync.existsSync(abs)) continue;
-      const lst = fsSync.lstatSync(abs);
-      if (lst.isSymbolicLink() || !lst.isFile()) continue;
-      const buf = fsSync.readFileSync(abs);
-      return (buf.byteLength > maxBytes ? buf.subarray(0, maxBytes) : buf).toString('utf8');
+      const lst = fsSync.lstatSync(abs, { throwIfNoEntry: false });
+      if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+      return readBoundedPrefixSync(abs, maxBytes);
     } catch {
       /* try next candidate */
     }
@@ -900,7 +902,25 @@ legalApi.post('/matters/:id/evidence', async (c) => {
   };
 
   if (ct.includes('multipart/form-data')) {
-    const form = await c.req.formData();
+    const mpCap = Math.min(maxBytes, MAX_JSON_EVIDENCE_BYTES + 2 * 1024 * 1024);
+    const rawLen = Number.parseInt(c.req.header('content-length') || '', 10);
+    if (Number.isFinite(rawLen) && rawLen > mpCap) {
+      return c.json({ error: `Multipart upload exceeds ${Math.round(MAX_JSON_EVIDENCE_BYTES / (1024 * 1024))} MB limit; use raw binary streaming upload for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
+    }
+    const rawStream = c.req.raw.body;
+    if (!rawStream) return c.json({ error: 'Empty multipart body.' }, 400);
+    let mpBuf: Buffer;
+    try {
+      mpBuf = await readBoundedStreamBytes(rawStream, mpCap);
+    } catch (e: any) {
+      if (e instanceof PayloadTooLargeError) {
+        return c.json({ error: `Multipart upload exceeds ${Math.round(MAX_JSON_EVIDENCE_BYTES / (1024 * 1024))} MB limit; use raw binary streaming upload for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
+      }
+      throw e;
+    }
+    const form = await new Response(new Uint8Array(mpBuf), {
+      headers: { 'content-type': c.req.header('content-type') || 'multipart/form-data' },
+    }).formData();
     const file = form.get('file');
     if (!(file instanceof File)) {
       return c.json({ error: 'Multipart upload requires a `file` field.' }, 400);
@@ -924,7 +944,19 @@ legalApi.post('/matters/:id/evidence', async (c) => {
     const rawUrl = String(form.get('canliiUrl') ?? form.get('canlii_url') ?? '').trim();
     canliiUrl = rawUrl || null;
   } else if (ct.includes('application/json')) {
-    const j = (await c.req.json()) as Record<string, any>;
+    const jsonRawCap = Math.min(maxBytes, Math.ceil(MAX_JSON_EVIDENCE_BYTES * 1.4));
+    const rawStream = c.req.raw.body;
+    if (!rawStream) return c.json({ error: 'Empty JSON body.' }, 400);
+    let jsonBuf: Buffer;
+    try {
+      jsonBuf = await readBoundedStreamBytes(rawStream, jsonRawCap);
+    } catch (e: any) {
+      if (e instanceof PayloadTooLargeError) {
+        return c.json({ error: `JSON upload exceeds ${Math.round(MAX_JSON_EVIDENCE_BYTES / (1024 * 1024))} MB limit; use raw binary streaming upload for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
+      }
+      throw e;
+    }
+    const j = JSON.parse(jsonBuf.toString('utf8')) as Record<string, any>;
     filename = String(j?.filename || 'exhibit.txt').trim();
     mimeType = String(j?.mimeType || j?.mime_type || 'text/plain').trim();
     if (typeof j?.contentBase64 === 'string') {
@@ -1355,13 +1387,15 @@ const handleAssemble = async (c: any) => {
       enablePdfA: body?.enablePdfA !== false,
       botId,
     });
-    void dispatchLegalFilingAlert({
-      userId: user.id,
-      matterCode: matter.matterNumber || matter.id,
-      formCode: res.filingCheck.formCode,
-      verdict: res.filingCheck.verdict,
-      kind: 'filing',
-    }).catch(() => {});
+    if (matter.privacyTier !== 'strict_local') {
+      void dispatchLegalFilingAlert({
+        userId: user.id,
+        matterCode: matter.id,
+        formCode: res.filingCheck.formCode,
+        verdict: res.filingCheck.verdict,
+        kind: 'filing',
+      }).catch(() => {});
+    }
     return c.json(
       {
         filingCheck: serializeFilingCheckForApi(res.filingCheck),
@@ -1671,13 +1705,15 @@ legalApi.post('/matters/:id/forms/fill', async (c) => {
       values: body.values,
       aiUsed: body.aiUsed,
     });
-    void dispatchLegalFilingAlert({
-      userId: user.id,
-      matterCode: matter.matterNumber || matter.id,
-      formCode: res.filingCheck.formCode,
-      verdict: res.filingCheck.verdict,
-      kind: 'official_form',
-    }).catch(() => {});
+    if (matter.privacyTier !== 'strict_local') {
+      void dispatchLegalFilingAlert({
+        userId: user.id,
+        matterCode: matter.id,
+        formCode: res.filingCheck.formCode,
+        verdict: res.filingCheck.verdict,
+        kind: 'official_form',
+      }).catch(() => {});
+    }
     return c.json(res, 201);
   } catch (err: any) {
     return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
@@ -1765,4 +1801,35 @@ legalApi.get('/matters/:id/timeline.docx', (c) => {
       'Cache-Control': 'no-store',
     },
   });
+});
+
+legalApi.get('/matters/:id/contradictions', (c) => {
+  const user = c.get('user');
+  try {
+    const report = buildMatterContradictions(user.id, c.req.param('id'));
+    return c.json({ ok: true, report });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+legalApi.get('/matters/:id/contradictions.docx', (c) => {
+  const user = c.get('user');
+  try {
+    const report = buildMatterContradictions(user.id, c.req.param('id'));
+    const docx = exportContradictionsDocx(report);
+    const safe = report.matterId.replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+    return new Response(new Uint8Array(docx), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Disposition': `attachment; filename="${safe}-contradictions-matrix.docx"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
 });

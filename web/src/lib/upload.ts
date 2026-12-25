@@ -60,11 +60,15 @@ export function uploadBinaryWithProgress<T>(
   headers: Record<string, string> = {},
   onProgress?: (p: UploadProgress) => void,
   maxBytes: number = MAX_UPLOAD_BYTES,
+  signal?: AbortSignal,
 ): Promise<T> {
   if (file.size > maxBytes) {
     const capMb = Math.round(maxBytes / (1024 * 1024));
     const fileMb = (file.size / (1024 * 1024)).toFixed(1);
     return Promise.reject(new ApiError(413, `File exceeds the ${capMb} MB upload limit (${fileMb} MB).`));
+  }
+  if (signal?.aborted) {
+    return Promise.reject(new ApiError(0, 'File upload was cancelled.'));
   }
 
   return new Promise<T>((resolve, reject) => {
@@ -78,6 +82,18 @@ export function uploadBinaryWithProgress<T>(
       if (v !== undefined && v !== '') xhr.setRequestHeader(k, v);
     }
 
+    const onAbortSignal = () => {
+      try {
+        xhr.abort();
+      } catch {
+        /* ignore */
+      }
+    };
+    const cleanupSignal = () => {
+      signal?.removeEventListener('abort', onAbortSignal);
+    };
+    signal?.addEventListener('abort', onAbortSignal, { once: true });
+
     if (onProgress) {
       xhr.upload.onprogress = (ev) => {
         const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size || 1;
@@ -88,16 +104,23 @@ export function uploadBinaryWithProgress<T>(
     }
 
     xhr.onload = () => {
+      cleanupSignal();
       const text = xhr.responseText || '';
       let parsed: any = null;
+      let parseFailed = false;
       if (text) {
         try {
           parsed = JSON.parse(text);
         } catch {
           parsed = null;
+          parseFailed = true;
         }
       }
       if (xhr.status >= 200 && xhr.status < 300) {
+        if (parseFailed) {
+          reject(new ApiError(xhr.status, 'Server returned an invalid non-JSON upload response.'));
+          return;
+        }
         resolve((parsed ?? {}) as T);
       } else {
         const msg = parsed?.error || xhr.statusText || `Upload failed (HTTP ${xhr.status}).`;
@@ -106,10 +129,12 @@ export function uploadBinaryWithProgress<T>(
     };
 
     xhr.onerror = () => {
+      cleanupSignal();
       reject(new ApiError(0, 'Network error during file upload. Check your connection and retry.'));
     };
 
     xhr.onabort = () => {
+      cleanupSignal();
       reject(new ApiError(0, 'File upload was cancelled.'));
     };
 

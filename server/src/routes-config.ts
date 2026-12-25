@@ -20,7 +20,7 @@ import { noteControlHandback } from './runtime/run-engine.js';
 import { engineInfo, engineKind, forgetEngineOptions, restartEngine, stopOwnScreen } from './engine.js';
 import { idleConfig, viewerCount } from './idle.js';
 import { getPdfInfo, renderPdfPagePng } from './legal/pdf-preview.js';
-import { decodeHeaderValue, PayloadTooLargeError, streamToFile } from './lib/stream-upload.js';
+import { decodeHeaderValue, PayloadTooLargeError, readBoundedStreamBytes, streamToFile } from './lib/stream-upload.js';
 import type { LibraryFile } from './types.js';
 
 const enginePatchSchema = z.object({
@@ -373,7 +373,19 @@ configApi.post('/bots/:id/files/upload', async (c) => {
 
   // Mode 1: Legacy JSON upload (`{ filename, content, encoding }`) — kept for small files & backwards compatibility
   if (ct.includes('application/json')) {
-    const p = fileUploadSchema.parse(await c.req.json());
+    const jsonRawCap = Math.min(maxBytes, Math.ceil(MAX_JSON_UPLOAD_BYTES * 1.4));
+    const rawStream = c.req.raw.body;
+    if (!rawStream) return c.json({ error: 'Empty JSON upload body.' }, 400);
+    let jsonBuf: Buffer;
+    try {
+      jsonBuf = await readBoundedStreamBytes(rawStream, jsonRawCap);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return c.json({ error: `JSON upload exceeds ${Math.round(MAX_JSON_UPLOAD_BYTES / (1024 * 1024))} MB limit; use binary streaming upload for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
+      }
+      throw err;
+    }
+    const p = fileUploadSchema.parse(JSON.parse(jsonBuf.toString('utf8')));
     const cleanName = sanitizeName(p.filename);
     const targetOrErr = await assertWritableTarget(cleanName);
     if (typeof targetOrErr !== 'string') return targetOrErr;
@@ -408,7 +420,21 @@ configApi.post('/bots/:id/files/upload', async (c) => {
   let bodyStream: ReadableStream<Uint8Array> | null = null;
 
   if (ct.includes('multipart/form-data')) {
-    const form = await c.req.formData();
+    const mpCap = Math.min(maxBytes, MAX_JSON_UPLOAD_BYTES + 2 * 1024 * 1024);
+    const rawStream = c.req.raw.body;
+    if (!rawStream) return c.json({ error: 'Empty multipart upload body.' }, 400);
+    let mpBuf: Buffer;
+    try {
+      mpBuf = await readBoundedStreamBytes(rawStream, mpCap);
+    } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return c.json({ error: `Multipart upload exceeds ${Math.round(MAX_JSON_UPLOAD_BYTES / (1024 * 1024))} MB limit; use raw binary streaming upload for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
+      }
+      throw err;
+    }
+    const form = await new Response(new Uint8Array(mpBuf), {
+      headers: { 'content-type': c.req.header('content-type') || 'multipart/form-data' },
+    }).formData();
     const file = form.get('file');
     if (!(file instanceof File)) {
       return c.json({ error: 'Multipart upload requires a `file` field.' }, 400);

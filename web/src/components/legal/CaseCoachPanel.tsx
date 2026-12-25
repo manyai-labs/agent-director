@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -69,57 +69,85 @@ export function CaseCoachPanel({
   const [showGlossary, setShowGlossary] = useState(workspaceMode === 'srl');
   const [error, setError] = useState<string | null>(null);
 
+  const activeMatterRef = useRef(matter.id);
+  const reqSeqRef = useRef(0);
+  activeMatterRef.current = matter.id;
+
   const loadGuide = useCallback(async () => {
+    const targetMatterId = matter.id;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await legalApi.getCaseGuide(matter.id);
+      const res = await legalApi.getCaseGuide(targetMatterId);
+      if (activeMatterRef.current !== targetMatterId || reqSeqRef.current !== seq) return;
       setGuide(res.guide);
       setExpandedId((prev) => prev ?? res.guide.nextStepId ?? res.guide.steps[0]?.id ?? null);
     } catch (err) {
+      if (activeMatterRef.current !== targetMatterId || reqSeqRef.current !== seq) return;
       setError((err as Error).message || 'Could not load step-by-step case guide.');
     } finally {
-      setLoading(false);
+      if (activeMatterRef.current === targetMatterId && reqSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [matter.id]);
 
+  // Reset guide & expanded card ONLY when switching matters (not on refreshTrigger)
   useEffect(() => {
+    setGuide(null);
     setExpandedId(null);
+  }, [matter.id]);
+
+  useEffect(() => {
     void loadGuide();
   }, [matter.id, workspaceMode, refreshTrigger, loadGuide]);
 
   const handleTrackChange = async (track: ProceedingTrack) => {
     if (savingTrack) return;
+    const targetMatterId = matter.id;
+    const seq = ++reqSeqRef.current;
     setSavingTrack(true);
     setError(null);
     try {
-      const res = await legalApi.updateCaseGuide(matter.id, { proceedingTrack: track });
+      const res = await legalApi.updateCaseGuide(targetMatterId, { proceedingTrack: track });
+      if (activeMatterRef.current !== targetMatterId || reqSeqRef.current !== seq) return;
       setGuide(res.guide);
     } catch (err) {
-      setError((err as Error).message || 'Could not update proceeding track.');
+      if (activeMatterRef.current === targetMatterId) {
+        setError((err as Error).message || 'Could not update proceeding track.');
+      }
     } finally {
-      setSavingTrack(false);
+      if (activeMatterRef.current === targetMatterId) setSavingTrack(false);
     }
   };
 
   const handleToggleManualStep = async (key: 'commission' | 'serve' | 'file_portal') => {
     if (!guide) return;
+    const targetMatterId = matter.id;
+    const seq = ++reqSeqRef.current;
     const nextVal = !guide.manualSteps[key];
     try {
-      const res = await legalApi.updateCaseGuide(matter.id, {
+      const res = await legalApi.updateCaseGuide(targetMatterId, {
         manualSteps: { [key]: nextVal },
       });
+      if (activeMatterRef.current !== targetMatterId || reqSeqRef.current !== seq) return;
       setGuide(res.guide);
     } catch (err) {
-      setError((err as Error).message || 'Could not save step progress.');
+      if (activeMatterRef.current === targetMatterId) {
+        setError((err as Error).message || 'Could not save step progress.');
+      }
     }
   };
 
   const handleCoachClick = async (step: CaseGuideStep) => {
     if (coachingStepId) return;
     setCoachingStepId(step.id);
+    setError(null);
     try {
       await onCoachInChat(step);
+    } catch (err) {
+      setError((err as Error).message || 'Could not send coaching prompt to Legal Director.');
     } finally {
       setCoachingStepId(null);
     }

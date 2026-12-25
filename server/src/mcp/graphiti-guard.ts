@@ -2,16 +2,17 @@ import { recordAudit } from '../policy/broker.js';
 import type { McpServerRow } from './client.js';
 
 /**
- * Hard Server-Side Matter Ethical Wall for Graphiti Legal Knowledge Graph MCP.
+ * Hard Server-Side Matter Ethical Wall for Graphiti Knowledge Graph MCP.
  *
  * Security & Ethics Invariants (*MacDonald Estate v. Martin*):
- * 1. Every Graphiti tool call targeting a legal Graphiti server (or any Graphiti server
- *    while an active legal matter is selected) MUST carry an active `matterId`.
- * 2. Server-side policy FORCIBLY injects/overwrites `group_id` (on `add_memory`) or
- *    `group_ids = [matter_<matterId>]` (on `search_nodes`, `search_memory_facts`, `get_episodes`)
- *    so a bot can NEVER query or write across matters — even under prompt injection.
- * 3. Destructive / unscoped UUID-only operations (`clear_graph`, `delete_entity_edge`,
- *    `delete_episode`, `get_entity_edge`) are HARD BLOCKED under Matter Ethical Wall policy.
+ * 1. Strict per-tool allowlist (fail-closed): only explicitly group-scoped Graphiti tools
+ *    are permitted; destructive or unscoped UUID tools (`clear_graph`, `delete_*`, `get_entity_*`,
+ *    or unknown tools) are HARD BLOCKED.
+ * 2. Every detected Graphiti MCP server (regardless of slug/name) requires an active `matterId`
+ *    for any non-status tool call so client facts can never mix across matters or touch a shared graph.
+ * 3. Rejects non-plain-object `args`, strips all conflicting/cased group or UUID aliases
+ *    (`group_id`, `group_ids`, `groupId`, `groupIds`, `GROUP_IDS`, `*_uuid`), and forcibly writes
+ *    the canonical `group_id = matter_<id>` or `group_ids = [matter_<id>]`.
  */
 
 export const GRAPHITI_PRESET_SLUG = 'graphiti_legal';
@@ -19,19 +20,23 @@ export const GRAPHITI_DEFAULT_URL = 'http://127.0.0.1:8000/mcp';
 export const GRAPHITI_DEFAULT_TIMEOUT_MS = 60_000;
 export const GRAPHITI_READ_ONLY_TOOLS = [
   'search_nodes',
+  'search_memory_nodes',
   'search_memory_facts',
+  'search_facts',
   'get_episodes',
   'get_status',
 ] as const;
 
 const GROUP_ID_SINGLE_TOOLS = new Set(['add_memory']);
-const GROUP_IDS_ARRAY_TOOLS = new Set(['search_nodes', 'search_memory_facts', 'get_episodes']);
-const BLOCKED_ETHICAL_WALL_TOOLS = new Set([
-  'clear_graph',
-  'delete_entity_edge',
-  'delete_episode',
-  'get_entity_edge',
+const GROUP_IDS_ARRAY_TOOLS = new Set([
+  'search_nodes',
+  'search_memory_nodes',
+  'search_memory_facts',
+  'search_facts',
+  'get_episodes',
 ]);
+const GROUP_KEY_RE = /^group[_-]?ids?$/i;
+const UNSCOPED_UUID_KEY_RE = /(?:^|[_-])uuids?$/i;
 
 /** Deterministic, safe Neo4j / Graphiti group_id bound strictly to one legal matter. */
 export function matterGraphitiGroupId(matterId: string): string {
@@ -50,7 +55,7 @@ export function isGraphitiMcpServer(server: Pick<McpServerRow, 'slug' | 'name' |
       const parsed = JSON.parse(server.tools_cache_json);
       if (Array.isArray(parsed)) {
         const names = new Set(parsed.map((t: any) => String(t?.name ?? '').toLowerCase()));
-        if (names.has('add_memory') && names.has('search_memory_facts') && names.has('search_nodes')) {
+        if (names.has('add_memory') && (names.has('search_memory_facts') || names.has('search_facts')) && (names.has('search_nodes') || names.has('search_memory_nodes'))) {
           return true;
         }
       }
@@ -68,6 +73,18 @@ export function isLegalGraphitiServer(server: Pick<McpServerRow, 'slug' | 'name'
   return slug === GRAPHITI_PRESET_SLUG || slug.includes('legal') || name.includes('legal');
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function extractStringValues(val: unknown): string[] {
+  if (typeof val === 'string') return val.trim() ? [val.trim()] : [];
+  if (Array.isArray(val)) return val.map((x) => String(x ?? '').trim()).filter(Boolean);
+  return [];
+}
+
 export type GraphitiWallResult =
   | {
       ok: true;
@@ -82,7 +99,7 @@ export type GraphitiWallResult =
 
 /**
  * Enforce per-matter `group_id` / `group_ids` isolation before forwarding a tool call
- * to Graphiti MCP. Never mutates the caller's original `args` object.
+ * to Graphiti MCP. Fail-closed on unknown tools, missing matterId, or malformed args.
  */
 export function enforceGraphitiMatterWall(opts: {
   server: McpServerRow;
@@ -99,18 +116,13 @@ export function enforceGraphitiMatterWall(opts: {
 
   const tool = opts.toolName.trim().toLowerCase();
   if (tool === 'get_status') {
-    return { ok: true, args: opts.args };
+    return { ok: true, args: {} };
   }
 
   const matterId = typeof opts.matterId === 'string' && opts.matterId.trim() ? opts.matterId.trim() : null;
-  const requireMatter = isLegalGraphitiServer(opts.server) || Boolean(matterId);
-  if (!requireMatter) {
-    return { ok: true, args: opts.args };
-  }
-
   if (!matterId) {
     const reason =
-      'Blocked by Matter Ethical Wall (MacDonald Estate): Graphiti Legal Knowledge Graph requires an active legal matter (matter_id) so client facts never mix across cases.';
+      'Blocked by Matter Ethical Wall (MacDonald Estate): Graphiti Knowledge Graph requires an active legal matter (matter_id) so client facts never mix across cases.';
     recordAudit({
       userId: opts.userId,
       botId: opts.botId,
@@ -126,11 +138,13 @@ export function enforceGraphitiMatterWall(opts: {
     return { ok: false, error: reason };
   }
 
-  if (BLOCKED_ETHICAL_WALL_TOOLS.has(tool)) {
+  const isSingleTool = GROUP_ID_SINGLE_TOOLS.has(tool);
+  const isArrayTool = GROUP_IDS_ARRAY_TOOLS.has(tool);
+  if (!isSingleTool && !isArrayTool) {
     const reason =
       tool === 'clear_graph'
         ? 'Blocked by Matter Ethical Wall: Graphiti `clear_graph` is disabled to protect matter evidentiary integrity.'
-        : `Blocked by Matter Ethical Wall: Graphiti \`${tool}\` operates by unscoped UUID without group_id isolation and is disabled for active legal matters.`;
+        : `Blocked by Matter Ethical Wall: Graphiti tool \`${tool}\` is not on the group-isolated allowlist and is disabled for active legal matters.`;
     recordAudit({
       userId: opts.userId,
       botId: opts.botId,
@@ -141,31 +155,37 @@ export function enforceGraphitiMatterWall(opts: {
         serverSlug: opts.server.slug,
         toolName: tool,
         matterId,
-        reason: 'blocked_unscoped_or_destructive_tool',
+        reason: 'blocked_unlisted_or_destructive_tool',
       },
     });
     return { ok: false, error: reason };
   }
 
+  if (opts.args !== undefined && opts.args !== null && !isPlainObject(opts.args)) {
+    return { ok: false, error: 'Blocked by Matter Ethical Wall: Graphiti tool arguments must be a JSON object.' };
+  }
+
   const groupId = matterGraphitiGroupId(matterId);
-  const nextArgs: Record<string, unknown> = { ...(opts.args ?? {}) };
+  const nextArgs: Record<string, unknown> = {};
   let crossMatterAttempt = false;
 
-  if (GROUP_ID_SINGLE_TOOLS.has(tool)) {
-    const supplied = typeof nextArgs.group_id === 'string' ? nextArgs.group_id.trim() : '';
-    if (supplied && supplied !== groupId) crossMatterAttempt = true;
-    nextArgs.group_id = groupId;
-  } else if (GROUP_IDS_ARRAY_TOOLS.has(tool)) {
-    const suppliedArr = Array.isArray(nextArgs.group_ids)
-      ? nextArgs.group_ids.map((g) => String(g).trim()).filter(Boolean)
-      : [];
-    if (suppliedArr.some((g) => g !== groupId)) crossMatterAttempt = true;
-    nextArgs.group_ids = [groupId];
-  } else {
-    if (typeof nextArgs.group_id === 'string' && nextArgs.group_id.trim() && nextArgs.group_id.trim() !== groupId) {
-      crossMatterAttempt = true;
+  for (const [k, v] of Object.entries(opts.args ?? {})) {
+    if (GROUP_KEY_RE.test(k)) {
+      const vals = extractStringValues(v);
+      if (vals.some((g) => g !== groupId)) crossMatterAttempt = true;
+      continue; // strip ALL caller-supplied group_id / group_ids / groupId / groupIds aliases
     }
+    if (UNSCOPED_UUID_KEY_RE.test(k)) {
+      crossMatterAttempt = true;
+      continue; // strip unscoped graph node/edge UUID selectors (e.g. center_node_uuid)
+    }
+    nextArgs[k] = v;
+  }
+
+  if (isSingleTool) {
     nextArgs.group_id = groupId;
+  } else {
+    nextArgs.group_ids = [groupId];
   }
 
   recordAudit({

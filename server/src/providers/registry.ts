@@ -653,8 +653,20 @@ const modelsCache = new Map<string, { at: number; models: ModelOption[] }>();
 const MODELS_TTL_MS = 10 * 60_000;
 
 function invalidateModelsCache(userId: string, providerId?: string, credId?: string) {
-  if (providerId) modelsCache.delete(`${userId}:${providerId}`);
-  if (credId) modelsCache.delete(`${userId}:${credId}`);
+  const prefixes: string[] = [];
+  if (providerId) prefixes.push(`${userId}:${providerId}:`);
+  if (credId) prefixes.push(`${userId}:${credId}:`);
+  const nowMs = Date.now();
+  for (const [k, entry] of modelsCache.entries()) {
+    if (
+      nowMs - entry.at >= MODELS_TTL_MS ||
+      (providerId && k === `${userId}:${providerId}`) ||
+      (credId && k === `${userId}:${credId}`) ||
+      prefixes.some((p) => k.startsWith(p))
+    ) {
+      modelsCache.delete(k);
+    }
+  }
 }
 
 export function curatedModelsFor(providerId: string): ModelOption[] {
@@ -899,7 +911,11 @@ async function buildApiRoute(
   const veniceExtraBody =
     providerId === 'venice'
       ? {
-          venice_parameters: { include_venice_system_prompt: false },
+          venice_parameters: {
+            include_venice_system_prompt: false,
+            enable_web_search: 'off',
+            enable_web_scraping: false,
+          },
           ...(/^deepseek-v4/i.test(modelId)
             ? {
                 reasoning_effort:
@@ -983,7 +999,9 @@ export async function resolveModelRoute(
       (providerId === 'openai' && Boolean(cli?.codex.authenticated)));
 
   const fallbackProvider = (bot.fallback_provider_id ?? '').trim().toLowerCase();
-  const explicitFallback = fallbackProvider ? await buildApiRoute(user.id, fallbackProvider, bot.fallback_model_id, bot.effort) : null;
+  const explicitFallback = fallbackProvider
+    ? await buildApiRoute(user.id, fallbackProvider, bot.fallback_model_id, bot.effort).catch(() => null)
+    : null;
 
   if (pref === 'subscription_only') {
     if (!canUseSubForProvider) return null;
@@ -992,7 +1010,7 @@ export async function resolveModelRoute(
 
   if (pref === 'subscription_first' && canUseSubForProvider) {
     const primary = buildCliRoute(providerId as 'anthropic' | 'openai', bot.model);
-    const sameProviderApi = await buildApiRoute(user.id, providerId, bot.model, bot.effort);
+    const sameProviderApi = await buildApiRoute(user.id, providerId, bot.model, bot.effort).catch(() => null);
     const fallback = explicitFallback ?? sameProviderApi ?? undefined;
     return { ...primary, ...(fallback ? { fallback } : {}) };
   }

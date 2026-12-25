@@ -247,13 +247,22 @@ export function LegalDetailsTabs({
     [matter],
   );
 
+  const activeMatterRef = useRef<string | null>(matterId);
+  const loadSeqRef = useRef(0);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  activeMatterRef.current = matterId;
+
   const loadEvidence = useCallback(async () => {
     if (!matterId) return;
+    const targetId = matterId;
+    const seq = ++loadSeqRef.current;
     setEvidenceError(null);
     try {
-      const res = await legalApi.listEvidence(matterId);
+      const res = await legalApi.listEvidence(targetId);
+      if (activeMatterRef.current !== targetId) return;
       setEvidence(res.evidence);
     } catch (err) {
+      if (activeMatterRef.current !== targetId || loadSeqRef.current !== seq) return;
       setEvidence([]);
       setEvidenceError((err as Error).message || 'Could not load exhibits.');
     }
@@ -261,11 +270,14 @@ export function LegalDetailsTabs({
 
   const loadCitations = useCallback(async () => {
     if (!matterId) return;
+    const targetId = matterId;
     setCitationsError(null);
     try {
-      const res = await legalApi.listCitations(matterId);
+      const res = await legalApi.listCitations(targetId);
+      if (activeMatterRef.current !== targetId) return;
       setCitations(res.citations);
     } catch (err) {
+      if (activeMatterRef.current !== targetId) return;
       setCitations([]);
       setCitationsError((err as Error).message || 'Could not load citations.');
     }
@@ -273,11 +285,14 @@ export function LegalDetailsTabs({
 
   const loadDeadlines = useCallback(async () => {
     if (!matterId) return;
+    const targetId = matterId;
     setDeadlinesError(null);
     try {
-      const res = await legalApi.listDeadlines(matterId);
+      const res = await legalApi.listDeadlines(targetId);
+      if (activeMatterRef.current !== targetId) return;
       setDeadlines(res.deadlines);
     } catch (err) {
+      if (activeMatterRef.current !== targetId) return;
       setDeadlines([]);
       setDeadlinesError((err as Error).message || 'Could not load deadlines.');
     }
@@ -285,18 +300,27 @@ export function LegalDetailsTabs({
 
   const loadTimeEntries = useCallback(async () => {
     if (!matterId || workspaceMode !== 'lawyer') return;
+    const targetId = matterId;
     setTimeError(null);
     try {
-      const res = await legalApi.listTimeEntries(matterId);
+      const res = await legalApi.listTimeEntries(targetId);
+      if (activeMatterRef.current !== targetId) return;
       setTimeEntries(res.entries);
     } catch (err) {
+      if (activeMatterRef.current !== targetId) return;
       setTimeEntries([]);
       setTimeError((err as Error).message || 'Could not load time log.');
     }
   }, [matterId, workspaceMode]);
 
   useEffect(() => {
-    // Strictly clear per-matter draft form fields on matter switch (ethical wall UX)
+    // Abort any in-flight upload from the prior matter & clear per-matter state immediately
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setEvidence(null);
+    setCitations(null);
+    setDeadlines(null);
+    setTimeEntries(null);
     setShowUpload(false);
     setSelectedFiles([]);
     setExhibitLabel('');
@@ -320,10 +344,6 @@ export function LegalDetailsTabs({
     setSchedulesError(null);
 
     if (!matterId) {
-      setEvidence(null);
-      setCitations(null);
-      setDeadlines(null);
-      setTimeEntries(null);
       return;
     }
     void loadEvidence();
@@ -358,24 +378,29 @@ export function LegalDetailsTabs({
   const handleUploadEvidence = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!matterId || selectedFiles.length === 0 || uploading) return;
+    const targetMatterId = matterId;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setUploading(true);
     setEvidenceError(null);
     setUploadNotice(null);
     const warnings: string[] = [];
     const baseCount = evidence?.length ?? 0;
+    const queue = [...selectedFiles];
     try {
-      for (let i = 0; i < selectedFiles.length; i++) {
-        const file = selectedFiles[i];
+      for (let i = 0; i < queue.length; i++) {
+        if (controller.signal.aborted || activeMatterRef.current !== targetMatterId) return;
+        const file = queue[i];
         const label =
-          selectedFiles.length === 1
+          queue.length === 1
             ? exhibitLabel.trim() || undefined
             : i === 0 && exhibitLabel.trim()
               ? exhibitLabel.trim()
               : nextExhibitLabel(baseCount + i);
-        const prefix = selectedFiles.length > 1 ? `(${i + 1}/${selectedFiles.length}) ` : '';
+        const prefix = queue.length > 1 ? `(${i + 1}/${queue.length}) ` : '';
         setUploadProgressText(`${prefix}Uploading ${file.name} · 0%`);
         const res = await legalApi.uploadEvidence(
-          matterId,
+          targetMatterId,
           {
             file,
             sourceOrigin,
@@ -383,13 +408,20 @@ export function LegalDetailsTabs({
             publicationBanNote: pubBanNote.trim() || undefined,
           },
           (p) => {
+            if (activeMatterRef.current !== targetMatterId) return;
             setUploadProgressText(
               `${prefix}Uploading ${file.name} · ${p.percent}% (${formatBytes(p.loaded)} / ${formatBytes(p.total)})`,
             );
           },
+          controller.signal,
         );
         if (res.ocr?.warning) warnings.push(`${file.name}: ${res.ocr.warning}`);
+        // Remove succeeded file immediately so retries never duplicate earlier files
+        if (activeMatterRef.current === targetMatterId) {
+          setSelectedFiles((prev) => prev.filter((f) => f !== file));
+        }
       }
+      if (activeMatterRef.current !== targetMatterId) return;
       setSelectedFiles([]);
       setPubBanNote('');
       setExhibitLabel('');
@@ -398,10 +430,15 @@ export function LegalDetailsTabs({
       await loadEvidence();
       bumpGuide();
     } catch (err) {
-      setEvidenceError((err as Error).message || 'Exhibit upload failed.');
+      if (activeMatterRef.current === targetMatterId && !controller.signal.aborted) {
+        setEvidenceError((err as Error).message || 'Exhibit upload failed.');
+      }
     } finally {
-      setUploading(false);
-      setUploadProgressText(null);
+      if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
+      if (activeMatterRef.current === targetMatterId) {
+        setUploading(false);
+        setUploadProgressText(null);
+      }
     }
   };
 

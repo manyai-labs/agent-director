@@ -85,6 +85,7 @@ const caseGuide = await import('../server/dist/legal/case-guide.js');
 const graphitiGuard = await import('../server/dist/mcp/graphiti-guard.js');
 const formTemplates = await import('../server/dist/legal/form-templates.js');
 const precedentsTimeline = await import('../server/dist/legal/precedents-timeline.js');
+const contradictions = await import('../server/dist/legal/contradictions.js');
 const legalRoutesMod = await import('../server/dist/legal/routes.js');
 
 const legalApi = legalRoutesMod.legalApi ?? legalRoutesMod.default;
@@ -1811,7 +1812,7 @@ try {
     assert.deepEqual(searchRes.args.group_ids, ['matter_mat_ALPHA_1']);
     assert.equal(searchRes.crossMatterAttempt, true);
 
-    for (const blockedTool of ['clear_graph', 'delete_episode', 'delete_entity_edge', 'get_entity_edge']) {
+    for (const blockedTool of ['clear_graph', 'delete_episode', 'delete_entity_edge', 'get_entity_edge', 'delete_entity_node', 'get_node']) {
       const r = graphitiGuard.enforceGraphitiMatterWall({
         server: fakeLegalGraphiti,
         toolName: blockedTool,
@@ -1822,6 +1823,34 @@ try {
       });
       assert.equal(r.ok, false, `Graphiti tool ${blockedTool} must be hard-blocked under Matter Ethical Wall`);
     }
+
+    // Alias / casing & unscoped UUID stripping check
+    const aliasCheck = graphitiGuard.enforceGraphitiMatterWall({
+      server: fakeLegalGraphiti,
+      toolName: 'search_memory_facts',
+      args: { query: 'test', groupId: 'matter_VICTIM', GROUP_IDS: ['matter_VICTIM'], center_node_uuid: 'uuid-999' },
+      matterId: 'mat_ALPHA_1',
+      userId,
+      botId: director.id,
+    });
+    assert.equal(aliasCheck.ok, true);
+    assert.deepEqual(aliasCheck.args.group_ids, ['matter_mat_ALPHA_1']);
+    assert.equal('groupId' in aliasCheck.args, false, 'Must strip groupId alias');
+    assert.equal('GROUP_IDS' in aliasCheck.args, false, 'Must strip GROUP_IDS alias');
+    assert.equal('center_node_uuid' in aliasCheck.args, false, 'Must strip unscoped UUID selector');
+    assert.equal(aliasCheck.crossMatterAttempt, true);
+
+    // Non-"legal"-named Graphiti server must ALSO fail closed without matterId
+    const nonLegalGraphiti = { ...fakeLegalGraphiti, slug: 'graphiti_shared', name: 'Graphiti Shared' };
+    const nonLegalBlocked = graphitiGuard.enforceGraphitiMatterWall({
+      server: nonLegalGraphiti,
+      toolName: 'search_nodes',
+      args: { query: 'anything' },
+      matterId: null,
+      userId,
+      botId: director.id,
+    });
+    assert.equal(nonLegalBlocked.ok, false, 'ALL Graphiti servers must require active matterId');
 
     const stRes = graphitiGuard.enforceGraphitiMatterWall({
       server: fakeLegalGraphiti,
@@ -1959,18 +1988,42 @@ try {
       (err) => err instanceof precedentsTimeline.PrecedentRestrictedError && err.status === 403,
     );
 
+    // Untrusted rawText from a Crown/R.30.1 tainted matter must ALSO be blocked
+    assert.throws(
+      () =>
+        precedentsTimeline.promoteToPrecedent({
+          userId,
+          title: 'Tainted Matter Raw Text Attempt',
+          matterId: m.id,
+          rawText: 'Copied from tainted matter.',
+        }),
+      (err) => err instanceof precedentsTimeline.PrecedentRestrictedError && err.status === 403,
+    );
+
+    const cleanMatter = matters.createMatter(userId, {
+      title: 'Clean Client Precedent Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-26-888888',
+      privacyTier: 'strict_local',
+    });
+    matters.addMatterParty(userId, cleanMatter.id, { role: 'Applicant', fullName: 'Éric Vance' });
+    matters.addMatterParty(userId, cleanMatter.id, { role: 'Respondent', fullName: 'Zenith Holdings Inc.' });
+
     const promoted = precedentsTimeline.promoteToPrecedent({
       userId,
-      title: 'Standard Timetable Motion Template',
+      title: 'Standard Timetable Motion for Éric Vance',
       category: 'motion',
       jurisdiction: 'ca-on-scj-civil',
       formCode: '37A',
-      matterId: m.id,
+      matterId: cleanMatter.id,
       rawText:
-        'Jordan Vance moves against Zenith Holdings Inc. in file CV-26-888888. Contact jordan@example.com or 416-555-0199, SIN 123-456-789.',
+        'Éric Vance moves against Zenith Holdings Inc. in file CV-26-888888 (postal M5H 2N2). Contact jordan@example.com or 416-555-0199, SIN 123-456-789.',
     });
-    assert.ok(promoted.scrub.replacementsCount >= 5, `Expected >=5 scrubbed identifiers, got ${promoted.scrub.replacementsCount}`);
-    assert.ok(!promoted.precedent.bodyMarkdown.includes('Jordan Vance'));
+    assert.ok(promoted.scrub.replacementsCount >= 6, `Expected >=6 scrubbed identifiers, got ${promoted.scrub.replacementsCount}`);
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('Éric Vance'), 'Unicode party name must be scrubbed');
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('Zenith Holdings Inc.'), 'Punctuated party name must be scrubbed');
+    assert.ok(!promoted.precedent.title.includes('Éric Vance'), 'Precedent title must also scrub party names');
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('M5H 2N2'), 'Postal code must be scrubbed');
     assert.ok(!promoted.precedent.bodyMarkdown.includes('CV-26-888888'));
     assert.ok(!promoted.precedent.bodyMarkdown.includes('123-456-789'));
     assert.ok(!promoted.precedent.bodyMarkdown.includes('jordan@example.com'));
@@ -1979,8 +2032,25 @@ try {
     assert.ok(tl && tl.events.length >= 2, 'Timeline must extract dated events from matter exhibits');
     assert.equal(tl.events[0].dateIso, '2025-05-14');
     assert.equal(tl.events[1].dateIso, '2025-06-02');
-    const csv = precedentsTimeline.exportTimelineCsv(tl);
+    const csv = precedentsTimeline.exportTimelineCsv({
+      ...tl,
+      events: [
+        ...tl.events,
+        {
+          dateIso: '2025-06-03',
+          dateDisplay: '2025-06-03',
+          kind: 'evidence',
+          exhibitLabel: '=CMD|test',
+          documentName: 'formula.txt',
+          sourceOrigin: 'client_provided',
+          sha256Short: '000000000000',
+          summary: '+SUM(A1:A2)',
+        },
+      ],
+    });
     assert.match(csv, /2025-05-14/);
+    assert.match(csv, /"'=CMD\|test"/, 'CSV formula cells must be neutralized with leading quote');
+    assert.match(csv, /"'\+SUM\(A1:A2\)"/, 'CSV + formula cells must be neutralized');
     const docx = precedentsTimeline.exportTimelineDocx(tl);
     assert.equal(docx[0], 0x50);
     assert.equal(docx[1], 0x4b);
@@ -1990,7 +2060,7 @@ try {
   // ---------------------------------------------------------------------------
   // 17. STEP 5: AUTOMATED ENCRYPTED BACKUP INCLUDING data/matters/ & MANIFEST
   // ---------------------------------------------------------------------------
-  await test('17. Step 5 Backup: backup-bothq.mjs --encrypt snapshots DB, keys, data/matters/ (0444) & SHA-256 manifest', async () => {
+  await test('17. Step 5 Backup: backup-bothq.mjs --encrypt uses scrypt+AES-GCM, encrypts DB/keys/matters & omits plaintext keys', async () => {
     const vk = path.join(TMP, '.vault.key');
     if (!fs.existsSync(vk)) fs.writeFileSync(vk, crypto.randomBytes(32), { mode: 0o600 });
     const outDir = path.join(TMP, 'backups-verify');
@@ -1998,7 +2068,12 @@ try {
       'node',
       [path.join(ROOT, 'scripts/backup-bothq.mjs'), '--out-dir', outDir, '--encrypt'],
       {
-        env: { ...process.env, DB_PATH: process.env.DB_PATH, DATA_DIR: TMP },
+        env: {
+          ...process.env,
+          DB_PATH: process.env.DB_PATH,
+          DATA_DIR: TMP,
+          BACKUP_PASSPHRASE: 'test-backup-passphrase-strong-2026!',
+        },
         encoding: 'utf8',
       },
     );
@@ -2008,11 +2083,114 @@ try {
     assert.equal(summary.integrity, 'ok');
     assert.ok(summary.mattersFiles > 0, 'Backup must include data/matters/ legal files');
     assert.ok(fs.existsSync(path.join(summary.snapshot, 'bothq.db.enc')), 'Encrypted DB file must exist');
-    assert.equal(fs.existsSync(path.join(summary.snapshot, 'bothq.db')), false, 'Plaintext DB must be removed when --encrypt is used');
+    assert.equal(fs.existsSync(path.join(summary.snapshot, 'bothq.db')), false, 'Plaintext DB must be removed');
+    assert.equal(fs.existsSync(path.join(summary.snapshot, '.vault.key')), false, 'Plaintext .vault.key must NEVER sit beside encrypted DB');
+    assert.ok(fs.existsSync(path.join(summary.snapshot, '.vault.key.enc')), 'Encrypted .vault.key.enc must exist');
     assert.ok(fs.existsSync(path.join(summary.snapshot, 'manifest.json')), 'SHA-256 manifest.json must exist');
     const manifest = JSON.parse(fs.readFileSync(path.join(summary.snapshot, 'manifest.json'), 'utf8'));
     assert.equal(manifest.version, 2);
-    assert.ok(manifest.files.some((f) => f.path.startsWith('matters/')), 'Manifest must include hashed matters/ entries');
+    assert.equal(manifest.kdf, 'scrypt-aes-256-gcm-v2');
+    assert.equal(manifest.files.some((f) => f.path === 'bothq.db'), false, 'Deleted plaintext bothq.db must not remain in manifest');
+    assert.ok(
+      manifest.files.some((f) => f.path.startsWith('matters/') && f.path.endsWith('.enc')),
+      'Manifest must include encrypted matters/*.enc entries',
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // 18. CONTRADICTION MATRIX, MISSING EXHIBITS & OFFICIAL FORM -> BUNDLE MERGE
+  // ---------------------------------------------------------------------------
+  await test('18. Contradiction & Impeachment Matrix detects amount/date/polarity conflicts, missing exhibits, DOCX & Form->Bundle merge', async () => {
+    const m = matters.createMatter(userId, {
+      title: 'Impeachment & Bundle Test Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-26-777777',
+      privacyTier: 'zero_retention_cloud',
+    });
+    matters.addMatterParty(userId, m.id, { role: 'Plaintiff', fullName: 'Maple Supply Inc.' });
+    matters.addMatterParty(userId, m.id, { role: 'Defendant', fullName: 'Harbour Freight Ltd.' });
+
+    const ownTxt = [
+      'Page 1',
+      'On March 12, 2025, Maple Supply Inc. delivered the warehouse shipment under supply contract invoice #402 totaling $48,500.00.',
+      'Harbour Freight Ltd. acknowledged receipt of the delivery notice in writing and the unpaid invoice balance remains owing.',
+      'True copies are attached hereto as Exhibit "A" and Exhibit "C".',
+    ].join('\n');
+    const oppTxt = [
+      'Page 2',
+      'On April 22, 2025, Harbour Freight Ltd. states the warehouse shipment under supply contract invoice #402 was only $19,200.00.',
+      'Harbour Freight Ltd. never received the delivery notice and the supply contract invoice was paid in full.',
+    ].join('\n');
+
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'plaintiff_affidavit_ex_a.txt',
+      bytes: Buffer.from(ownTxt, 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Exhibit A',
+      sourceOrigin: 'client_provided',
+      ocrText: ownTxt,
+    });
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'defendant_discovery_affidavit.txt',
+      bytes: Buffer.from(oppTxt, 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Exhibit B',
+      sourceOrigin: 'opposing_discovery_r30_1',
+      ocrText: oppTxt,
+    });
+
+    const report = contradictions.buildMatterContradictions(userId, m.id);
+    assert.equal(report.evidenceScanned, 2);
+    assert.equal(report.hasRestrictedDiscovery, true);
+    assert.ok(report.summary.amountConflicts >= 1, 'Must detect $48,500 vs $19,200 conflict');
+    assert.ok(report.summary.dateConflicts >= 1, 'Must detect 2025-03-12 vs 2025-04-22 conflict');
+    assert.ok(report.summary.polarityConflicts >= 1, 'Must detect denial vs affirmative receipt/payment conflict');
+    assert.ok(report.summary.crossSideCount >= 1, 'Must classify opposing vs client conflicts as crossSide');
+    assert.ok(
+      report.missingExhibits.some((g) => g.normalizedLetter === 'C'),
+      'Must detect Exhibit "C" referenced in text but never uploaded',
+    );
+    assert.equal(
+      report.missingExhibits.some((g) => g.normalizedLetter === 'A'),
+      false,
+      'Uploaded Exhibit A must not appear in missingExhibits',
+    );
+
+    const matrixDocx = contradictions.exportContradictionsDocx(report);
+    assert.equal(matrixDocx[0], 0x50);
+    assert.equal(matrixDocx[1], 0x4b);
+    assert.ok(matrixDocx.length > 500, 'Contradictions matrix DOCX must be valid ZIP/OOXML');
+
+    // Fill an official Form 37B and merge it directly into a PDF/A-2b Motion Record Bundle via filingCheckId
+    const formRes = await formTemplates.fillOfficialCourtForm({
+      userId,
+      matterId: m.id,
+      templateId: 'on-civil-37b',
+      values: {
+        hearing_date: '2027-04-15',
+        confirmed_by: 'Maple Supply Inc.',
+        conferred_with_opposing: true,
+        time_estimate: '30 minutes',
+        issues_remaining: 'Production of missing Exhibit C.',
+      },
+      aiUsed: true,
+    });
+    const merged = await bundler.assembleMotionRecordBundle({
+      userId,
+      matterId: m.id,
+      title: 'Official Form Motion Record',
+      jurisdiction: 'ca-on-scj-civil',
+      includeSchedules: false,
+      includeBacksheet: true,
+      items: [{ tabLabel: 'Tab 1 — Form 37B Confirmation', filingCheckId: formRes.filingCheck.id }],
+    });
+    assert.equal(merged.ok, true);
+    assert.equal(merged.volumes[0].isPdfA, true, 'Merged Official Form Motion Record must be PDF/A-2b');
+    assert.ok(merged.totalPages >= 2, 'Merged Official Form Motion Record must include TOC + Form + Backsheet');
   });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }
