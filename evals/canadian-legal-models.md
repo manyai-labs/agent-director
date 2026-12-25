@@ -98,5 +98,9 @@ Formal ECC `eval-harness` / `agent-eval` benchmark comparing local Ollama models
 ## Run Command
 
 ```bash
+# Default: benchmarks Venice Private ZDR (deepseek-v4-1-flash-1214-unrestricted) + OpenAI baseline
 node --env-file-if-exists=.env scripts/eval-legal-models.mjs --trials 3
+
+# Venice Private ZDR only (no OpenAI, no local Ollama)
+node --env-file-if-exists=.env scripts/eval-legal-models.mjs --trials 3 --no-openai --no-ollama
 ```

@@ -11,6 +11,7 @@
  *
  * Usage:
  *   node --env-file-if-exists=.env scripts/eval-legal-models.mjs --trials 3
+ *   node --env-file-if-exists=.env scripts/eval-legal-models.mjs --trials 3 --venice-models deepseek-v4-1-flash-1214-unrestricted --no-ollama --no-openai
  *   node --env-file-if-exists=.env scripts/eval-legal-models.mjs --trials 1 --ollama-models qwen2.5:7b-crowdlens-legal-16k,qwen2.5:14b
  *   node --env-file-if-exists=.env scripts/eval-legal-models.mjs --no-openai --trials 3
  */
@@ -34,6 +35,10 @@ function parseArgs(argv) {
     trials: 3,
     ollamaUrl: process.env.OLLAMA_URL || 'http://127.0.0.1:11434',
     ollamaModels: ['qwen2.5:7b-crowdlens-legal-16k'],
+    includeOllama: false,
+    veniceModels: ['deepseek-v4-1-flash-1214-unrestricted'],
+    veniceReasoning: 'none',
+    includeVenice: true,
     openaiModel: 'gpt-5.4-mini',
     includeOpenai: true,
     includeUngrounded: true,
@@ -45,7 +50,16 @@ function parseArgs(argv) {
     else if (a === '--ollama-url' && argv[i + 1]) opts.ollamaUrl = argv[++i];
     else if (a === '--ollama-models' && argv[i + 1]) {
       opts.ollamaModels = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
-    } else if (a === '--openai-model' && argv[i + 1]) opts.openaiModel = argv[++i];
+      opts.includeOllama = true;
+    } else if (a === '--include-ollama') opts.includeOllama = true;
+    else if (a === '--no-ollama') opts.includeOllama = false;
+    else if (a === '--venice-models' && argv[i + 1]) {
+      opts.veniceModels = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+      opts.includeVenice = true;
+    } else if (a === '--venice-reasoning' && argv[i + 1]) {
+      opts.veniceReasoning = argv[++i].trim().toLowerCase();
+    } else if (a === '--no-venice') opts.includeVenice = false;
+    else if (a === '--openai-model' && argv[i + 1]) opts.openaiModel = argv[++i];
     else if (a === '--no-openai') opts.includeOpenai = false;
     else if (a === '--grounded-only') opts.includeUngrounded = false;
     else if (a === '--out-dir' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
@@ -56,6 +70,9 @@ function parseArgs(argv) {
 // ---------- Pricing table ($ per 1M tokens) ----------
 
 const MODEL_PRICING = {
+  'deepseek-v4-1-flash-1214-unrestricted': { inPerM: 0.075, outPerM: 0.3 },
+  'deepseek-v4-pro': { inPerM: 1.65, outPerM: 3.301 },
+  'deepseek-v4-1-flash-1214': { inPerM: 0.15, outPerM: 0.6 },
   'gpt-5.4-mini': { inPerM: 0.4, outPerM: 1.6 },
   'gpt-5.4': { inPerM: 2.5, outPerM: 10.0 },
   'gpt-4.1': { inPerM: 2.0, outPerM: 8.0 },
@@ -532,25 +549,65 @@ const TASKS = [
 
 // ---------- Provider Clients ----------
 
-function loadOpenAiCredentialFromVault() {
+function loadVaultCredential(providerId, defaultBaseUrl, envKeyName) {
   const dbPath = path.join(ROOT, 'data', 'bothq.db');
   const db = new Database(dbPath, { readonly: true });
   try {
     const row = db
-      .prepare("SELECT user_id, provider_id, key_id, secret_enc, iv, tag, base_url FROM provider_credentials WHERE provider_id='openai' AND status='active' LIMIT 1")
-      .get();
-    if (!row) return null;
-    const apiKey = decryptSecret(
-      { keyId: row.key_id, iv: row.iv, tag: row.tag, ciphertext: row.secret_enc },
-      vaultAad(row.user_id, row.provider_id, row.key_id),
-    );
-    return {
-      apiKey,
-      baseUrl: (row.base_url || 'https://api.openai.com/v1').replace(/\/$/, ''),
-    };
+      .prepare("SELECT user_id, provider_id, key_id, secret_enc, iv, tag, base_url FROM provider_credentials WHERE provider_id=? AND status='active' ORDER BY updated_at DESC LIMIT 1")
+      .get(providerId);
+    if (row) {
+      const apiKey = decryptSecret(
+        { keyId: row.key_id, iv: row.iv, tag: row.tag, ciphertext: row.secret_enc },
+        vaultAad(row.user_id, row.provider_id, row.key_id),
+      );
+      return {
+        apiKey,
+        baseUrl: (row.base_url || defaultBaseUrl).replace(/\/$/, ''),
+      };
+    }
   } finally {
     db.close();
   }
+  const envKey = envKeyName ? process.env[envKeyName]?.trim() : '';
+  if (envKey) return { apiKey: envKey, baseUrl: defaultBaseUrl.replace(/\/$/, '') };
+  return null;
+}
+
+async function callVenice({ baseUrl, apiKey, model, reasoningEffort, system, prompt }) {
+  const t0 = performance.now();
+  const isReasoning = reasoningEffort && reasoningEffort !== 'none';
+  const body = {
+    model,
+    max_tokens: isReasoning ? 16384 : 4096,
+    temperature: 0.2,
+    venice_parameters: { include_venice_system_prompt: false },
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: prompt },
+    ],
+  };
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  const elapsedMs = performance.now() - t0;
+  if (!res.ok) throw new Error(`Venice HTTP ${res.status}: ${data?.error?.message || JSON.stringify(data).slice(0, 200)}`);
+  const text = data?.choices?.[0]?.message?.content || '';
+  const finishReason = data?.choices?.[0]?.finish_reason || '';
+  if (!text && finishReason === 'length') {
+    throw new Error(`Venice hit max_tokens (${body.max_tokens}) during reasoning with empty content`);
+  }
+  const promptTokens = Number(data?.usage?.prompt_tokens || 0);
+  const completionTokens = Number(data?.usage?.completion_tokens || 0);
+  const tokPerSec = elapsedMs > 0 ? completionTokens / (elapsedMs / 1000) : 0;
+  return { text, promptTokens, completionTokens, elapsedMs, tokPerSec };
 }
 
 async function callOllama({ baseUrl, model, system, prompt }) {
@@ -690,16 +747,33 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const arms = [];
 
-  for (const model of opts.ollamaModels) {
-    if (opts.includeUngrounded) {
-      arms.push({ id: `ollama/${model} (ungrounded)`, provider: 'ollama', model, grounded: false });
+  let veniceCred = null;
+  if (opts.includeVenice) {
+    veniceCred = loadVaultCredential('venice', 'https://api.venice.ai/api/v1', 'VENICE_API_KEY');
+    if (!veniceCred) {
+      console.error('[warn] No active Venice credential found in vault or VENICE_API_KEY; skipping Venice.');
+    } else {
+      for (const model of opts.veniceModels) {
+        if (opts.includeUngrounded) {
+          arms.push({ id: `venice/${model} (ungrounded)`, provider: 'venice', model, grounded: false });
+        }
+        arms.push({ id: `venice/${model} (+SKILL.md)`, provider: 'venice', model, grounded: true });
+      }
     }
-    arms.push({ id: `ollama/${model} (+SKILL.md)`, provider: 'ollama', model, grounded: true });
+  }
+
+  if (opts.includeOllama) {
+    for (const model of opts.ollamaModels) {
+      if (opts.includeUngrounded) {
+        arms.push({ id: `ollama/${model} (ungrounded)`, provider: 'ollama', model, grounded: false });
+      }
+      arms.push({ id: `ollama/${model} (+SKILL.md)`, provider: 'ollama', model, grounded: true });
+    }
   }
 
   let openaiCred = null;
   if (opts.includeOpenai) {
-    openaiCred = loadOpenAiCredentialFromVault();
+    openaiCred = loadVaultCredential('openai', 'https://api.openai.com/v1', 'OPENAI_API_KEY');
     if (!openaiCred) {
       console.error('[warn] No active OpenAI credential found in vault; skipping OpenAI baseline.');
     } else {
@@ -739,7 +813,9 @@ async function main() {
           const resp =
             arm.provider === 'ollama'
               ? await callOllama({ baseUrl: opts.ollamaUrl, model: arm.model, system, prompt: task.prompt })
-              : await callOpenAi({ baseUrl: openaiCred.baseUrl, apiKey: openaiCred.apiKey, model: arm.model, system, prompt: task.prompt });
+              : arm.provider === 'venice'
+                ? await callVenice({ baseUrl: veniceCred.baseUrl, apiKey: veniceCred.apiKey, model: arm.model, reasoningEffort: opts.veniceReasoning, system, prompt: task.prompt })
+                : await callOpenAi({ baseUrl: openaiCred.baseUrl, apiKey: openaiCred.apiKey, model: arm.model, system, prompt: task.prompt });
           const grade = task.grade(resp.text);
           const costUsd = estimateCostUsd(arm.provider, arm.model, resp.promptTokens, resp.completionTokens);
           trialRecords.push({

@@ -91,15 +91,16 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = [
   {
     id: 'venice',
     name: 'Venice AI',
-    description: 'Private uncensored OpenAI-compatible inference with live model catalog & web search.',
+    description: 'Private zero-data-retention (ZDR) OpenAI-compatible inference with live model catalog & web search.',
     wireProtocol: 'openai-compatible',
     defaultBaseUrl: 'https://api.venice.ai/api/v1',
     authModes: ['api_key'],
     supportsLiveModels: true,
     curatedModels: [
+      { id: 'deepseek-v4-1-flash-1214-unrestricted', label: 'DeepSeek V4.1 Flash 1214 Unrestricted (Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 0.075, pricingOutputPerM: 0.3 },
+      { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro (Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 1.65, pricingOutputPerM: 3.301 },
+      { id: 'deepseek-v4-1-flash-1214', label: 'DeepSeek V4.1 Flash 1214', contextWindow: 1_000_000, pricingInputPerM: 0.15, pricingOutputPerM: 0.6 },
       { id: 'llama-3.3-70b', label: 'Llama 3.3 70B', contextWindow: 131_072, pricingInputPerM: 0.7, pricingOutputPerM: 2.8 },
-      { id: 'qwen-2.5-qwq-32b', label: 'QwQ 32B', contextWindow: 131_072, pricingInputPerM: 0.5, pricingOutputPerM: 1.5 },
-      { id: 'deepseek-r1-671b', label: 'DeepSeek R1 671B', contextWindow: 131_072, pricingInputPerM: 3.5, pricingOutputPerM: 14 },
       { id: 'venice-uncensored', label: 'Venice Uncensored', contextWindow: 32_768, pricingInputPerM: 0.5, pricingOutputPerM: 2 },
     ],
   },
@@ -673,6 +674,7 @@ export function lookupModelMeta(providerId: string, modelId: string): { contextW
   const entry = PROVIDER_MAP.get(providerId);
   const hit = entry?.curatedModels.find((m) => m.id === modelId);
   if (hit) return { contextWindow: hit.contextWindow, pricingInputPerM: hit.pricingInputPerM, pricingOutputPerM: hit.pricingOutputPerM };
+  if (/deepseek-v4/i.test(modelId)) return { contextWindow: 1_000_000, pricingInputPerM: 0.15, pricingOutputPerM: 0.6 };
   if (/claude/i.test(modelId)) return { contextWindow: 200_000, pricingInputPerM: 3, pricingOutputPerM: 15 };
   if (/gemini/i.test(modelId)) return { contextWindow: 1_000_000, pricingInputPerM: 0.5, pricingOutputPerM: 2 };
   if (/minimax/i.test(modelId)) return { contextWindow: 200_000, pricingInputPerM: 0.3, pricingOutputPerM: 1.2 };
@@ -861,6 +863,7 @@ async function buildApiRoute(
   userId: string,
   providerId: string,
   requestedModel?: string | null,
+  effort?: string | null,
 ): Promise<Omit<ResolvedModelRoute, 'fallback'> | null> {
   const entry = PROVIDER_MAP.get(providerId);
   if (!entry) return null;
@@ -893,6 +896,19 @@ async function buildApiRoute(
       ? 'anthropic'
       : entry.wireProtocol;
 
+  const veniceExtraBody =
+    providerId === 'venice'
+      ? {
+          venice_parameters: { include_venice_system_prompt: false },
+          ...(/^deepseek-v4/i.test(modelId)
+            ? {
+                reasoning_effort:
+                  effort === 'xhigh' ? 'max' : effort === 'high' ? 'high' : 'none',
+              }
+            : {}),
+        }
+      : undefined;
+
   return {
     runtimeId: 'direct-api',
     providerId,
@@ -901,7 +917,7 @@ async function buildApiRoute(
     baseUrl,
     apiKey,
     bearerToken,
-    extraBody: providerId === 'venice' ? { venice_parameters: { include_venice_system_prompt: false } } : undefined,
+    extraBody: veniceExtraBody,
     contextWindow: meta.contextWindow,
   };
 }
@@ -921,6 +937,7 @@ function buildCliRoute(providerId: 'anthropic' | 'openai', requestedModel?: stri
 export interface BotRoutingConfig {
   provider?: string | null;
   model?: string | null;
+  effort?: string | null;
   auth_preference?: string | null;
   fallback_provider_id?: string | null;
   fallback_model_id?: string | null;
@@ -966,7 +983,7 @@ export async function resolveModelRoute(
       (providerId === 'openai' && Boolean(cli?.codex.authenticated)));
 
   const fallbackProvider = (bot.fallback_provider_id ?? '').trim().toLowerCase();
-  const explicitFallback = fallbackProvider ? await buildApiRoute(user.id, fallbackProvider, bot.fallback_model_id) : null;
+  const explicitFallback = fallbackProvider ? await buildApiRoute(user.id, fallbackProvider, bot.fallback_model_id, bot.effort) : null;
 
   if (pref === 'subscription_only') {
     if (!canUseSubForProvider) return null;
@@ -975,12 +992,12 @@ export async function resolveModelRoute(
 
   if (pref === 'subscription_first' && canUseSubForProvider) {
     const primary = buildCliRoute(providerId as 'anthropic' | 'openai', bot.model);
-    const sameProviderApi = await buildApiRoute(user.id, providerId, bot.model);
+    const sameProviderApi = await buildApiRoute(user.id, providerId, bot.model, bot.effort);
     const fallback = explicitFallback ?? sameProviderApi ?? undefined;
     return { ...primary, ...(fallback ? { fallback } : {}) };
   }
 
-  const primaryApi = await buildApiRoute(user.id, providerId, bot.model);
+  const primaryApi = await buildApiRoute(user.id, providerId, bot.model, bot.effort);
   if (primaryApi) {
     return { ...primaryApi, ...(explicitFallback ? { fallback: explicitFallback } : {}) };
   }

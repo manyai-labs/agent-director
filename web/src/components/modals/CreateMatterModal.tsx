@@ -463,8 +463,9 @@ export function CreateMatterModal({
                   <span className="wb-pill wb-pill--warn">ZDR API</span>
                 </div>
                 <p className="text-[11px] text-[var(--wb-ink-subtle)] leading-relaxed">
-                  Requires a ZDR-verified API credential. Disables prompt caching unless DPA-verified
-                  and blocks consumer CLI subscriptions and cloud web grounding.
+                  Requires a ZDR-verified API credential (e.g. Venice AI Private ZDR / DeepSeek V4.1
+                  Flash). Disables prompt caching unless DPA-verified and blocks consumer CLI
+                  subscriptions and cloud web grounding.
                 </p>
               </button>
             </div>
