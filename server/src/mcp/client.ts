@@ -1,6 +1,14 @@
 import { db, now } from '../db.js';
-import { isLoopbackUrl } from '../env.js';
+import { env, isLoopbackUrl } from '../env.js';
 import { newId } from '../lib/ids.js';
+import { getRuntimeSettingOverride, isInstanceOwner, updateRuntimeSettings } from '../runtime-settings.js';
+import {
+  enforceGraphitiMatterWall,
+  GRAPHITI_DEFAULT_TIMEOUT_MS,
+  GRAPHITI_DEFAULT_URL,
+  GRAPHITI_PRESET_SLUG,
+  GRAPHITI_READ_ONLY_TOOLS,
+} from './graphiti-guard.js';
 import {
   decryptSecret,
   encryptSecret,
@@ -23,7 +31,15 @@ import {
   validateStdioCommand,
 } from './stdio-client.js';
 
-export { clampMcpTimeoutMs, closeStdioMcpServer, closeStdioMcpServers };
+export {
+  clampMcpTimeoutMs,
+  closeStdioMcpServer,
+  closeStdioMcpServers,
+  GRAPHITI_DEFAULT_TIMEOUT_MS,
+  GRAPHITI_DEFAULT_URL,
+  GRAPHITI_PRESET_SLUG,
+  GRAPHITI_READ_ONLY_TOOLS,
+};
 
 /**
  * Outbound MCP Client (JSON-RPC 2.0) supporting BOTH:
@@ -436,8 +452,8 @@ async function initializeMcpSession(
       null,
       Math.min(clampMcpTimeoutMs(timeoutMs), 30_000),
     );
-    // Send best-effort initialized notification (some stateless servers skip or return 202).
-    void ssrfSafeFetch(url, {
+    // Send initialized notification before tools/list or tools/call so FastMCP / stateful Streamable HTTP servers accept requests.
+    await ssrfSafeFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -446,7 +462,7 @@ async function initializeMcpSession(
         ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
       },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(3_000),
     }).catch(() => {});
     return init.sessionId;
   } catch {
@@ -984,6 +1000,99 @@ export async function installCanlawPreset(
   return { server, created, testResult };
 }
 
+/**
+ * 1-click Local Graphiti Legal Knowledge Graph MCP Preset (loopback-only Streamable HTTP).
+ * Hard server-side Matter Ethical Wall (`enforceGraphitiMatterWall`) locks every tool call
+ * to `group_id = matter_<matterId>` / `group_ids = [matter_<matterId>]`.
+ */
+export async function installGraphitiLegalPreset(
+  userId: string,
+  opts: {
+    url?: string;
+    timeoutMs?: number;
+    botIds?: string[];
+  } = {},
+): Promise<{
+  server: ExtendedMcpServerSummary;
+  created: boolean;
+  testResult: { ok: boolean; latencyMs: number; toolCount: number; error?: string };
+}> {
+  const url = (opts.url?.trim() || process.env.GRAPHITI_MCP_URL?.trim() || GRAPHITI_DEFAULT_URL).trim();
+  if (!isLoopbackUrl(url)) {
+    throw new Error('Graphiti Legal Knowledge Graph preset strictly requires a loopback URL (127.0.0.1 / localhost).');
+  }
+  if (env.localOnly && !env.allowLocalModelUrls) {
+    try {
+      const userRow = db.prepare('SELECT email FROM users WHERE id=?').get(userId) as { email?: string | null } | undefined;
+      if (isInstanceOwner(userRow) && getRuntimeSettingOverride('allowLocalModelUrls') === undefined) {
+        updateRuntimeSettings({ allowLocalModelUrls: true });
+      }
+    } catch {
+      /* ignore when runtime_settings absent */
+    }
+  }
+
+  const timeoutMs = clampMcpTimeoutMs(opts.timeoutMs ?? GRAPHITI_DEFAULT_TIMEOUT_MS);
+  const readOnlyTools = [...GRAPHITI_READ_ONLY_TOOLS];
+  const existing = getMcpServerRow(userId, GRAPHITI_PRESET_SLUG);
+  let server: ExtendedMcpServerSummary;
+  let created = false;
+  let testResult: { ok: boolean; latencyMs: number; toolCount: number; error?: string };
+
+  if (existing) {
+    const updated = await updateMcpServer(userId, existing.id, {
+      name: 'Graphiti Legal Graph (Matter-Isolated)',
+      transport: 'http',
+      url,
+      timeoutMs,
+      readOnlyTools,
+      status: 'active',
+    });
+    if (!updated) throw new Error('Failed to update Graphiti Legal MCP server.');
+    const refreshed = await refreshMcpServerTools(userId, existing.id);
+    server = toMcpServerSummary(db.prepare('SELECT * FROM mcp_servers WHERE id=?').get(existing.id) as McpServerRow);
+    testResult = {
+      ok: refreshed.ok,
+      latencyMs: refreshed.latencyMs,
+      toolCount: refreshed.tools.length,
+      ...(refreshed.error ? { error: refreshed.error } : {}),
+    };
+  } else {
+    const t0 = Date.now();
+    server = await createMcpServer(userId, {
+      name: 'Graphiti Legal Graph (Matter-Isolated)',
+      slug: GRAPHITI_PRESET_SLUG,
+      transport: 'http',
+      url,
+      authMode: 'none',
+      timeoutMs,
+      readOnlyTools,
+    });
+    created = true;
+    testResult = {
+      ok: !server.lastError && server.toolCount > 0,
+      latencyMs: Date.now() - t0,
+      toolCount: server.toolCount,
+      ...(server.lastError ? { error: server.lastError } : {}),
+    };
+  }
+
+  if (Array.isArray(opts.botIds) && opts.botIds.length > 0) {
+    for (const botId of opts.botIds) {
+      const ownedBot = db
+        .prepare('SELECT id FROM bots WHERE id=? AND user_id=?')
+        .get(botId, userId) as { id: string } | undefined;
+      if (!ownedBot) continue;
+      const currentIds = getBotMcpServerIds(ownedBot.id);
+      if (!currentIds.includes(server.id)) {
+        setBotMcpServerIds(userId, ownedBot.id, [...currentIds, server.id]);
+      }
+    }
+  }
+
+  return { server, created, testResult };
+}
+
 export function getBotMcpServerIds(botId: string): string[] {
   return (
     db
@@ -1050,6 +1159,7 @@ export async function runExternalMcpTool(
   botId: string,
   qualifiedName: string,
   args: Record<string, unknown>,
+  ctx?: { matterId?: string | null; runId?: string | null },
 ): Promise<{ output: string; summary: string; ok: boolean }> {
   const parsed = parseExternalMcpToolName(qualifiedName);
   if (!parsed) {
@@ -1084,8 +1194,24 @@ export async function runExternalMcpTool(
       ok: false,
     };
   }
+  const wall = enforceGraphitiMatterWall({
+    server,
+    toolName: match.name,
+    args: args ?? {},
+    matterId: ctx?.matterId ?? null,
+    userId,
+    botId,
+    runId: ctx?.runId ?? null,
+  });
+  if (!wall.ok) {
+    return {
+      output: wall.error,
+      summary: `${server.name}: blocked by matter ethical wall`,
+      ok: false,
+    };
+  }
   try {
-    const res = await callRemoteMcpTool(server, match.name, args);
+    const res = await callRemoteMcpTool(server, match.name, wall.args);
     return {
       output: res.output,
       summary: res.ok ? `${server.name}: ${match.name}` : `${server.name}: failed`,

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { db, now } from '../db.js';
 import { env, isLoopbackUrl } from '../env.js';
 import { newId } from '../lib/ids.js';
+import { sha256FileSync, streamToFile } from '../lib/stream-upload.js';
 import type {
   EvidenceSourceOrigin,
   FilingCheckItem,
@@ -813,6 +814,94 @@ export async function storeOriginalEvidence(opts: {
   return getMatterEvidence(opts.matterId, id)!;
 }
 
+/**
+ * Stream an original exhibit directly to disk append-only into
+ * `$DATA_DIR/matters/<matterId>/evidence/originals/` with `0444` read-only permissions
+ * and incremental SHA-256 chain-of-custody hashing (constant memory up to 500+ MB).
+ */
+export async function storeOriginalEvidenceFromStream(opts: {
+  userId: string;
+  matterId: string;
+  filename: string;
+  stream: ReadableStream<Uint8Array>;
+  maxBytes: number;
+  mimeType?: string;
+  exhibitLabel?: string;
+  sourceOrigin?: EvidenceSourceOrigin;
+  publicationBan?: Record<string, unknown> | null;
+  pageCount?: number | null;
+  taintLevel?: number;
+}): Promise<MatterEvidence> {
+  const matter = getMatter(opts.userId, opts.matterId);
+  if (!matter) throw new Error('Matter not found.');
+  ensureMatterDirectories(opts.matterId);
+
+  const id = newId('evi');
+  const ts = now();
+  const safeBase =
+    path.basename(opts.filename || 'exhibit.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'exhibit.bin';
+  let relPath = `evidence/originals/${safeBase}`;
+  let absPath = resolveMatterFilePath(opts.matterId, relPath);
+
+  if (fsSync.existsSync(absPath)) {
+    const ext = path.extname(safeBase);
+    const stem = ext ? safeBase.slice(0, -ext.length) : safeBase;
+    relPath = `evidence/originals/${stem}_${id.slice(-6)}${ext}`;
+    absPath = resolveMatterFilePath(opts.matterId, relPath);
+  }
+
+  const { byteSize, sha256 } = await streamToFile({
+    stream: opts.stream,
+    destPath: absPath,
+    flags: fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL | fsSync.constants.O_NOFOLLOW,
+    mode: 0o600,
+    maxBytes: opts.maxBytes,
+    computeSha256: true,
+  });
+
+  // Lock down original exhibit read-only (`0444`) for chain-of-custody immutability
+  try {
+    await fs.chmod(absPath, 0o444);
+  } catch { /* ignore on filesystems without POSIX chmod */ }
+
+  const sha = sha256 ?? crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+  const sourceOrigin: EvidenceSourceOrigin = opts.sourceOrigin ?? 'client_provided';
+  const defaultTaint =
+    sourceOrigin === 'opposing_discovery_r30_1' || sourceOrigin === 'crown_disclosure' ? 3 : 0;
+  const taintLevel = Math.max(defaultTaint, Number(opts.taintLevel ?? 0));
+
+  db.prepare(
+    `INSERT INTO matter_evidence(
+       id, matter_id, exhibit_label, rel_path, sha256, mime_type, byte_size, page_count,
+       ocr_text_path, source_origin, publication_ban_json, taint_level, created_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    id,
+    opts.matterId,
+    (opts.exhibitLabel ?? '').trim().slice(0, 60),
+    relPath,
+    sha,
+    (opts.mimeType ?? 'application/octet-stream').trim().slice(0, 120),
+    byteSize,
+    opts.pageCount ?? null,
+    null,
+    sourceOrigin,
+    opts.publicationBan ? JSON.stringify(opts.publicationBan) : null,
+    taintLevel,
+    ts,
+  );
+
+  recordLegalAudit({
+    userId: opts.userId,
+    matterId: opts.matterId,
+    actor: 'user',
+    action: 'legal:evidence_ingested',
+    detail: { evidenceId: id, relPath, sha256: sha, byteSize, sourceOrigin, taintLevel },
+  });
+
+  return getMatterEvidence(opts.matterId, id)!;
+}
+
 export function verifyEvidenceIntegrity(
   matterId: string,
   evidenceId: string,
@@ -821,8 +910,7 @@ export function verifyEvidenceIntegrity(
   if (!ev) return { ok: false, expectedSha256: '', actualSha256: null, error: 'Evidence record not found.' };
   try {
     const abs = resolveMatterFilePath(matterId, ev.relPath);
-    const bytes = fsSync.readFileSync(abs);
-    const actual = crypto.createHash('sha256').update(bytes).digest('hex');
+    const actual = sha256FileSync(abs);
     return {
       ok: actual === ev.sha256,
       expectedSha256: ev.sha256,

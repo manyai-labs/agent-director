@@ -177,6 +177,8 @@ export const env = {
   maxBots: process.env.MAX_BOTS !== undefined && process.env.MAX_BOTS !== ''
     ? Number(process.env.MAX_BOTS)
     : (process.env.LEGACY_ORGO_ENABLED === '1' && ((process.env.COMPUTE_PROVIDER ?? '').trim().toLowerCase() === 'orgo' || (process.env.ORGO_API_KEY && process.env.ORGO_COMPUTER_ID)) ? 4 : 100),
+  /** Max streaming file upload size in bytes (workspace & legal evidence; default 500 MB via MAX_UPLOAD_MB, clamped 25..2048 MB). */
+  maxUploadBytes: Math.min(2048, Math.max(25, Number(process.env.MAX_UPLOAD_MB ?? 500) || 500)) * 1024 * 1024,
   /**
    * Comma-separated emails allowed to sign in. Empty = anyone, but only while APP_URL is a local
    * address; on a public URL an empty list lets nobody in, and a session whose address is not on

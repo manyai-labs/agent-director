@@ -4,9 +4,31 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { UserError } from '../bots.js';
 import { db } from '../db.js';
+import { env } from '../env.js';
 import { requireUser, type AuthVars } from '../lib/auth.js';
+import { decodeHeaderValue, PayloadTooLargeError } from '../lib/stream-upload.js';
+import { dispatchLegalFilingAlert } from '../notify/out-of-band.js';
 import { getBotRow, updateRow } from '../store.js';
 import { assembleMotionRecordBundle, buildRule4061Schedules } from './bundler.js';
+import {
+  buildMatterCaseGuide,
+  updateMatterGuideProgress,
+  type ProceedingTrack,
+} from './case-guide.js';
+import {
+  fillOfficialCourtForm,
+  inspectMatterFormTemplate,
+  listOfficialFormTemplates,
+} from './form-templates.js';
+import {
+  buildMatterEvidenceTimeline,
+  deletePrecedent,
+  exportTimelineCsv,
+  exportTimelineDocx,
+  listPrecedents,
+  PrecedentRestrictedError,
+  promoteToPrecedent,
+} from './precedents-timeline.js';
 import {
   listMatterCitations,
   registerUploadedAuthorityPdfText,
@@ -42,6 +64,7 @@ import {
   recordLegalAudit,
   resolveMatterFilePath,
   storeOriginalEvidence,
+  storeOriginalEvidenceFromStream,
   updateMatter,
   updateMatterDeadline,
   upsertUserLegalProfile,
@@ -75,7 +98,8 @@ import type { EvidenceSourceOrigin, MatterEvidence } from '../types.js';
  * - Supports both `web/src/lib/legalApi.ts` canonical paths and `/filings/*`, `/conflicts/check`, `/matters/conflict-check` aliases.
  */
 
-const MAX_EVIDENCE_BYTES = 25 * 1024 * 1024;
+const MAX_JSON_EVIDENCE_BYTES = 25 * 1024 * 1024;
+const LARGE_PDF_OCR_DEFER_BYTES = 25 * 1024 * 1024;
 
 const profilePatchSchema = z.object({
   workspaceMode: z.enum(['lawyer', 'srl']).optional(),
@@ -237,6 +261,39 @@ const bundleRecordSchema = z.object({
     )
     .min(1)
     .max(100),
+});
+
+const formInspectSchema = z.object({
+  evidenceId: z.string().trim().min(1).max(80),
+});
+
+const formFillSchema = z.object({
+  templateId: z.string().trim().min(1).max(80).optional(),
+  evidenceId: z.string().trim().min(1).max(80).optional(),
+  title: z.string().trim().max(200).optional(),
+  values: z.record(z.string(), z.unknown()).default({}),
+  aiUsed: z.boolean().optional(),
+});
+
+const promotePrecedentSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  category: z.string().trim().max(40).optional(),
+  jurisdiction: z.string().trim().max(64).optional(),
+  formCode: z.string().trim().max(40).optional(),
+  matterId: z.string().trim().max(80).nullable().optional(),
+  evidenceId: z.string().trim().max(80).nullable().optional(),
+  sourceOrigin: z
+    .enum(['client_provided', 'opposing_discovery_r30_1', 'crown_disclosure', 'public_record'])
+    .optional(),
+  rawText: z.string().max(120_000).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+});
+
+const guidePatchSchema = z.object({
+  proceedingTrack: z
+    .enum(['bring_motion', 'respond_motion', 'start_claim', 'judicial_review', 'general_filing'])
+    .optional(),
+  manualSteps: z.record(z.string(), z.boolean()).optional(),
 });
 
 const SOURCE_ORIGINS = new Set<EvidenceSourceOrigin>([
@@ -798,7 +855,7 @@ legalApi.post('/matters/:id/parties', async (c) => {
   }
 });
 
-// ---------- 8. Matter Evidence (25 MB Append-Only Upload + 300 DPI OCR + Hostile Screening + PDF Preview) ----------
+// ---------- 8. Matter Evidence (Streaming ≤500 MB Append-Only Upload + 300 DPI OCR + Hostile Screening + PDF Preview) ----------
 
 legalApi.get('/matters/:id/evidence', (c) => {
   const user = c.get('user');
@@ -814,8 +871,9 @@ legalApi.post('/matters/:id/evidence', async (c) => {
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
 
   const ct = (c.req.header('content-type') ?? '').toLowerCase();
+  const maxBytes = env.maxUploadBytes;
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
   let filename = 'exhibit.bin';
-  let bytes: Buffer;
   let mimeType = 'application/octet-stream';
   let sourceOrigin: EvidenceSourceOrigin = 'client_provided';
   let exhibitLabel = '';
@@ -824,39 +882,48 @@ legalApi.post('/matters/:id/evidence', async (c) => {
   let citation = '';
   let canliiUrl: string | null = null;
 
+  let bytes: Buffer | null = null;
+  let bodyStream: ReadableStream<Uint8Array> | null = null;
+
+  const parsePubBan = (raw: unknown): Record<string, unknown> | null => {
+    if (!raw) return null;
+    if (typeof raw === 'object') return raw as Record<string, unknown>;
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+      } catch {
+        return { active: true, note: raw.trim() };
+      }
+    }
+    return null;
+  };
+
   if (ct.includes('multipart/form-data')) {
     const form = await c.req.formData();
     const file = form.get('file');
     if (!(file instanceof File)) {
       return c.json({ error: 'Multipart upload requires a `file` field.' }, 400);
     }
-    if (file.size > MAX_EVIDENCE_BYTES) {
-      return c.json({ error: 'File exceeds the 25 MB upload limit.' }, 413);
+    if (file.size > maxBytes) {
+      return c.json({ error: `File exceeds the ${maxMb} MB upload limit.` }, 413, { Connection: 'close' });
     }
     filename = file.name || 'exhibit.bin';
     mimeType = file.type || 'application/octet-stream';
-    bytes = Buffer.from(await file.arrayBuffer());
+    bodyStream = file.stream() as unknown as ReadableStream<Uint8Array>;
 
     const rawOrigin = String(form.get('sourceOrigin') ?? form.get('source_origin') ?? 'client_provided').trim();
     if (SOURCE_ORIGINS.has(rawOrigin as EvidenceSourceOrigin)) {
       sourceOrigin = rawOrigin as EvidenceSourceOrigin;
     }
     exhibitLabel = String(form.get('exhibitLabel') ?? form.get('exhibit_label') ?? '').trim();
-    const rawPubBan = form.get('publicationBan') ?? form.get('publication_ban');
-    if (typeof rawPubBan === 'string' && rawPubBan.trim()) {
-      try {
-        const parsed = JSON.parse(rawPubBan);
-        if (parsed && typeof parsed === 'object') publicationBan = parsed;
-      } catch {
-        publicationBan = { active: true, note: rawPubBan.trim() };
-      }
-    }
+    publicationBan = parsePubBan(form.get('publicationBan') ?? form.get('publication_ban'));
     const rawAuthFlag = String(form.get('isAuthorityPdf') ?? form.get('is_authority_pdf') ?? '').toLowerCase();
     isAuthorityPdf = rawAuthFlag === '1' || rawAuthFlag === 'true' || rawAuthFlag === 'yes';
     citation = String(form.get('citation') ?? form.get('canonicalCitation') ?? '').trim();
     const rawUrl = String(form.get('canliiUrl') ?? form.get('canlii_url') ?? '').trim();
     canliiUrl = rawUrl || null;
-  } else {
+  } else if (ct.includes('application/json')) {
     const j = (await c.req.json()) as Record<string, any>;
     filename = String(j?.filename || 'exhibit.txt').trim();
     mimeType = String(j?.mimeType || j?.mime_type || 'text/plain').trim();
@@ -865,22 +932,46 @@ legalApi.post('/matters/:id/evidence', async (c) => {
     } else if (typeof j?.content === 'string') {
       bytes = Buffer.from(j.content, 'utf8');
     } else {
-      return c.json({ error: 'Provide multipart `file` or JSON `content` / `contentBase64`.' }, 400);
+      return c.json({ error: 'Provide raw binary body, multipart `file`, or JSON `content` / `contentBase64`.' }, 400);
     }
-    if (bytes.byteLength > MAX_EVIDENCE_BYTES) {
-      return c.json({ error: 'File exceeds the 25 MB upload limit.' }, 413);
+    const jsonCap = Math.min(maxBytes, MAX_JSON_EVIDENCE_BYTES);
+    if (bytes.byteLength > jsonCap) {
+      return c.json({ error: `JSON evidence upload exceeds ${Math.round(jsonCap / (1024 * 1024))} MB; stream binary or multipart for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
     }
     const rawOrigin = String(j?.sourceOrigin ?? j?.source_origin ?? 'client_provided').trim();
     if (SOURCE_ORIGINS.has(rawOrigin as EvidenceSourceOrigin)) {
       sourceOrigin = rawOrigin as EvidenceSourceOrigin;
     }
     exhibitLabel = String(j?.exhibitLabel ?? j?.exhibit_label ?? '').trim();
-    if (j?.publicationBan && typeof j.publicationBan === 'object') {
-      publicationBan = j.publicationBan;
-    }
+    publicationBan = parsePubBan(j?.publicationBan);
     isAuthorityPdf = Boolean(j?.isAuthorityPdf || j?.is_authority_pdf);
     citation = String(j?.citation ?? j?.canonicalCitation ?? '').trim();
     canliiUrl = typeof j?.canliiUrl === 'string' ? j.canliiUrl.trim() : null;
+  } else {
+    // Raw binary streaming upload (primary Web UI path — zero RAM buffering up to MAX_UPLOAD_MB)
+    filename =
+      decodeHeaderValue(c.req.header('x-file-name')) ||
+      decodeHeaderValue(c.req.query('filename')) ||
+      'exhibit.bin';
+    mimeType =
+      decodeHeaderValue(c.req.header('x-file-mime')) ||
+      decodeHeaderValue(c.req.query('mimeType')) ||
+      (ct && ct !== 'application/octet-stream' ? ct.split(';')[0].trim() : 'application/octet-stream');
+    const rawOrigin = decodeHeaderValue(c.req.header('x-source-origin') ?? c.req.query('sourceOrigin'), 'client_provided');
+    if (SOURCE_ORIGINS.has(rawOrigin as EvidenceSourceOrigin)) {
+      sourceOrigin = rawOrigin as EvidenceSourceOrigin;
+    }
+    exhibitLabel = decodeHeaderValue(c.req.header('x-exhibit-label') ?? c.req.query('exhibitLabel'));
+    publicationBan = parsePubBan(decodeHeaderValue(c.req.header('x-publication-ban') ?? c.req.query('publicationBan')));
+    const rawAuthFlag = decodeHeaderValue(c.req.header('x-is-authority-pdf') ?? c.req.query('isAuthorityPdf')).toLowerCase();
+    isAuthorityPdf = rawAuthFlag === '1' || rawAuthFlag === 'true' || rawAuthFlag === 'yes';
+    citation = decodeHeaderValue(c.req.header('x-citation') ?? c.req.query('citation'));
+    const rawUrl = decodeHeaderValue(c.req.header('x-canlii-url') ?? c.req.query('canliiUrl'));
+    canliiUrl = rawUrl || null;
+    bodyStream = c.req.raw.body;
+    if (!bodyStream) {
+      return c.json({ error: 'Empty upload body.' }, 400);
+    }
   }
 
   try {
@@ -888,25 +979,38 @@ legalApi.post('/matters/:id/evidence', async (c) => {
     const isPdf = isPdfMimeOrExt(mimeType, filename);
     const isImage = isImageMimeOrExt(mimeType, filename);
 
-    let extractedText: string | null = isTextLike ? bytes.toString('utf8') : null;
+    let extractedText: string | null = isTextLike && bytes ? bytes.toString('utf8') : null;
 
     // Persist original append-only (`0444` + SHA-256)
-    const saved = await storeOriginalEvidence({
-      userId: user.id,
-      matterId: matter.id,
-      filename,
-      bytes,
-      mimeType,
-      exhibitLabel,
-      sourceOrigin,
-      publicationBan,
-      ocrText: extractedText,
-      pageCount: null,
-    });
+    const saved = bodyStream
+      ? await storeOriginalEvidenceFromStream({
+          userId: user.id,
+          matterId: matter.id,
+          filename,
+          stream: bodyStream,
+          maxBytes,
+          mimeType,
+          exhibitLabel,
+          sourceOrigin,
+          publicationBan,
+          pageCount: null,
+        })
+      : await storeOriginalEvidence({
+          userId: user.id,
+          matterId: matter.id,
+          filename,
+          bytes: bytes!,
+          mimeType,
+          exhibitLabel,
+          sourceOrigin,
+          publicationBan,
+          ocrText: extractedText,
+          pageCount: null,
+        });
 
-    // Automatically run 300 DPI OCR / text-layer extraction on PDFs & images without ever mutating evidence/originals/
+    // Automatically run text-layer extraction / 300 DPI OCR on PDFs, images, or streamed text exhibits
     let ocr: OcrPipelineResult | null = null;
-    if (isPdf || isImage) {
+    if (isPdf || isImage || (isTextLike && !extractedText && saved.byteSize <= 25 * 1024 * 1024)) {
       const absOriginal = resolveMatterFilePath(matter.id, saved.relPath);
       try {
         ocr = await runExhibitOcrPipeline({
@@ -914,6 +1018,7 @@ legalApi.post('/matters/:id/evidence', async (c) => {
           evidenceId: saved.id,
           originalAbsPath: absOriginal,
           mimeType,
+          deferTesseractIfScanned: saved.byteSize > LARGE_PDF_OCR_DEFER_BYTES,
         });
       } catch (ocrErr: any) {
         ocr = {
@@ -972,6 +1077,9 @@ legalApi.post('/matters/:id/evidence', async (c) => {
       201,
     );
   } catch (err: any) {
+    if (err instanceof PayloadTooLargeError) {
+      return c.json({ error: err.message }, 413, { Connection: 'close' });
+    }
     return c.json({ error: String(err?.message ?? err) }, 400);
   }
 });
@@ -1247,6 +1355,13 @@ const handleAssemble = async (c: any) => {
       enablePdfA: body?.enablePdfA !== false,
       botId,
     });
+    void dispatchLegalFilingAlert({
+      userId: user.id,
+      matterCode: matter.matterNumber || matter.id,
+      formCode: res.filingCheck.formCode,
+      verdict: res.filingCheck.verdict,
+      kind: 'filing',
+    }).catch(() => {});
     return c.json(
       {
         filingCheck: serializeFilingCheckForApi(res.filingCheck),
@@ -1499,3 +1614,155 @@ const handleTimeCsv = (c: any) => {
 
 legalApi.get('/matters/:id/time.csv', handleTimeCsv);
 legalApi.get('/matters/:id/time/csv', handleTimeCsv);
+
+// ---------- 13. Interactive Step-by-Step Case Coach Guide ----------
+
+legalApi.get('/matters/:id/guide', (c) => {
+  const user = c.get('user');
+  const track = c.req.query('track');
+  const guide = buildMatterCaseGuide(user.id, c.req.param('id'), track);
+  if (!guide) return c.json({ error: 'Matter not found' }, 404);
+  return c.json({ ok: true, guide });
+});
+
+legalApi.patch('/matters/:id/guide', async (c) => {
+  const user = c.get('user');
+  const body = guidePatchSchema.parse(await c.req.json());
+  const guide = updateMatterGuideProgress(user.id, c.req.param('id'), {
+    proceedingTrack: body.proceedingTrack as ProceedingTrack | undefined,
+    manualSteps: body.manualSteps,
+  });
+  if (!guide) return c.json({ error: 'Matter not found' }, 404);
+  return c.json({ ok: true, guide });
+});
+
+// ---------- 14. Official Fillable Government Court Forms & AcroForm/DOCX Flattening ----------
+
+legalApi.get('/forms', (c) => {
+  const jurisdiction = c.req.query('jurisdiction');
+  return c.json({ ok: true, forms: listOfficialFormTemplates(jurisdiction) });
+});
+
+legalApi.post('/matters/:id/forms/inspect', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const body = formInspectSchema.parse(await c.req.json());
+  try {
+    const inspected = await inspectMatterFormTemplate(user.id, matter.id, body.evidenceId);
+    return c.json(inspected);
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+legalApi.post('/matters/:id/forms/fill', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const body = formFillSchema.parse(await c.req.json());
+  try {
+    const res = await fillOfficialCourtForm({
+      userId: user.id,
+      matterId: matter.id,
+      templateId: body.templateId,
+      evidenceId: body.evidenceId,
+      title: body.title,
+      values: body.values,
+      aiUsed: body.aiUsed,
+    });
+    void dispatchLegalFilingAlert({
+      userId: user.id,
+      matterCode: matter.matterNumber || matter.id,
+      formCode: res.filingCheck.formCode,
+      verdict: res.filingCheck.verdict,
+      kind: 'official_form',
+    }).catch(() => {});
+    return c.json(res, 201);
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+// ---------- 15. Firm Precedent Library (Hard R.30.1 / Crown Disclosure Guard) & Chronological Evidence Timeline ----------
+
+legalApi.get('/precedents', (c) => {
+  const user = c.get('user');
+  const precedents = listPrecedents(user.id, {
+    jurisdiction: c.req.query('jurisdiction'),
+    category: c.req.query('category'),
+    query: c.req.query('q'),
+  });
+  return c.json({ ok: true, precedents });
+});
+
+legalApi.post('/precedents/promote', async (c) => {
+  const user = c.get('user');
+  const body = promotePrecedentSchema.parse(await c.req.json());
+  try {
+    const res = promoteToPrecedent({
+      userId: user.id,
+      title: body.title,
+      category: body.category,
+      jurisdiction: body.jurisdiction,
+      formCode: body.formCode,
+      matterId: body.matterId,
+      evidenceId: body.evidenceId,
+      sourceOrigin: body.sourceOrigin,
+      rawText: body.rawText,
+      tags: body.tags,
+    });
+    return c.json({ ok: true, ...res }, 201);
+  } catch (err: any) {
+    if (err instanceof PrecedentRestrictedError) {
+      return c.json({ ok: false, error: err.message }, 403);
+    }
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+legalApi.delete('/precedents/:precedentId', (c) => {
+  const user = c.get('user');
+  const deleted = deletePrecedent(user.id, c.req.param('precedentId'));
+  if (!deleted) return c.json({ error: 'Precedent not found' }, 404);
+  return c.json({ ok: true });
+});
+
+legalApi.get('/matters/:id/timeline', (c) => {
+  const user = c.get('user');
+  const timeline = buildMatterEvidenceTimeline(user.id, c.req.param('id'));
+  if (!timeline) return c.json({ error: 'Matter not found' }, 404);
+  return c.json({ ok: true, timeline });
+});
+
+legalApi.get('/matters/:id/timeline.csv', (c) => {
+  const user = c.get('user');
+  const timeline = buildMatterEvidenceTimeline(user.id, c.req.param('id'));
+  if (!timeline) return c.json({ error: 'Matter not found' }, 404);
+  const csv = exportTimelineCsv(timeline);
+  const safe = (timeline.matterNumber || timeline.matterId).replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+  return new Response(csv, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${safe}-timeline.csv"`,
+      'Cache-Control': 'no-store',
+    },
+  });
+});
+
+legalApi.get('/matters/:id/timeline.docx', (c) => {
+  const user = c.get('user');
+  const timeline = buildMatterEvidenceTimeline(user.id, c.req.param('id'));
+  if (!timeline) return c.json({ error: 'Matter not found' }, 404);
+  const docx = exportTimelineDocx(timeline);
+  const safe = (timeline.matterNumber || timeline.matterId).replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+  return new Response(new Uint8Array(docx), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'Content-Disposition': `attachment; filename="${safe}-timeline.docx"`,
+      'Cache-Control': 'no-store',
+    },
+  });
+});

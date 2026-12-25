@@ -21,6 +21,7 @@ import {
   legalApi,
   type BundleMotionRecordResult,
   type CourtDocumentSpecInput,
+  type InspectedFormTemplate,
   type JurisdictionFormSummary,
   type JurisdictionSummary,
   type Matter,
@@ -28,6 +29,7 @@ import {
   type MatterEvidence,
   type MatterFilingCheck,
   type MatterParty,
+  type OfficialFormTemplate,
   type WorkspaceMode,
 } from '../../lib/legalApi';
 import { formatBytes, shortDate } from '../config/ui';
@@ -43,7 +45,7 @@ import { Modal } from './Modal';
 export interface FilingBuilderModalProps {
   matter: Matter;
   workspaceMode: WorkspaceMode;
-  initialTab?: 'single' | 'bundle';
+  initialTab?: 'single' | 'bundle' | 'forms';
   onClose: () => void;
   onAssembled?: (check: MatterFilingCheck) => void;
 }
@@ -196,7 +198,16 @@ export function FilingBuilderModal({
   onClose,
   onAssembled,
 }: FilingBuilderModalProps) {
-  const [tab, setTab] = useState<'single' | 'bundle'>(initialTab);
+  const [tab, setTab] = useState<'single' | 'bundle' | 'forms'>(initialTab);
+
+  // Official Form Templates state (Step 3)
+  const [officialForms, setOfficialForms] = useState<OfficialFormTemplate[]>([]);
+  const [formSourceMode, setFormSourceMode] = useState<'builtin' | 'uploaded'>('builtin');
+  const [selectedOfficialFormId, setSelectedOfficialFormId] = useState<string>('');
+  const [officialFormValues, setOfficialFormValues] = useState<Record<string, unknown>>({});
+  const [selectedUploadEvidenceId, setSelectedUploadEvidenceId] = useState<string>('');
+  const [inspectedTemplate, setInspectedTemplate] = useState<InspectedFormTemplate | null>(null);
+  const [inspectBusy, setInspectBusy] = useState(false);
 
   // Loaded matter resources
   const [jurisdictions, setJurisdictions] = useState<JurisdictionSummary[]>(DEFAULT_JURISDICTIONS);
@@ -257,8 +268,9 @@ export function FilingBuilderModal({
       legalApi.listEvidence(matter.id).catch(() => ({ evidence: [] as MatterEvidence[] })),
       legalApi.listCitations(matter.id).catch(() => ({ citations: [] as MatterCitation[] })),
       legalApi.listFilingChecks(matter.id).catch(() => ({ filingChecks: [] as MatterFilingCheck[] })),
+      legalApi.listOfficialForms(matter.jurisdiction).catch(() => ({ ok: true as const, forms: [] as OfficialFormTemplate[] })),
     ])
-      .then(([jurRes, partyRes, evRes, citRes, checkRes]) => {
+      .then(([jurRes, partyRes, evRes, citRes, checkRes, formsRes]) => {
         if (!alive) return;
         const jurs = jurRes.jurisdictions?.length ? jurRes.jurisdictions : DEFAULT_JURISDICTIONS;
         setJurisdictions(jurs);
@@ -266,6 +278,11 @@ export function FilingBuilderModal({
         setEvidence(evRes.evidence ?? []);
         setCitations(citRes.citations ?? []);
         setFilingChecks(checkRes.filingChecks ?? []);
+        const loadedForms = formsRes.forms ?? [];
+        setOfficialForms(loadedForms);
+        if (loadedForms.length > 0) {
+          setSelectedOfficialFormId(loadedForms[0].id);
+        }
 
         const matchedJur =
           jurs.find((j) => j.id === matter.jurisdiction) ??
@@ -660,6 +677,100 @@ export function FilingBuilderModal({
     assembledCard && assembledCard.verdict !== 'block' && assembledCard.attestedByUserAt !== null,
   );
 
+  const activeOfficialForm = useMemo(
+    () => officialForms.find((f) => f.id === selectedOfficialFormId) ?? officialForms[0] ?? null,
+    [officialForms, selectedOfficialFormId],
+  );
+
+  // Auto-populate built-in official form defaults from matter metadata/parties
+  useEffect(() => {
+    if (!activeOfficialForm || formSourceMode !== 'builtin') return;
+    const apps = splitPartyLines(applicantsText).join(', ');
+    const resps = splitPartyLines(respondentsText).join(', ');
+    const today = new Date().toISOString().slice(0, 10);
+    setOfficialFormValues((prev) => {
+      const next: Record<string, unknown> = { ...prev };
+      for (const field of activeOfficialForm.fields) {
+        if (next[field.id] !== undefined && next[field.id] !== '') continue;
+        if (field.defaultFromMatter === 'applicants' && apps) next[field.id] = apps;
+        else if (field.defaultFromMatter === 'respondents' && resps) next[field.id] = resps;
+        else if (field.defaultFromMatter === 'courtName' && courtName) next[field.id] = courtName;
+        else if (field.defaultFromMatter === 'courtFileNumber' && courtFileNumber) next[field.id] = courtFileNumber;
+        else if (field.defaultFromMatter === 'today') next[field.id] = today;
+        else if (field.type === 'select' && field.options?.length) next[field.id] = field.options[0];
+        else if (field.type === 'checkbox') next[field.id] = false;
+      }
+      return next;
+    });
+  }, [activeOfficialForm, formSourceMode, applicantsText, respondentsText, courtName, courtFileNumber]);
+
+  const handleInspectUploadedForm = async (evidenceId: string) => {
+    setSelectedUploadEvidenceId(evidenceId);
+    setInspectedTemplate(null);
+    setOfficialFormValues({});
+    if (!evidenceId) return;
+    setInspectBusy(true);
+    setError(null);
+    try {
+      const res = await legalApi.inspectFormTemplate(matter.id, evidenceId);
+      setInspectedTemplate(res);
+      const defaults: Record<string, unknown> = {};
+      for (const f of res.fields) {
+        defaults[f.id] = f.type === 'checkbox' ? f.currentValue === 'Yes' : f.currentValue || '';
+      }
+      setOfficialFormValues(defaults);
+    } catch (err) {
+      setError((err as Error).message || 'Could not inspect uploaded court form fields.');
+    } finally {
+      setInspectBusy(false);
+    }
+  };
+
+  const handleFillOfficialForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setBundleMeta(null);
+    try {
+      const payload =
+        formSourceMode === 'builtin'
+          ? {
+              templateId: activeOfficialForm?.id,
+              values: officialFormValues,
+              aiUsed,
+            }
+          : {
+              evidenceId: selectedUploadEvidenceId,
+              values: officialFormValues,
+              aiUsed,
+            };
+      if (!payload.templateId && !payload.evidenceId) {
+        setError('Select an official court form template or uploaded AcroForm PDF / DOCX first.');
+        setBusy(false);
+        return;
+      }
+      const res = await legalApi.fillOfficialForm(matter.id, payload);
+      const card = filingCheckToCardBody(res.filingCheck, {
+        documentTitle:
+          formSourceMode === 'builtin'
+            ? activeOfficialForm?.title
+            : inspectedTemplate
+              ? `Filled Form — ${inspectedTemplate.filename}`
+              : 'Official Court Form',
+        jurisdictionName: activeJurisdiction.shortName,
+      });
+      setAssembledCard(card);
+      setPreviewVariant('filing_copy');
+      setFilingChecks((prev) => [res.filingCheck, ...prev.filter((c) => c.id !== res.filingCheck.id)]);
+      onAssembled?.(res.filingCheck);
+    } catch (err) {
+      setError((err as Error).message || 'Could not fill and flatten official court form.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pdfEligibleFilings = useMemo(
     () => filingChecks.filter((fc) => Boolean(fc.filingPdfPath || fc.artifactPath)),
     [filingChecks],
@@ -851,6 +962,21 @@ export function FilingBuilderModal({
                   <span className="inline-flex items-center gap-1.5">
                     <Layers size={12} />
                     <span>Motion Record Bundle</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'forms'}
+                  className={tab === 'forms' ? 'is-active' : ''}
+                  onClick={() => {
+                    setTab('forms');
+                    setError(null);
+                  }}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <FileCheck2 size={12} />
+                    <span>Official Forms</span>
                   </span>
                 </button>
               </div>
@@ -1575,6 +1701,282 @@ export function FilingBuilderModal({
                   >
                     <BookOpen size={13} />
                     <span>{busy ? 'Bundling Motion Record…' : 'Assemble Motion Record Bundle'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {tab === 'forms' && (
+              <form onSubmit={handleFillOfficialForm} className="flex-1 min-h-0 flex flex-col">
+                <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="segmented" role="group" aria-label="Official form source">
+                      <button
+                        type="button"
+                        aria-pressed={formSourceMode === 'builtin'}
+                        className={formSourceMode === 'builtin' ? 'is-active' : ''}
+                        onClick={() => {
+                          setFormSourceMode('builtin');
+                          setError(null);
+                        }}
+                      >
+                        Built-in Court Forms ({officialForms.length})
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={formSourceMode === 'uploaded'}
+                        className={formSourceMode === 'uploaded' ? 'is-active' : ''}
+                        onClick={() => {
+                          setFormSourceMode('uploaded');
+                          setError(null);
+                        }}
+                      >
+                        Fill Uploaded AcroForm PDF / DOCX
+                      </button>
+                    </div>
+                    {formSourceMode === 'builtin' && activeOfficialForm?.officialSourceUrl && (
+                      <a
+                        href={activeOfficialForm.officialSourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="link-btn link-btn--small text-[11px]"
+                      >
+                        Official Government Portal ↗
+                      </a>
+                    )}
+                  </div>
+
+                  {formSourceMode === 'builtin' ? (
+                    <div className="space-y-3">
+                      <div className="cfg-field">
+                        <label className="cfg-field__label" htmlFor="official-form-select">
+                          Select Official Court Form ({activeJurisdiction.shortName})
+                        </label>
+                        <select
+                          id="official-form-select"
+                          className="text-input"
+                          value={activeOfficialForm?.id ?? ''}
+                          onChange={(e) => {
+                            setSelectedOfficialFormId(e.target.value);
+                            setOfficialFormValues({});
+                          }}
+                        >
+                          {officialForms.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.title} ({f.ruleRef})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {activeOfficialForm && (
+                        <>
+                          <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-[11.5px] text-[var(--wb-ink-muted)]">
+                            <strong className="text-[var(--wb-ink)]">{activeOfficialForm.ruleRef}: </strong>
+                            {activeOfficialForm.description}
+                          </div>
+
+                          <div className="space-y-3">
+                            {activeOfficialForm.fields.map((field) => (
+                              <div key={field.id} className="cfg-field">
+                                {field.type === 'checkbox' ? (
+                                  <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--wb-ink)]">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(officialFormValues[field.id])}
+                                      onChange={(e) =>
+                                        setOfficialFormValues((prev) => ({
+                                          ...prev,
+                                          [field.id]: e.target.checked,
+                                        }))
+                                      }
+                                      className="accent-[var(--wb-accent)]"
+                                    />
+                                    <span>{field.label}</span>
+                                  </label>
+                                ) : (
+                                  <>
+                                    <label className="cfg-field__label" htmlFor={`of-${field.id}`}>
+                                      {field.label}
+                                      {field.required ? ' *' : ''}
+                                    </label>
+                                    {field.type === 'textarea' ? (
+                                      <textarea
+                                        id={`of-${field.id}`}
+                                        rows={3}
+                                        required={field.required}
+                                        placeholder={field.placeholder}
+                                        className="text-input"
+                                        value={String(officialFormValues[field.id] ?? '')}
+                                        onChange={(e) =>
+                                          setOfficialFormValues((prev) => ({
+                                            ...prev,
+                                            [field.id]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    ) : field.type === 'select' ? (
+                                      <select
+                                        id={`of-${field.id}`}
+                                        className="text-input"
+                                        value={String(officialFormValues[field.id] ?? field.options?.[0] ?? '')}
+                                        onChange={(e) =>
+                                          setOfficialFormValues((prev) => ({
+                                            ...prev,
+                                            [field.id]: e.target.value,
+                                          }))
+                                        }
+                                      >
+                                        {(field.options ?? []).map((opt) => (
+                                          <option key={opt} value={opt}>
+                                            {opt}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      <input
+                                        id={`of-${field.id}`}
+                                        type={field.type === 'date' ? 'date' : 'text'}
+                                        required={field.required}
+                                        placeholder={field.placeholder}
+                                        className="text-input"
+                                        value={String(officialFormValues[field.id] ?? '')}
+                                        onChange={(e) =>
+                                          setOfficialFormValues((prev) => ({
+                                            ...prev,
+                                            [field.id]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-[11.5px] text-[var(--wb-ink-muted)]">
+                        Upload any official government fillable <strong>AcroForm PDF</strong> or{' '}
+                        <strong>Word (.docx)</strong> template with <code>{'{{field}}'}</code> placeholders
+                        into the matter’s Evidence tab, then select it below to auto-detect its fields,
+                        fill them deterministically, and flatten to archival PDF/A-2b.
+                      </div>
+                      <div className="cfg-field">
+                        <label className="cfg-field__label" htmlFor="uploaded-form-select">
+                          Choose Uploaded Government Form Template
+                        </label>
+                        <select
+                          id="uploaded-form-select"
+                          className="text-input"
+                          value={selectedUploadEvidenceId}
+                          onChange={(e) => void handleInspectUploadedForm(e.target.value)}
+                        >
+                          <option value="">Select a PDF or DOCX from Matter Evidence…</option>
+                          {evidence
+                            .filter((ev) => /\.(pdf|docx)$/i.test(ev.relPath))
+                            .map((ev) => (
+                              <option key={ev.id} value={ev.id}>
+                                {ev.exhibitLabel ? `[${ev.exhibitLabel}] ` : ''}
+                                {ev.filename || ev.relPath.split('/').pop()}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      {inspectBusy && (
+                        <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                          Inspecting AcroForm / DOCX template fields…
+                        </div>
+                      )}
+
+                      {inspectedTemplate && (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-semibold text-[var(--wb-ink)]">
+                              Detected {inspectedTemplate.fieldCount} fillable field
+                              {inspectedTemplate.fieldCount === 1 ? '' : 's'} ({inspectedTemplate.format})
+                            </span>
+                          </div>
+                          {inspectedTemplate.fields.length === 0 ? (
+                            <div className="panel-card p-3 text-[11px] text-[var(--wb-ink-subtle)]">
+                              No interactive AcroForm fields or <code>{'{{placeholder}}'}</code> tags detected in
+                              this file. You can still flatten it to PDF/A-2b or use a Built-in Court Form above.
+                            </div>
+                          ) : (
+                            inspectedTemplate.fields.map((f) => (
+                              <div key={f.id} className="cfg-field">
+                                {f.type === 'checkbox' ? (
+                                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(officialFormValues[f.id])}
+                                      onChange={(e) =>
+                                        setOfficialFormValues((prev) => ({
+                                          ...prev,
+                                          [f.id]: e.target.checked,
+                                        }))
+                                      }
+                                    />
+                                    <span>{f.label}</span>
+                                  </label>
+                                ) : (
+                                  <>
+                                    <label className="cfg-field__label" htmlFor={`uf-${f.id}`}>
+                                      {f.label} <span className="font-mono opacity-60">({f.id})</span>
+                                    </label>
+                                    <input
+                                      id={`uf-${f.id}`}
+                                      className="text-input"
+                                      value={String(officialFormValues[f.id] ?? '')}
+                                      onChange={(e) =>
+                                        setOfficialFormValues((prev) => ({
+                                          ...prev,
+                                          [f.id]: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {error && (
+                    <div className="cfg-error flex items-center gap-2" role="alert">
+                      <AlertTriangle size={14} className="shrink-0" />
+                      <span>{error}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="modal__footer">
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={onClose}
+                    disabled={busy}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn--primary btn--sm"
+                    disabled={
+                      busy ||
+                      (formSourceMode === 'builtin' ? !activeOfficialForm : !selectedUploadEvidenceId)
+                    }
+                    data-testid="fill-official-form-btn"
+                  >
+                    <FileCheck2 size={13} />
+                    <span>{busy ? 'Filling & Flattening to PDF/A…' : 'Fill & Flatten to PDF/A-2b'}</span>
                   </button>
                 </div>
               </form>

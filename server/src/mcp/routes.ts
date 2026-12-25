@@ -10,6 +10,7 @@ import {
   getBotMcpServerIds,
   getMcpServerRow,
   installCanlawPreset,
+  installGraphitiLegalPreset,
   listMcpServers,
   refreshMcpServerTools,
   setBotMcpServerIds,
@@ -78,6 +79,14 @@ const canlawPresetSchema = z
   .object({
     command: z.string().trim().min(1).max(600).optional(),
     envFile: z.string().trim().min(1).max(600).optional(),
+    timeoutMs: z.number().int().min(5_000).max(120_000).optional(),
+    botIds: z.array(z.string().min(1).max(60)).max(50).optional(),
+  })
+  .optional();
+
+const graphitiPresetSchema = z
+  .object({
+    url: z.string().trim().url().max(600).optional(),
     timeoutMs: z.number().int().min(5_000).max(120_000).optional(),
     botIds: z.array(z.string().min(1).max(60)).max(50).optional(),
   })
@@ -166,6 +175,38 @@ mcpServersApi.post('/presets/canlaw', async (c) => {
       },
     });
     return c.json({ ok: true, server: res.server, created: res.created, testResult: res.testResult }, res.created ? 201 : 200);
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+// 1-click Local Graphiti Legal Knowledge Graph MCP Preset (matter-isolated group_id wall)
+mcpServersApi.post('/presets/graphiti-legal', async (c) => {
+  const user = c.get('user');
+  if (!canManageLocalStdio(user)) {
+    return c.json({ error: STDIO_FORBIDDEN_MSG }, 403);
+  }
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = graphitiPresetSchema.parse(rawBody) ?? {};
+  try {
+    const res = await installGraphitiLegalPreset(user.id, body);
+    recordAudit({
+      userId: user.id,
+      actor: 'user',
+      action: 'mcp_server:preset_graphiti_legal',
+      detail: {
+        serverId: res.server.id,
+        slug: res.server.slug,
+        url: res.server.url,
+        created: res.created,
+        toolCount: res.server.toolCount,
+        ok: res.testResult.ok,
+      },
+    });
+    return c.json(
+      { ok: true, server: res.server, created: res.created, testResult: res.testResult },
+      res.created ? 201 : 200,
+    );
   } catch (err: any) {
     return c.json({ error: String(err?.message ?? err) }, 400);
   }

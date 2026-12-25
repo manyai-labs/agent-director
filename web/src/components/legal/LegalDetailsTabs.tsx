@@ -14,7 +14,6 @@ import {
   FilePlus2,
   FileSearch,
   FileText,
-  Gavel,
   Plus,
   RefreshCw,
   Scale,
@@ -23,12 +22,13 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  DEFAULT_JURISDICTIONS,
   MAX_EVIDENCE_BYTES,
   SOURCE_ORIGIN_META,
   formatJurisdictionLabel,
   isSafeExternalUrl,
   legalApi,
+  type CaseGuideActionKind,
+  type CaseGuideStep,
   type ComputedDeadline,
   type EvidenceQuarantineReport,
   type EvidenceScreenResult,
@@ -41,12 +41,15 @@ import {
   type SourceOrigin,
   type WorkspaceMode,
 } from '../../lib/legalApi';
-import { lsGet, lsSet } from '../../lib/storage';
+import { api } from '../../lib/api';
+import { useStore } from '../../store';
 import { formatBytes, shortDate } from '../config/ui';
 import { FilingBuilderModal } from '../modals/FilingBuilderModal';
+import { CaseCoachPanel } from './CaseCoachPanel';
 import { PdfPageViewer } from './PdfPageViewer';
+import { TimelineAndPrecedentsPanel } from './TimelineAndPrecedentsPanel';
 
-export type LegalTabKey = 'evidence' | 'citations' | 'deadlines' | 'workflow';
+export type LegalTabKey = 'guide' | 'evidence' | 'citations' | 'deadlines' | 'timeline' | 'time';
 
 export interface LegalDetailsTabsProps {
   matter: Matter | null;
@@ -127,96 +130,35 @@ function formatDueRelative(dueAt: number): { label: string; pill: string } {
   return { label: `In ${diffDays}d`, pill: '' };
 }
 
-function getSrlFilingSteps(jurisdiction: string): { id: string; title: string; detail: string }[] {
-  const isOnFamily = jurisdiction === 'ca-on-scj-family';
-  const isFc = jurisdiction === 'ca-fc';
-  const isBc = jurisdiction === 'ca-bc-sc';
-  const isAb = jurisdiction === 'ca-ab-kb';
-
-  return [
-    {
-      id: 'limitation',
-      title: '1. Verify Limitation Period & Correct Court',
-      detail: isFc
-        ? 'Judicial review applications under Federal Courts Act s. 18.1 generally have a strict 30-day deadline from decision communication.'
-        : 'Confirm your claim, defence, or motion is within the statutory limitation period and brought in the proper court venue.',
-    },
-    {
-      id: 'evidence',
-      title: '2. Upload Original Exhibits & Confirm Personal Knowledge',
-      detail:
-        'Keep original files unmodified. Every statement in your affidavit must come from direct personal knowledge (or properly identified source for permitted interlocutory motions) — avoid legal argument.',
-    },
-    {
-      id: 'citations',
-      title: '3. Verify Every Citation & Verbatim Quote',
-      detail: isFc
-        ? 'Include the mandatory first-paragraph AI Declaration (Federal Court May 7, 2024 Notice) and verify every cited case on CanLII.'
-        : 'Ontario Rule 4.06.1 / O. Reg. 275/26 applies to both lawyers and self-represented litigants: verify every case citation and verbatim quote against official CanLII PDFs.',
-    },
-    {
-      id: 'redaction',
-      title: isOnFamily
-        ? '4. Dual-Copy Redaction (ON Family R. 1.2(1))'
-        : '4. Redact Personal Identifiers & Check Validator',
-      detail: isOnFamily
-        ? 'Use SERVICE_COPY for the other party and permanently text-stripped FILING_COPY (zero SIN, bank/credit account numbers, or minor full names) for court filing.'
-        : 'Confirm SINs, financial account numbers, and protected minor names are permanently stripped (never merely covered with black boxes) and resolve all BLOCK checks.',
-    },
-    {
-      id: 'commission',
-      title: '5. Swear or Affirm Affidavit Before a Commissioner / Notary',
-      detail: isBc
-        ? 'Print or arrange remote video commissioning under BC R. 22-2(6.1). Have the commissioner sign the jurat and endorse each Exhibit A/B/C cover sheet.'
-        : 'Remove the UNSWORN DRAFT watermark only after verifying final text, then swear or affirm before an authorized commissioner/notary (in person or via O. Reg. 431/20 remote commissioning).',
-    },
-    {
-      id: 'service',
-      title: '6. Serve the Other Party & Complete Affidavit of Service',
-      detail: isOnFamily
-        ? 'CRITICAL (ON Family R. 6): You CANNOT personally hand special-service documents to the other party — use a process server or an adult (18+) who is not a party, then have them swear Form 6B.'
-        : 'Serve copies according to court timelines and complete the Affidavit/Certificate of Service (e.g., ON Form 16B / 16B.1).',
-    },
-    {
-      id: 'file',
-      title: '7. File Electronically & Submit Motion Confirmation',
-      detail: isOnFamily
-        ? 'Upload FILING_COPY via Justice Services Online (Family Submissions) and file Form 14C Confirmation before 2:00 p.m., 3 business days before the motion.'
-        : isFc
-          ? 'Submit via the Federal Court E-Filing Portal with Times New Roman / Arial / Tahoma >=12pt, <=30 lines/page, and Level-1 PDF bookmarks.'
-          : isBc
-            ? 'File via Court Services Online (CSO) and observe BC R. 8-1 notice timelines (8 business days / 5 business days by 4:00 p.m.).'
-            : isAb
-              ? "File PDF/A with bookmarks & hyperlinked tabs via Alberta Court of King's Bench E-Filing (5-day service rule under Alta Reg 124/2010)."
-              : 'Upload via Justice Services Online (JSO) and Case Center (include .docx for factums), and file Form 37B Confirmation before 2:00 p.m., 5 days before the motion.',
-    },
-  ];
-}
-
 export function LegalDetailsTabs({
   matter,
   workspaceMode,
-  initialTab = 'evidence',
+  initialTab = 'guide',
   onOpenCreateMatter,
   onPreviewArtifact,
 }: LegalDetailsTabsProps) {
   const [tab, setTab] = useState<LegalTabKey>(initialTab);
+  const [guideRev, setGuideRev] = useState(0);
+  const bumpGuide = useCallback(() => setGuideRev((n) => n + 1), []);
 
   // Evidence state
   const [evidence, setEvidence] = useState<MatterEvidence[] | null>(null);
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [showUpload, setShowUpload] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [sourceOrigin, setSourceOrigin] = useState<SourceOrigin>('client_provided');
   const [exhibitLabel, setExhibitLabel] = useState('');
   const [pubBanNote, setPubBanNote] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [copiedHashId, setCopiedHashId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Wave 2: Filing Builder modal, OCR, Quarantine screening, Inline PDF exhibit preview, Schedules A & B
   const [builderOpen, setBuilderOpen] = useState(false);
+  const [builderInitialTab, setBuilderInitialTab] = useState<'single' | 'bundle'>('single');
   const [previewEvidenceId, setPreviewEvidenceId] = useState<string | null>(null);
   const [ocrBusyId, setOcrBusyId] = useState<string | null>(null);
   const [ocrNotes, setOcrNotes] = useState<Record<string, { searchable: boolean; note: string; isWarn?: boolean }>>({});
@@ -255,36 +197,55 @@ export function LegalDetailsTabs({
   const [timeBillable, setTimeBillable] = useState(true);
   const [savingTime, setSavingTime] = useState(false);
 
-  // SRL Checklist state (persisted per matter in localStorage)
-  const [completedSteps, setCompletedSteps] = useState<Record<string, boolean>>({});
-
   const matterId = matter?.id ?? null;
 
   useEffect(() => {
-    if (!matterId) {
-      setCompletedSteps({});
-      return;
+    if (workspaceMode === 'srl' && tab === 'time') {
+      setTab('guide');
     }
-    const raw = lsGet(`srlSteps:${matterId}`);
-    if (raw) {
-      try {
-        setCompletedSteps(JSON.parse(raw) as Record<string, boolean>);
-      } catch {
-        setCompletedSteps({});
-      }
-    } else {
-      setCompletedSteps({});
-    }
-  }, [matterId]);
+  }, [workspaceMode, tab]);
 
-  const toggleSrlStep = (stepId: string) => {
-    if (!matterId) return;
-    setCompletedSteps((prev) => {
-      const next = { ...prev, [stepId]: !prev[stepId] };
-      lsSet(`srlSteps:${matterId}`, JSON.stringify(next));
-      return next;
-    });
-  };
+  const handleCoachAction = useCallback((kind: CaseGuideActionKind, step: CaseGuideStep) => {
+    if (kind === 'upload_evidence') {
+      setTab('evidence');
+      setShowUpload(true);
+    } else if (kind === 'open_evidence') {
+      setTab('evidence');
+    } else if (kind === 'open_deadlines') {
+      setTab('deadlines');
+    } else if (kind === 'open_citations') {
+      setTab('citations');
+    } else if (kind === 'open_builder') {
+      setBuilderInitialTab('single');
+      setBuilderOpen(true);
+    } else if (kind === 'open_bundle') {
+      setBuilderInitialTab('bundle');
+      setBuilderOpen(true);
+    } else if (kind === 'open_portal' && step.primaryAction.url && isSafeExternalUrl(step.primaryAction.url)) {
+      window.open(step.primaryAction.url, '_blank', 'noopener,noreferrer');
+    }
+  }, []);
+
+  const handleCoachInChat = useCallback(
+    async (step: CaseGuideStep) => {
+      if (!matter) return;
+      const store = useStore.getState();
+      const legalDirector = store.bots.find(
+        (b) =>
+          b.kind !== 'room' &&
+          (b.sourceCatalogSlug === 'legal-director' || b.name.toLowerCase() === 'legal director'),
+      );
+      const selected = store.bots.find((b) => b.id === store.selectedBotId && b.kind !== 'room');
+      const fallback = store.bots.find((b) => b.kind !== 'room');
+      const target = legalDirector ?? selected ?? fallback;
+      if (!target) return;
+      if (store.selectedBotId !== target.id) {
+        store.selectBot(target.id);
+      }
+      await api.send(target.id, step.coachPrompt, { matterId: matter.id });
+    },
+    [matter],
+  );
 
   const loadEvidence = useCallback(async () => {
     if (!matterId) return;
@@ -337,9 +298,11 @@ export function LegalDetailsTabs({
   useEffect(() => {
     // Strictly clear per-matter draft form fields on matter switch (ethical wall UX)
     setShowUpload(false);
-    setSelectedFile(null);
+    setSelectedFiles([]);
     setExhibitLabel('');
     setPubBanNote('');
+    setUploadProgressText(null);
+    setUploadNotice(null);
     setSourceOrigin('client_provided');
     setCustomTitle('');
     setCustomDueDate('');
@@ -375,14 +338,17 @@ export function LegalDetailsTabs({
     }
   }, [evidence, exhibitLabel]);
 
-  const handleFileSelected = (file: File | null) => {
-    if (!file) return;
-    if (file.size > MAX_EVIDENCE_BYTES) {
-      setEvidenceError(`File exceeds 25 MB limit (${formatBytes(file.size)}).`);
+  const handleFilesSelected = (files: FileList | File[] | null) => {
+    const arr = files ? Array.from(files) : [];
+    if (!arr.length) return;
+    const oversized = arr.find((f) => f.size > MAX_EVIDENCE_BYTES);
+    if (oversized) {
+      setEvidenceError(`"${oversized.name}" exceeds the 500 MB limit (${formatBytes(oversized.size)}).`);
       return;
     }
     setEvidenceError(null);
-    setSelectedFile(file);
+    setUploadNotice(null);
+    setSelectedFiles(arr);
     setShowUpload(true);
     if (!exhibitLabel.trim()) {
       setExhibitLabel(nextExhibitLabel(evidence?.length ?? 0));
@@ -391,25 +357,51 @@ export function LegalDetailsTabs({
 
   const handleUploadEvidence = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!matterId || !selectedFile || uploading) return;
+    if (!matterId || selectedFiles.length === 0 || uploading) return;
     setUploading(true);
     setEvidenceError(null);
+    setUploadNotice(null);
+    const warnings: string[] = [];
+    const baseCount = evidence?.length ?? 0;
     try {
-      await legalApi.uploadEvidence(matterId, {
-        file: selectedFile,
-        sourceOrigin,
-        exhibitLabel: exhibitLabel.trim() || undefined,
-        publicationBanNote: pubBanNote.trim() || undefined,
-      });
-      setSelectedFile(null);
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i];
+        const label =
+          selectedFiles.length === 1
+            ? exhibitLabel.trim() || undefined
+            : i === 0 && exhibitLabel.trim()
+              ? exhibitLabel.trim()
+              : nextExhibitLabel(baseCount + i);
+        const prefix = selectedFiles.length > 1 ? `(${i + 1}/${selectedFiles.length}) ` : '';
+        setUploadProgressText(`${prefix}Uploading ${file.name} · 0%`);
+        const res = await legalApi.uploadEvidence(
+          matterId,
+          {
+            file,
+            sourceOrigin,
+            exhibitLabel: label,
+            publicationBanNote: pubBanNote.trim() || undefined,
+          },
+          (p) => {
+            setUploadProgressText(
+              `${prefix}Uploading ${file.name} · ${p.percent}% (${formatBytes(p.loaded)} / ${formatBytes(p.total)})`,
+            );
+          },
+        );
+        if (res.ocr?.warning) warnings.push(`${file.name}: ${res.ocr.warning}`);
+      }
+      setSelectedFiles([]);
       setPubBanNote('');
       setExhibitLabel('');
       setShowUpload(false);
+      if (warnings.length) setUploadNotice(warnings.join(' · '));
       await loadEvidence();
+      bumpGuide();
     } catch (err) {
       setEvidenceError((err as Error).message || 'Exhibit upload failed.');
     } finally {
       setUploading(false);
+      setUploadProgressText(null);
     }
   };
 
@@ -446,6 +438,7 @@ export function LegalDetailsTabs({
         [item.id]: { searchable, note: summaryNote, isWarn: Boolean(res.warning) },
       }));
       await loadEvidence();
+      bumpGuide();
     } catch (err) {
       setEvidenceError((err as Error).message || 'Could not run OCR on exhibit.');
     } finally {
@@ -461,6 +454,7 @@ export function LegalDetailsTabs({
       const res = await legalApi.screenEvidence(matterId, item.id);
       const report = normalizeQuarantineReport(res);
       setQuarantineById((prev) => ({ ...prev, [item.id]: report }));
+      bumpGuide();
     } catch (err) {
       setEvidenceError((err as Error).message || 'Could not screen exhibit for prompt-injection / hostile content.');
     } finally {
@@ -557,6 +551,7 @@ export function LegalDetailsTabs({
       });
       setComputedDeadlines((prev) => prev.filter((item) => item.title !== d.title || item.dueAt !== d.dueAt));
       await loadDeadlines();
+      bumpGuide();
     } catch (err) {
       setDeadlinesError((err as Error).message || 'Could not save deadline.');
     }
@@ -578,6 +573,7 @@ export function LegalDetailsTabs({
       setCustomDueDate('');
       setCustomRuleRef('');
       await loadDeadlines();
+      bumpGuide();
     } catch (err) {
       setDeadlinesError((err as Error).message || 'Could not add deadline.');
     } finally {
@@ -632,11 +628,6 @@ export function LegalDetailsTabs({
     return { total, billable };
   }, [timeEntries]);
 
-  const jurisdictionMeta = useMemo(
-    () => (matter ? DEFAULT_JURISDICTIONS.find((j) => j.id === matter.jurisdiction) ?? null : null),
-    [matter],
-  );
-
   if (!matter) {
     return (
       <div className="details__sections">
@@ -664,8 +655,6 @@ export function LegalDetailsTabs({
     );
   }
 
-  const srlSteps = getSrlFilingSteps(matter.jurisdiction);
-
   return (
     <div className="space-y-3">
       {/* Primary Court Filing & Motion Record Action */}
@@ -674,7 +663,10 @@ export function LegalDetailsTabs({
           type="button"
           data-testid="open-filing-builder-btn"
           className="btn btn--primary btn--sm text-xs w-full justify-center"
-          onClick={() => setBuilderOpen(true)}
+          onClick={() => {
+            setBuilderInitialTab('single');
+            setBuilderOpen(true);
+          }}
         >
           <FilePlus2 size={13} />
           <span>+ Assemble Filing / Motion Record</span>
@@ -684,6 +676,14 @@ export function LegalDetailsTabs({
       {/* Legal Sub-Tabs (uses role="group" so DetailsPanel keeps a single role="tablist") */}
       <div className="px-4 flex justify-center">
         <div className="segmented flex-wrap justify-center" role="group" aria-label="Matter legal sections">
+          <button
+            type="button"
+            aria-pressed={tab === 'guide'}
+            className={tab === 'guide' ? 'is-active' : ''}
+            onClick={() => setTab('guide')}
+          >
+            Guide
+          </button>
           <button
             type="button"
             aria-pressed={tab === 'evidence'}
@@ -710,21 +710,42 @@ export function LegalDetailsTabs({
           </button>
           <button
             type="button"
-            aria-pressed={tab === 'workflow'}
-            className={tab === 'workflow' ? 'is-active' : ''}
-            onClick={() => setTab('workflow')}
+            aria-pressed={tab === 'timeline'}
+            className={tab === 'timeline' ? 'is-active' : ''}
+            onClick={() => setTab('timeline')}
           >
-            {workspaceMode === 'srl' ? 'Filing Steps' : 'Time Log'}
+            Timeline
           </button>
+          {workspaceMode === 'lawyer' && (
+            <button
+              type="button"
+              aria-pressed={tab === 'time'}
+              className={tab === 'time' ? 'is-active' : ''}
+              onClick={() => setTab('time')}
+            >
+              Time Log
+            </button>
+          )}
         </div>
       </div>
+
+      {/* TAB 0: INTERACTIVE STEP-BY-STEP CASE COACH */}
+      {tab === 'guide' && (
+        <CaseCoachPanel
+          matter={matter}
+          workspaceMode={workspaceMode}
+          refreshTrigger={guideRev}
+          onAction={handleCoachAction}
+          onCoachInChat={handleCoachInChat}
+        />
+      )}
 
       {/* TAB 1: EVIDENCE & EXHIBITS */}
       {tab === 'evidence' && (
         <div className="details__sections space-y-3">
           <section className="space-y-2">
             <div className="section-label section-label--row">
-              <span>Evidence &amp; Exhibits (≤25 MB)</span>
+              <span>Evidence &amp; Exhibits (≤500 MB)</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -760,17 +781,17 @@ export function LegalDetailsTabs({
                 onDrop={(e) => {
                   e.preventDefault();
                   setDraggingFile(false);
-                  const f = e.dataTransfer.files?.[0];
-                  if (f) handleFileSelected(f);
+                  if (e.dataTransfer.files?.length) handleFilesSelected(e.dataTransfer.files);
                 }}
               >
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   hidden
-                  aria-label="Choose exhibit file (up to 25 MB)"
+                  aria-label="Choose exhibit files (up to 500 MB each)"
                   onChange={(e) => {
-                    handleFileSelected(e.target.files?.[0] ?? null);
+                    handleFilesSelected(e.target.files);
                     e.target.value = '';
                   }}
                 />
@@ -782,11 +803,15 @@ export function LegalDetailsTabs({
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <Upload size={12} />
-                    <span>{selectedFile ? 'Change File' : 'Choose File (≤25 MB)'}</span>
+                    <span>{selectedFiles.length ? 'Change Files' : 'Choose Files (≤500 MB)'}</span>
                   </button>
-                  {selectedFile ? (
+                  {selectedFiles.length === 1 ? (
                     <span className="truncate text-[11px] text-[var(--wb-ink)]">
-                      {selectedFile.name} ({formatBytes(selectedFile.size)})
+                      {selectedFiles[0].name} ({formatBytes(selectedFiles[0].size)})
+                    </span>
+                  ) : selectedFiles.length > 1 ? (
+                    <span className="truncate text-[11px] text-[var(--wb-ink)]">
+                      {selectedFiles.length} files ({formatBytes(selectedFiles.reduce((acc, f) => acc + f.size, 0))})
                     </span>
                   ) : (
                     <span className="text-[11px] text-[var(--wb-ink-subtle)]">or drag &amp; drop here</span>
@@ -845,6 +870,12 @@ export function LegalDetailsTabs({
                   />
                 </div>
 
+                {uploadProgressText && (
+                  <div className="rounded-lg bg-[var(--wb-panel-muted)] px-2.5 py-1.5 text-[11px] text-[var(--wb-ink)]">
+                    {uploadProgressText}
+                  </div>
+                )}
+
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
@@ -857,14 +888,23 @@ export function LegalDetailsTabs({
                   <button
                     type="submit"
                     className="btn btn--primary btn--sm text-xs"
-                    disabled={!selectedFile || uploading}
+                    disabled={selectedFiles.length === 0 || uploading}
                   >
-                    {uploading ? 'Hashing & Storing…' : 'Store Immutable Exhibit'}
+                    {uploading
+                      ? 'Streaming & Hashing…'
+                      : selectedFiles.length > 1
+                        ? `Store ${selectedFiles.length} Immutable Exhibits`
+                        : 'Store Immutable Exhibit'}
                   </button>
                 </div>
               </form>
             )}
 
+            {uploadNotice && (
+              <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] px-2.5 py-1.5 text-[11px]">
+                {uploadNotice}
+              </div>
+            )}
             {evidenceError && <div className="cfg-error text-xs">{evidenceError}</div>}
 
             <div className="panel-card divide-y divide-[var(--wb-border)]">
@@ -1642,83 +1682,13 @@ export function LegalDetailsTabs({
         </div>
       )}
 
-      {/* TAB 4A: SRL MODE — FILING STEPS CHECKLIST */}
-      {tab === 'workflow' && workspaceMode === 'srl' && (
-        <div className="details__sections space-y-3">
-          <section className="space-y-2">
-            <div className="section-label section-label--row">
-              <span>Filing Steps ({formatJurisdictionLabel(matter.jurisdiction)})</span>
-              <span className="text-[11px] text-[var(--wb-ink-subtle)]">
-                {srlSteps.filter((s) => completedSteps[s.id]).length}/{srlSteps.length} done
-              </span>
-            </div>
-
-            {jurisdictionMeta?.portalUrl && (
-              <div className="panel-card p-2.5 flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <div className="font-medium text-[var(--wb-ink)] truncate">
-                    {jurisdictionMeta.portalName || 'Official Court E-Filing Portal'}
-                  </div>
-                  <div className="text-[11px] text-[var(--wb-ink-subtle)] truncate">
-                    {jurisdictionMeta.rulesCitation}
-                  </div>
-                </div>
-                <a
-                  href={jurisdictionMeta.portalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn--secondary btn--sm text-xs shrink-0 no-underline"
-                >
-                  <span>Portal</span>
-                  <ExternalLink size={11} />
-                </a>
-              </div>
-            )}
-
-            <div className="panel-card divide-y divide-[var(--wb-border)]">
-              {srlSteps.map((step) => {
-                const done = Boolean(completedSteps[step.id]);
-                return (
-                  <label
-                    key={step.id}
-                    className="flex items-start gap-2.5 p-2.5 text-xs cursor-pointer hover:bg-[var(--wb-panel-muted)]/50"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={done}
-                      onChange={() => toggleSrlStep(step.id)}
-                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--wb-accent)]"
-                    />
-                    <div className="space-y-0.5">
-                      <div
-                        className={`font-medium ${
-                          done ? 'line-through text-[var(--wb-ink-subtle)]' : 'text-[var(--wb-ink)]'
-                        }`}
-                      >
-                        {step.title}
-                      </div>
-                      <div className="text-[11px] text-[var(--wb-ink-subtle)] leading-relaxed">
-                        {step.detail}
-                      </div>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-
-            <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-[11px] text-[var(--wb-ink-muted)] flex items-start gap-2">
-              <Gavel size={14} className="shrink-0 mt-0.5" />
-              <span>
-                This checklist is general court-procedure information only. This workbench cannot
-                commission affidavits, sign certificates, or file documents on your behalf.
-              </span>
-            </div>
-          </section>
-        </div>
+      {/* TAB 3B: CHRONOLOGICAL EVIDENCE TIMELINE & FIRM PRECEDENTS */}
+      {tab === 'timeline' && (
+        <TimelineAndPrecedentsPanel matter={matter} evidence={evidence ?? []} />
       )}
 
-      {/* TAB 4B: LAWYER MODE — TIME LOG + CSV EXPORT */}
-      {tab === 'workflow' && workspaceMode === 'lawyer' && (
+      {/* TAB 4: LAWYER MODE — TIME LOG + CSV EXPORT */}
+      {tab === 'time' && workspaceMode === 'lawyer' && (
         <div className="details__sections space-y-3">
           <section className="space-y-2">
             <div className="section-label section-label--row">
@@ -1868,10 +1838,12 @@ export function LegalDetailsTabs({
         <FilingBuilderModal
           matter={matter}
           workspaceMode={workspaceMode}
+          initialTab={builderInitialTab}
           onClose={() => setBuilderOpen(false)}
           onAssembled={() => {
             void loadEvidence();
             void loadCitations();
+            bumpGuide();
           }}
         />
       )}

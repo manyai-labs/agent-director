@@ -1,4 +1,5 @@
 import { ApiError, apiJson } from './http';
+import { uploadBinaryWithProgress, type UploadProgress } from './upload';
 
 // ---------------- Core Legal Workbench Types (self-contained) ----------------
 
@@ -529,9 +530,161 @@ export interface UploadEvidenceInput {
   publicationBanStatute?: string;
 }
 
+export type ProceedingTrack =
+  | 'bring_motion'
+  | 'respond_motion'
+  | 'start_claim'
+  | 'judicial_review'
+  | 'general_filing';
+
+export type CaseGuideStepStatus = 'done' | 'in_progress' | 'attention' | 'blocked' | 'todo';
+
+export type CaseGuideActionKind =
+  | 'upload_evidence'
+  | 'open_evidence'
+  | 'open_deadlines'
+  | 'open_citations'
+  | 'open_builder'
+  | 'open_bundle'
+  | 'open_portal'
+  | 'coach_chat';
+
+export interface CaseGuideStep {
+  id: string;
+  order: number;
+  title: string;
+  shortTitle: string;
+  status: CaseGuideStepStatus;
+  scope: 'in_app' | 'hybrid' | 'off_app';
+  manualCheckable: boolean;
+  manualDone: boolean;
+  ruleRef: string;
+  summary: string;
+  whyItMatters: string;
+  whatToDo: string[];
+  liveNotes: string[];
+  primaryAction: {
+    kind: CaseGuideActionKind;
+    label: string;
+    url?: string;
+  };
+  coachPrompt: string;
+}
+
+export interface CaseGuideGlossaryItem {
+  term: string;
+  plainEnglish: string;
+}
+
+export interface OfficialFormField {
+  id: string;
+  label: string;
+  type: 'text' | 'textarea' | 'date' | 'checkbox' | 'select';
+  required?: boolean;
+  placeholder?: string;
+  options?: string[];
+  defaultFromMatter?: 'courtName' | 'courtFileNumber' | 'applicants' | 'respondents' | 'today';
+}
+
+export interface OfficialFormTemplate {
+  id: string;
+  jurisdiction: string;
+  formCode: string;
+  title: string;
+  ruleRef: string;
+  documentType: string;
+  officialSourceUrl: string;
+  description: string;
+  fields: OfficialFormField[];
+}
+
+export interface InspectedFormTemplate {
+  ok: true;
+  evidenceId: string;
+  filename: string;
+  format: 'acroform_pdf' | 'docx_template';
+  fieldCount: number;
+  fields: { id: string; label: string; type: 'text' | 'checkbox' | 'select'; currentValue: string }[];
+}
+
+export interface LegalPrecedent {
+  id: string;
+  userId: string;
+  title: string;
+  category: string;
+  jurisdiction: string;
+  formCode: string;
+  sourceMatterId: string | null;
+  sourceOrigin: SourceOrigin;
+  bodyMarkdown: string;
+  tags: string[];
+  scrubbedCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TimelineEvent {
+  dateIso: string;
+  dateDisplay: string;
+  kind: 'evidence' | 'deadline';
+  exhibitLabel: string;
+  documentName: string;
+  sourceOrigin: string;
+  sha256Short: string;
+  summary: string;
+  evidenceId?: string;
+}
+
+export interface MatterTimelineResult {
+  matterId: string;
+  matterTitle: string;
+  matterNumber: string;
+  courtFileNumber: string;
+  jurisdiction: string;
+  generatedAt: number;
+  events: TimelineEvent[];
+  undatedExhibits: { evidenceId: string; exhibitLabel: string; documentName: string; sourceOrigin: string }[];
+}
+
+export interface CaseGuideResponse {
+  matterId: string;
+  matterTitle: string;
+  jurisdiction: string;
+  jurisdictionName: string;
+  courtName: string;
+  rulesCitation: string;
+  portalName: string;
+  portalUrl: string | null;
+  workspaceMode: WorkspaceMode;
+  proceedingTrack: ProceedingTrack;
+  proceedingTrackLabel: string;
+  availableTracks: { id: ProceedingTrack; label: string; description: string }[];
+  completedCount: number;
+  totalCount: number;
+  percentComplete: number;
+  nextStepId: string | null;
+  manualSteps: Record<string, boolean>;
+  metrics: {
+    partyCount: number;
+    evidenceCount: number;
+    unOcrPdfCount: number;
+    unscreenedRestrictedCount: number;
+    deadlineCount: number;
+    urgentDeadlineCount: number;
+    citationCount: number;
+    metadataOnlyCitationCount: number;
+    blockedCitationCount: number;
+    filingCount: number;
+    blockedFilingCount: number;
+    attestedFilingCount: number;
+  };
+  steps: CaseGuideStep[];
+  glossary: CaseGuideGlossaryItem[];
+}
+
 // ---------------- Canonical Canadian Jurisdiction Metadata ----------------
 
-export const MAX_EVIDENCE_BYTES = 25 * 1024 * 1024; // 25 MB
+export const MAX_EVIDENCE_BYTES = 500 * 1024 * 1024; // 500 MB streaming upload cap
 
 export const SRL_DISCLAIMER_VERSION = '2026-09-v1';
 
@@ -754,19 +907,25 @@ export const legalApi = {
   listEvidence: (matterId: string) =>
     apiJson<{ evidence: MatterEvidence[] }>('GET', `/legal/matters/${encodeURIComponent(matterId)}/evidence`),
 
-  uploadEvidence: async (matterId: string, payload: UploadEvidenceInput): Promise<{ evidence: MatterEvidence }> => {
+  uploadEvidence: async (
+    matterId: string,
+    payload: UploadEvidenceInput,
+    onProgress?: (p: UploadProgress) => void,
+  ): Promise<{ evidence: MatterEvidence; ocr?: { ocrPerformed?: boolean; hasTextLayer?: boolean; deferred?: boolean; warning?: string } | null }> => {
     if (payload.file.size > MAX_EVIDENCE_BYTES) {
-      throw new ApiError(413, `File exceeds the 25 MB upload limit (${(payload.file.size / 1024 / 1024).toFixed(1)} MB).`);
+      throw new ApiError(
+        413,
+        `File exceeds the 500 MB upload limit (${(payload.file.size / 1024 / 1024).toFixed(1)} MB).`,
+      );
     }
-    const formData = new FormData();
-    formData.append('file', payload.file);
-    formData.append('sourceOrigin', payload.sourceOrigin);
+    const headers: Record<string, string> = {
+      'X-Source-Origin': encodeURIComponent(payload.sourceOrigin),
+    };
     if (payload.exhibitLabel?.trim()) {
-      formData.append('exhibitLabel', payload.exhibitLabel.trim());
+      headers['X-Exhibit-Label'] = encodeURIComponent(payload.exhibitLabel.trim());
     }
     if (payload.publicationBanNote?.trim() || payload.publicationBanStatute?.trim()) {
-      formData.append(
-        'publicationBan',
+      headers['X-Publication-Ban'] = encodeURIComponent(
         JSON.stringify({
           active: true,
           statuteRef: payload.publicationBanStatute?.trim() || undefined,
@@ -775,22 +934,16 @@ export const legalApi = {
       );
     }
 
-    const res = await fetch(`/api/legal/matters/${encodeURIComponent(matterId)}/evidence`, {
-      method: 'POST',
-      credentials: 'include',
-      body: formData,
-    });
-    if (!res.ok) {
-      let msg = res.statusText || 'Evidence upload failed.';
-      try {
-        const parsed = (await res.json()) as { error?: string };
-        if (parsed.error) msg = parsed.error;
-      } catch {
-        // non-JSON response
-      }
-      throw new ApiError(res.status, msg);
-    }
-    return res.json() as Promise<{ evidence: MatterEvidence }>;
+    return uploadBinaryWithProgress<{
+      evidence: MatterEvidence;
+      ocr?: { ocrPerformed?: boolean; hasTextLayer?: boolean; deferred?: boolean; warning?: string } | null;
+    }>(
+      `/api/legal/matters/${encodeURIComponent(matterId)}/evidence`,
+      payload.file,
+      headers,
+      onProgress,
+      MAX_EVIDENCE_BYTES,
+    );
   },
 
   listCitations: (matterId: string) =>
@@ -892,6 +1045,15 @@ export const legalApi = {
       message?: string;
     }>('POST', '/mcp-servers/presets/canlaw', {}),
 
+  installGraphitiPreset: () =>
+    apiJson<{
+      ok: boolean;
+      created?: boolean;
+      server?: { id: string; name: string; slug: string; status: string; toolCount?: number };
+      testResult?: { ok: boolean; latencyMs?: number; error?: string };
+      message?: string;
+    }>('POST', '/mcp-servers/presets/graphiti-legal', {}),
+
   // ---------------- Wave 2 Legal Workbench Endpoints ----------------
 
   deployLegalTeam: (body?: DeployLegalTeamInput) =>
@@ -963,4 +1125,100 @@ export const legalApi = {
 
   workspacePdfPageUrl: (botId: string, path: string, page: number): string =>
     `/api/bots/${encodeURIComponent(botId)}/files/pdf-page?path=${encodeURIComponent(path)}&page=${encodeURIComponent(String(page))}`,
+
+  // ---------------- Step 0: Interactive Case Coach Guide ----------------
+
+  getCaseGuide: (matterId: string, track?: ProceedingTrack) => {
+    const qs = track ? `?track=${encodeURIComponent(track)}` : '';
+    return apiJson<{ ok: true; guide: CaseGuideResponse }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/guide${qs}`,
+    );
+  },
+
+  updateCaseGuide: (
+    matterId: string,
+    patch: { proceedingTrack?: ProceedingTrack; manualSteps?: Record<string, boolean> },
+  ) =>
+    apiJson<{ ok: true; guide: CaseGuideResponse }>(
+      'PATCH',
+      `/legal/matters/${encodeURIComponent(matterId)}/guide`,
+      patch,
+    ),
+
+  // ---------------- Step 3: Official Fillable Government Court Forms ----------------
+
+  listOfficialForms: (jurisdiction?: string) => {
+    const qs = jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : '';
+    return apiJson<{ ok: true; forms: OfficialFormTemplate[] }>('GET', `/legal/forms${qs}`);
+  },
+
+  inspectFormTemplate: (matterId: string, evidenceId: string) =>
+    apiJson<InspectedFormTemplate>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/forms/inspect`,
+      { evidenceId },
+    ),
+
+  fillOfficialForm: (
+    matterId: string,
+    body: {
+      templateId?: string;
+      evidenceId?: string;
+      title?: string;
+      values: Record<string, unknown>;
+      aiUsed?: boolean;
+    },
+  ) =>
+    apiJson<{
+      ok: true;
+      mode: 'builtin_template' | 'acroform_pdf' | 'docx_template';
+      filingCheck: MatterFilingCheck;
+      filledFields: string[];
+      flattened?: boolean;
+      isPdfA?: boolean;
+    }>('POST', `/legal/matters/${encodeURIComponent(matterId)}/forms/fill`, body),
+
+  // ---------------- Step 4: Firm Precedent Library & Chronological Evidence Timeline ----------------
+
+  listPrecedents: (opts?: { jurisdiction?: string; category?: string; query?: string }) => {
+    const sp = new URLSearchParams();
+    if (opts?.jurisdiction) sp.set('jurisdiction', opts.jurisdiction);
+    if (opts?.category) sp.set('category', opts.category);
+    if (opts?.query) sp.set('q', opts.query);
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return apiJson<{ ok: true; precedents: LegalPrecedent[] }>('GET', `/legal/precedents${qs}`);
+  },
+
+  promotePrecedent: (body: {
+    title: string;
+    category?: string;
+    jurisdiction?: string;
+    formCode?: string;
+    matterId?: string | null;
+    evidenceId?: string | null;
+    sourceOrigin?: SourceOrigin;
+    rawText?: string;
+    tags?: string[];
+  }) =>
+    apiJson<{
+      ok: true;
+      precedent: LegalPrecedent;
+      scrub: { scrubbedText: string; replacementsCount: number; redactedCategories: string[] };
+    }>('POST', '/legal/precedents/promote', body),
+
+  deletePrecedent: (precedentId: string) =>
+    apiJson<{ ok: true }>('DELETE', `/legal/precedents/${encodeURIComponent(precedentId)}`),
+
+  getMatterTimeline: (matterId: string) =>
+    apiJson<{ ok: true; timeline: MatterTimelineResult }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/timeline`,
+    ),
+
+  timelineCsvUrl: (matterId: string): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/timeline.csv`,
+
+  timelineDocxUrl: (matterId: string): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/timeline.docx`,
 };

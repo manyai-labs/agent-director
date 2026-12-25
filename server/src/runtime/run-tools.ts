@@ -317,7 +317,10 @@ export async function runConcreteTool(
     return { output: r.output, summary: r.summary, endTurn: r.endTurn, ok: true };
   }
   if (isExtMcp) {
-    const r = await runExternalMcpTool(ctx.userId, ctx.botId, toolName, args ?? {});
+    const r = await runExternalMcpTool(ctx.userId, ctx.botId, toolName, args ?? {}, {
+      matterId: effectiveMatterId,
+      runId: ctx.runId ?? null,
+    });
     return { output: r.output, summary: r.summary, ok: r.ok };
   }
   const upper = toolName.toUpperCase();

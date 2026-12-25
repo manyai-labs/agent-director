@@ -68,6 +68,25 @@ export function ensureLegalColumns(db: Database.Database) {
     addColumn(db, 'skills', 'mode_scope', "TEXT NOT NULL DEFAULT 'both'");
     addColumn(db, 'skills', 'is_firm_precedent', 'INTEGER NOT NULL DEFAULT 0');
   }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS legal_precedents (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'motion',
+      jurisdiction TEXT NOT NULL DEFAULT 'ca-on-scj-civil',
+      form_code TEXT NOT NULL DEFAULT '',
+      source_matter_id TEXT,
+      source_origin TEXT NOT NULL DEFAULT 'client_provided',
+      body_markdown TEXT NOT NULL,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      scrubbed_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_legal_precedents_user ON legal_precedents(user_id, updated_at DESC);
+  `);
 }
 
 /**

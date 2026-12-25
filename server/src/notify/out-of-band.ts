@@ -478,6 +478,56 @@ export async function testNotificationChannel(
 }
 
 /**
+ * Anonymized out-of-band mobile / Web Push alert for legal filing gates & urgent deadlines.
+ *
+ * Privacy invariant: NEVER transmit client names, party names, or case facts through
+ * third-party push relays (Apple/Google/Mozilla/Slack/Telegram) — include anonymized
+ * matter codes (`M-2026-XXXX`) and form codes only.
+ */
+export async function dispatchLegalFilingAlert(
+  opts: {
+    userId: string;
+    matterCode: string;
+    formCode: string;
+    verdict: 'pass' | 'warn' | 'block';
+    kind?: 'filing' | 'bundle' | 'official_form';
+  },
+  urlOpts: NotificationUrlOpts = {},
+): Promise<{ sent: number }> {
+  const channels = db
+    .prepare('SELECT * FROM notification_channels WHERE user_id=? AND enabled=1')
+    .all(opts.userId) as any[];
+  if (!channels.length) return { sent: 0 };
+
+  const safeCode = opts.matterCode.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 32) || 'MATTER';
+  const safeForm = opts.formCode.replace(/[^A-Za-z0-9._ -]/g, '').slice(0, 32) || 'FILING';
+  const isBlocked = opts.verdict === 'block';
+  const title = isBlocked
+    ? `Action Required [${safeCode}]: Form ${safeForm} BLOCKED`
+    : `Ready for Attestation [${safeCode}]: Form ${safeForm}`;
+  const summary = isBlocked
+    ? `Pre-filing compliance validator flagged BLOCK findings on Form ${safeForm}. Open Chief of Staff to resolve before attestation.`
+    : `Form ${safeForm} passed pre-filing checks (${opts.verdict.toUpperCase()}). Open Chief of Staff to inspect pages visually and sign attestation.`;
+
+  const results = await Promise.allSettled(
+    channels.map((ch) =>
+      deliverToChannel(
+        opts.userId,
+        ch,
+        {
+          title,
+          summary,
+          url: env.appUrl,
+        },
+        urlOpts,
+      ),
+    ),
+  );
+  const sent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+  return { sent };
+}
+
+/**
  * Strictly READ-ONLY interactive HTML page for `GET /approve/:token`.
  * NEVER mutates approval state on GET (immune to link prefetchers, email scanners, and CSRF GETs).
  */

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "tsx watch --env-file=../.env src/index.ts",
     "start": "node --env-file=../.env dist/index.js",
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/migrations',{recursive:true});for(const f of fs.readdirSync('src/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/migrations/'+f,'dist/migrations/'+f);fs.mkdirSync('dist/legal',{recursive:true});for(const py of ['render_court_doc.py','bundle_court_record.py'])if(fs.existsSync('src/legal/'+py))fs.copyFileSync('src/legal/'+py,'dist/legal/'+py);\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/migrations',{recursive:true});for(const f of fs.readdirSync('src/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/migrations/'+f,'dist/migrations/'+f);fs.mkdirSync('dist/legal',{recursive:true});for(const py of ['render_court_doc.py','bundle_court_record.py','fill_court_form.py'])if(fs.existsSync('src/legal/'+py))fs.copyFileSync('src/legal/'+py,'dist/legal/'+py);\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

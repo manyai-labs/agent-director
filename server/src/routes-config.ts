@@ -20,6 +20,7 @@ import { noteControlHandback } from './runtime/run-engine.js';
 import { engineInfo, engineKind, forgetEngineOptions, restartEngine, stopOwnScreen } from './engine.js';
 import { idleConfig, viewerCount } from './idle.js';
 import { getPdfInfo, renderPdfPagePng } from './legal/pdf-preview.js';
+import { decodeHeaderValue, PayloadTooLargeError, streamToFile } from './lib/stream-upload.js';
 import type { LibraryFile } from './types.js';
 
 const enginePatchSchema = z.object({
@@ -35,9 +36,10 @@ const fileDownloadSchema = z.object({
   path: z.string().min(1).max(1024),
 });
 
+const MAX_JSON_UPLOAD_BYTES = 25 * 1024 * 1024;
 const fileUploadSchema = z.object({
   filename: z.string().min(1).max(200),
-  content: z.string().max(2_100_000),
+  content: z.string().max(36_000_000),
   encoding: z.enum(['utf8', 'base64']).default('utf8'),
 });
 
@@ -351,36 +353,116 @@ configApi.get('/bots/:id/files', async (c) => {
 configApi.post('/bots/:id/files/upload', async (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
-  const p = fileUploadSchema.parse(await c.req.json());
-  const cleanName = path.basename(p.filename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'upload.txt';
-  if (cleanName === '.' || cleanName === '..') return c.json({ error: 'bad filename' }, 400);
+
   const realRoot = fs.realpathSync(workspaceDirFor(b.id));
-  const target = path.join(realRoot, cleanName);
-  const buf = p.encoding === 'base64' ? Buffer.from(p.content, 'base64') : Buffer.from(p.content, 'utf8');
-  if (buf.length > 1_500_000) return c.json({ error: 'File exceeds 1.5 MB upload limit' }, 413);
+  const ct = (c.req.header('content-type') ?? '').toLowerCase();
+  const maxBytes = env.maxUploadBytes;
+  const maxMb = Math.round(maxBytes / (1024 * 1024));
 
-  const existing = await fsp.lstat(target).catch(() => null);
-  if (existing?.isSymbolicLink()) return c.json({ error: 'Refusing to overwrite symlink in workspace' }, 400);
-  if (existing?.isDirectory()) return c.json({ error: 'Target path is a directory' }, 400);
+  const sanitizeName = (raw: string) =>
+    path.basename(raw).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'upload.bin';
 
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
-  let fh: fsp.FileHandle;
+  const assertWritableTarget = async (cleanName: string): Promise<string | Response> => {
+    if (cleanName === '.' || cleanName === '..') return c.json({ error: 'bad filename' }, 400);
+    const target = path.join(realRoot, cleanName);
+    const existing = await fsp.lstat(target).catch(() => null);
+    if (existing?.isSymbolicLink()) return c.json({ error: 'Refusing to overwrite symlink in workspace' }, 400);
+    if (existing?.isDirectory()) return c.json({ error: 'Target path is a directory' }, 400);
+    return target;
+  };
+
+  // Mode 1: Legacy JSON upload (`{ filename, content, encoding }`) — kept for small files & backwards compatibility
+  if (ct.includes('application/json')) {
+    const p = fileUploadSchema.parse(await c.req.json());
+    const cleanName = sanitizeName(p.filename);
+    const targetOrErr = await assertWritableTarget(cleanName);
+    if (typeof targetOrErr !== 'string') return targetOrErr;
+    const target = targetOrErr;
+    const buf = p.encoding === 'base64' ? Buffer.from(p.content, 'base64') : Buffer.from(p.content, 'utf8');
+    const jsonCap = Math.min(maxBytes, MAX_JSON_UPLOAD_BYTES);
+    if (buf.length > jsonCap) {
+      return c.json({ error: `JSON upload exceeds ${Math.round(jsonCap / (1024 * 1024))} MB limit; use binary streaming upload for files up to ${maxMb} MB.` }, 413, { Connection: 'close' });
+    }
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
+    let fh: fsp.FileHandle;
+    try {
+      fh = await fsp.open(target, flags, 0o644);
+    } catch (e: any) {
+      if (e?.code === 'ELOOP') return c.json({ error: 'Refusing to follow symlink in workspace' }, 400);
+      throw e;
+    }
+    try {
+      await fh.writeFile(buf);
+    } finally {
+      await fh.close();
+    }
+    const realTarget = fs.realpathSync(target);
+    if (!realTarget.startsWith(`${realRoot}${path.sep}`)) {
+      return c.json({ error: 'Workspace containment check failed' }, 400);
+    }
+    return c.json({ ok: true, name: cleanName, size: buf.length });
+  }
+
+  // Mode 2 & 3: Streaming binary (`application/octet-stream` / raw body) or `multipart/form-data` up to MAX_UPLOAD_MB (default 500 MB)
+  let rawFilename = '';
+  let bodyStream: ReadableStream<Uint8Array> | null = null;
+
+  if (ct.includes('multipart/form-data')) {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    if (!(file instanceof File)) {
+      return c.json({ error: 'Multipart upload requires a `file` field.' }, 400);
+    }
+    if (file.size > maxBytes) {
+      return c.json({ error: `File exceeds the ${maxMb} MB upload limit.` }, 413, { Connection: 'close' });
+    }
+    rawFilename = String(form.get('filename') ?? file.name ?? 'upload.bin');
+    bodyStream = file.stream() as unknown as ReadableStream<Uint8Array>;
+  } else {
+    rawFilename =
+      decodeHeaderValue(c.req.header('x-file-name')) ||
+      decodeHeaderValue(c.req.query('filename')) ||
+      'upload.bin';
+    bodyStream = c.req.raw.body;
+    if (!bodyStream) {
+      return c.json({ error: 'Empty upload body.' }, 400);
+    }
+  }
+
+  const cleanName = sanitizeName(rawFilename);
+  const targetOrErr = await assertWritableTarget(cleanName);
+  if (typeof targetOrErr !== 'string') return targetOrErr;
+  const target = targetOrErr;
+
+  const tmpPath = path.join(realRoot, `.upload_${newId('tmp')}.part`);
   try {
-    fh = await fsp.open(target, flags, 0o644);
-  } catch (e: any) {
-    if (e?.code === 'ELOOP') return c.json({ error: 'Refusing to follow symlink in workspace' }, 400);
-    throw e;
+    const { byteSize } = await streamToFile({
+      stream: bodyStream,
+      destPath: tmpPath,
+      flags: fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      mode: 0o644,
+      maxBytes,
+    });
+    // Re-verify target wasn't replaced with a symlink during upload
+    const postExisting = await fsp.lstat(target).catch(() => null);
+    if (postExisting?.isSymbolicLink() || postExisting?.isDirectory()) {
+      await fsp.unlink(tmpPath).catch(() => {});
+      return c.json({ error: 'Refusing to overwrite symlink or directory in workspace' }, 400);
+    }
+    await fsp.rename(tmpPath, target);
+    const realTarget = fs.realpathSync(target);
+    if (!realTarget.startsWith(`${realRoot}${path.sep}`)) {
+      await fsp.unlink(target).catch(() => {});
+      return c.json({ error: 'Workspace containment check failed' }, 400);
+    }
+    return c.json({ ok: true, name: cleanName, size: byteSize });
+  } catch (err: any) {
+    await fsp.unlink(tmpPath).catch(() => {});
+    if (err instanceof PayloadTooLargeError) {
+      return c.json({ error: err.message }, 413, { Connection: 'close' });
+    }
+    throw err;
   }
-  try {
-    await fh.writeFile(buf);
-  } finally {
-    await fh.close();
-  }
-  const realTarget = fs.realpathSync(target);
-  if (!realTarget.startsWith(`${realRoot}${path.sep}`)) {
-    return c.json({ error: 'Workspace containment check failed' }, 400);
-  }
-  return c.json({ ok: true, name: cleanName, size: buf.length });
 });
 
 configApi.get('/bots/:id/files/preview', async (c) => {

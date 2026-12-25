@@ -4,9 +4,9 @@
 chief-of-staff.example.com {
     encode zstd gzip
 
-    # Cap total request size (matches /api/voice/stt 25 MB upload limit + overhead).
+    # Cap total request size (matches 500 MB streaming upload limit + headroom).
     request_body {
-        max_size 26MB
+        max_size 512MB
     }
 
     # Block external access to local-only MCP endpoints even if misrouted.

@@ -27,7 +27,7 @@ const MAX_OCR_PAGES = 50;
 const DEFAULT_OCR_DPI = 300;
 
 const PDFINFO_TIMEOUT_MS = 15_000;
-const PDFTOTEXT_TIMEOUT_MS = 30_000;
+const PDFTOTEXT_TIMEOUT_MS = 45_000;
 const PDFTOPPM_TIMEOUT_MS = 90_000;
 const TESSERACT_PAGE_TIMEOUT_MS = 45_000;
 const GS_MERGE_TIMEOUT_MS = 90_000;
@@ -56,6 +56,8 @@ export interface OcrPipelineOptions {
   dpi?: number;
   /** Force OCR even when the PDF already has >= 40 chars of selectable text. */
   forceOcr?: boolean;
+  /** When true (used for >25 MB PDFs during HTTP upload), extract fast selectable text but defer slow Tesseract raster OCR. */
+  deferTesseractIfScanned?: boolean;
 }
 
 export interface OcrPipelineResult {
@@ -68,6 +70,7 @@ export interface OcrPipelineResult {
   pageCount: number | null;
   textChars: number;
   truncatedPages?: boolean;
+  deferred?: boolean;
   warning?: string;
 }
 
@@ -329,7 +332,7 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
 
     let extractedText = '';
     try {
-      const txtRes = await execLocalBinary(pdftotextBin, [realOriginal, '-'], PDFTOTEXT_TIMEOUT_MS, 25 * 1024 * 1024);
+      const txtRes = await execLocalBinary(pdftotextBin, [realOriginal, '-'], PDFTOTEXT_TIMEOUT_MS, 64 * 1024 * 1024);
       extractedText = txtRes.stdout ?? '';
     } catch {
       extractedText = '';
@@ -346,6 +349,25 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
         ocrPdfPath: null,
         pageCount,
         textChars: existingTextChars,
+      };
+    }
+
+    if (opts.deferTesseractIfScanned && !opts.forceOcr) {
+      let fallbackTextPath: string | null = null;
+      if (existingTextChars > 0) {
+        await writeTextAtomicInOcrDir(ocrRealDir, ocrTxtAbs, extractedText);
+        fallbackTextPath = ocrTxtRel;
+      }
+      updateMatterEvidenceOcrRecord(opts.matterId, evidenceId, fallbackTextPath, pageCount);
+      return {
+        ocrPerformed: false,
+        hasTextLayer: false,
+        textPath: fallbackTextPath,
+        ocrPdfPath: null,
+        pageCount,
+        textChars: existingTextChars,
+        deferred: true,
+        warning: 'Large scanned PDF (>25 MB) stored safely with SHA-256 chain of custody. Click "Run OCR" when ready to process scanned pages.',
       };
     }
 

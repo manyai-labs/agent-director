@@ -35,6 +35,7 @@ import { catalogApi } from './catalog/routes.js';
 import { initCatalogAutoSync, stopCatalogAutoSync } from './catalog/sync.js';
 import { initEngines } from './engine.js';
 import { sameOriginWrites } from './lib/auth.js';
+import { streamingContentLengthGuard } from './lib/stream-upload.js';
 
 if (!desSelfTest()) throw new Error('DES self-test failed');
 initRooms();
@@ -79,18 +80,18 @@ app.use('*', async (c, next) => {
   }
 });
 
-// Request payload caps (25 MB for multipart voice STT uploads; 64 KB for public /approve/*; 2 MB for all other JSON API/MCP routes).
+// Request payload caps (streaming up to MAX_UPLOAD_MB [default 500 MB] for workspace & legal evidence uploads;
+// 25 MB for multipart voice STT uploads; 64 KB for public /approve/*; 2 MB for all other JSON API/MCP routes).
 // Set Connection: close on early 413 rejections so HTTP/1.1 keep-alive clients never reuse a socket with unread body bytes.
 const payloadTooLarge = (c: { json: (data: unknown, status: 413, headers: Record<string, string>) => Response }) =>
   c.json({ error: 'Payload too large' }, 413, { Connection: 'close' });
 const sttBodyLimit = bodyLimit({ maxSize: 25 * 1024 * 1024, onError: payloadTooLarge });
-const evidenceBodyLimit = bodyLimit({ maxSize: 25 * 1024 * 1024, onError: payloadTooLarge });
-const uploadBodyLimit = bodyLimit({ maxSize: 3 * 1024 * 1024, onError: payloadTooLarge });
+const largeUploadGuard = streamingContentLengthGuard(env.maxUploadBytes + 2 * 1024 * 1024);
 const approveBodyLimit = bodyLimit({ maxSize: 64 * 1024, onError: payloadTooLarge });
 const defaultBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024, onError: payloadTooLarge });
 app.use('/api/voice/stt', sttBodyLimit);
-app.use('/api/legal/matters/:id/evidence', evidenceBodyLimit);
-app.use('/api/bots/:id/files/upload', uploadBodyLimit);
+app.use('/api/legal/matters/:id/evidence', largeUploadGuard);
+app.use('/api/bots/:id/files/upload', largeUploadGuard);
 app.use('/api/*', async (c, next) => {
   if (
     c.req.path === '/api/voice/stt' ||

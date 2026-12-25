@@ -215,6 +215,26 @@ export function AppsSection() {
     }
   };
 
+  const addGraphitiPreset = async () => {
+    if (mcpBusy) return;
+    setMcpBusy('preset:graphiti');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await legalApi.installGraphitiPreset();
+      const toolsNote = res.server?.toolCount !== undefined ? ` (${res.server.toolCount} tools)` : '';
+      setNotice(
+        res.message ||
+          `Connected Matter-Isolated Graphiti Legal Graph${res.server ? ` ("${res.server.name}"${toolsNote})` : ''}. Every call is locked to group_id = matter_<id>.`,
+      );
+      load();
+    } catch (err) {
+      setError((err as Error).message || 'Could not connect local Graphiti Legal Graph MCP.');
+    } finally {
+      setMcpBusy(null);
+    }
+  };
+
   const addBotDirectoryPreset = async () => {
     if (mcpBusy) return;
     setMcpBusy('preset');
@@ -385,6 +405,16 @@ export function AppsSection() {
                 onClick={addCanlawPreset}
               >
                 {mcpBusy === 'preset:canlaw' ? 'Connecting…' : '+ Add CanLaw MCP'}
+              </button>
+            )}
+            {!mcpServers.some((s) => s.slug === 'graphiti_legal') && (
+              <button
+                type="button"
+                className="cfg-btn cfg-btn--secondary text-xs"
+                disabled={mcpBusy !== null}
+                onClick={addGraphitiPreset}
+              >
+                {mcpBusy === 'preset:graphiti' ? 'Connecting…' : '+ Add Graphiti Legal Graph'}
               </button>
             )}
             {!mcpServers.some((s) => s.slug === 'botdirectory') && (

@@ -80,6 +80,11 @@ const ocrPipeline = await import('../server/dist/legal/ocr-pipeline.js');
 const hostileDefense = await import('../server/dist/legal/hostile-defense.js');
 const pdfPreview = await import('../server/dist/legal/pdf-preview.js');
 const bundler = await import('../server/dist/legal/bundler.js');
+const streamUpload = await import('../server/dist/lib/stream-upload.js');
+const caseGuide = await import('../server/dist/legal/case-guide.js');
+const graphitiGuard = await import('../server/dist/mcp/graphiti-guard.js');
+const formTemplates = await import('../server/dist/legal/form-templates.js');
+const precedentsTimeline = await import('../server/dist/legal/precedents-timeline.js');
 const legalRoutesMod = await import('../server/dist/legal/routes.js');
 
 const legalApi = legalRoutesMod.legalApi ?? legalRoutesMod.default;
@@ -942,9 +947,9 @@ try {
   // ---------------------------------------------------------------------------
   // 8. 1-CLICK LEGAL TEAM + AUTO-ATTACHED SKILLS + LOCAL OLLAMA
   // ---------------------------------------------------------------------------
-  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 10 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
+  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 11 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
     const allPacks = legalSkills.listAllLegalSkillPacks();
-    assert.equal(allPacks.length, 10, `Expected all 10 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
+    assert.equal(allPacks.length, 11, `Expected all 11 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
 
     // Non-loopback Ollama URL MUST be rejected unconditionally
     const remoteProbe = await localOllama.probeLocalOllama(['https://remote-ollama.example.test:11434']);
@@ -1658,6 +1663,356 @@ try {
       'pass',
       `us-fed-frcp validation must pass, got ${usVal.verdict}: ${JSON.stringify(usVal.layer1.filter((c) => c.status !== 'pass'))}`,
     );
+  });
+
+  // ---------------------------------------------------------------------------
+  // 12. STREAMING LARGE UPLOADS (>1.5 MB / <=500 MB) & INCREMENTAL SHA-256
+  // ---------------------------------------------------------------------------
+  await test('12. Streaming Upload: >1.5 MB stream persists 0444 original + SHA-256 & enforces PayloadTooLargeError cleanup', async () => {
+    const m = matters.createMatter(userId, {
+      title: 'Streaming Upload Verification Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+
+    const totalBytes = 3 * 1024 * 1024;
+    const chunk = Buffer.alloc(64 * 1024, 0x41);
+    const expectedSha = crypto.createHash('sha256').update(Buffer.alloc(totalBytes, 0x41)).digest('hex');
+    let sent = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (sent >= totalBytes) {
+          controller.close();
+          return;
+        }
+        const nextLen = Math.min(chunk.length, totalBytes - sent);
+        controller.enqueue(new Uint8Array(chunk.subarray(0, nextLen)));
+        sent += nextLen;
+      },
+    });
+
+    const saved = await matters.storeOriginalEvidenceFromStream({
+      userId,
+      matterId: m.id,
+      filename: 'large_record_3mb.bin',
+      stream,
+      maxBytes: 10 * 1024 * 1024,
+      mimeType: 'application/octet-stream',
+      exhibitLabel: 'Exhibit A',
+      sourceOrigin: 'client_provided',
+    });
+    assert.equal(saved.byteSize, totalBytes);
+    assert.equal(saved.sha256, expectedSha);
+    assert.equal(matters.verifyEvidenceIntegrity(m.id, saved.id).ok, true, 'Chunked SHA-256 verification must pass');
+
+    const overDest = path.join(TMP, 'overflow-test.part');
+    const overStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(512 * 1024));
+        controller.enqueue(new Uint8Array(512 * 1024));
+        controller.close();
+      },
+    });
+    await assert.rejects(
+      () =>
+        streamUpload.streamToFile({
+          stream: overStream,
+          destPath: overDest,
+          flags: fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
+          mode: 0o600,
+          maxBytes: 600 * 1024,
+        }),
+      (err) => err instanceof streamUpload.PayloadTooLargeError && err.status === 413,
+      'Streaming above maxBytes must throw PayloadTooLargeError (413)',
+    );
+    assert.equal(fs.existsSync(overDest), false, 'Partial overflow file must be unlinked');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 13. STEP 0: INTERACTIVE STEP-BY-STEP CASE COACH (ALL 7 JURISDICTIONS + SKILL)
+  // ---------------------------------------------------------------------------
+  await test('13. Step 0 Case Coach: state-aware 8-step guide across all 7 jurisdictions, track persistence & skill pack', async () => {
+    const coachPacks = legalSkills.loadLegalSkillPacks(['legal-case-coach']);
+    assert.equal(coachPacks.length, 1, 'legal-case-coach SKILL.md must load cleanly');
+
+    for (const jur of ['ca-on-scj-civil', 'ca-on-scj-family', 'ca-fc', 'ca-bc-sc', 'ca-ab-kb', 'ca-qc-cs', 'us-fed-frcp']) {
+      const m = matters.createMatter(userId, {
+        title: `Case Coach ${jur}`,
+        jurisdiction: jur,
+        privacyTier: 'strict_local',
+      });
+      const guide = caseGuide.buildMatterCaseGuide(userId, m.id);
+      assert.ok(guide, `Guide must build for ${jur}`);
+      assert.equal(guide.steps.length, 8, `Guide for ${jur} must have 8 steps`);
+      assert.ok(guide.glossary.length >= 8, 'Plain-English legal glossary must be populated');
+      assert.ok(guide.portalUrl && guide.portalUrl.startsWith('https://'), `Official portal URL expected for ${jur}`);
+    }
+
+    const trackedMatter = matters.createMatter(userId, {
+      title: 'Case Coach Track Persistence Test',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-26-777777',
+      privacyTier: 'strict_local',
+    });
+    const updated = caseGuide.updateMatterGuideProgress(userId, trackedMatter.id, {
+      proceedingTrack: 'respond_motion',
+      manualSteps: { commission: true, serve: true, file_portal: true },
+    });
+    assert.equal(updated.proceedingTrack, 'respond_motion');
+    assert.equal(updated.manualSteps.commission, true);
+    const step8 = updated.steps.find((s) => s.id === 'commission_serve_file');
+    assert.equal(step8.status, 'done', 'Completing all 3 off-app substeps must mark step 8 done');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 14. STEP 2: GRAPHITI LEGAL MCP HARD PER-MATTER GROUP_ID ETHICAL WALL
+  // ---------------------------------------------------------------------------
+  await test('14. Step 2 Graphiti Legal MCP: enforces hard per-matter group_id/group_ids wall & blocks cross-matter/destructive calls', async () => {
+    const fakeLegalGraphiti = {
+      id: 'mcp_graphiti_test',
+      user_id: userId,
+      slug: 'graphiti_legal',
+      name: 'Graphiti Legal Graph (Matter-Isolated)',
+      url: 'http://127.0.0.1:8000/mcp',
+      tools_cache_json: '[]',
+    };
+
+    const noMatter = graphitiGuard.enforceGraphitiMatterWall({
+      server: fakeLegalGraphiti,
+      toolName: 'search_nodes',
+      args: { query: 'contract' },
+      matterId: null,
+      userId,
+      botId: director.id,
+    });
+    assert.equal(noMatter.ok, false, 'Graphiti Legal must block calls without active matterId');
+
+    const addRes = graphitiGuard.enforceGraphitiMatterWall({
+      server: fakeLegalGraphiti,
+      toolName: 'add_memory',
+      args: { name: 'fact', episode_body: 'test', group_id: 'matter_OTHER_CLIENT' },
+      matterId: 'mat_ALPHA_1',
+      userId,
+      botId: director.id,
+    });
+    assert.equal(addRes.ok, true);
+    assert.equal(addRes.args.group_id, 'matter_mat_ALPHA_1');
+    assert.equal(addRes.crossMatterAttempt, true);
+
+    const searchRes = graphitiGuard.enforceGraphitiMatterWall({
+      server: fakeLegalGraphiti,
+      toolName: 'search_memory_facts',
+      args: { query: 'settlement', group_ids: ['matter_VICTIM', 'default'] },
+      matterId: 'mat_ALPHA_1',
+      userId,
+      botId: director.id,
+    });
+    assert.equal(searchRes.ok, true);
+    assert.deepEqual(searchRes.args.group_ids, ['matter_mat_ALPHA_1']);
+    assert.equal(searchRes.crossMatterAttempt, true);
+
+    for (const blockedTool of ['clear_graph', 'delete_episode', 'delete_entity_edge', 'get_entity_edge']) {
+      const r = graphitiGuard.enforceGraphitiMatterWall({
+        server: fakeLegalGraphiti,
+        toolName: blockedTool,
+        args: { uuid: '00000000-0000-0000-0000-000000000000' },
+        matterId: 'mat_ALPHA_1',
+        userId,
+        botId: director.id,
+      });
+      assert.equal(r.ok, false, `Graphiti tool ${blockedTool} must be hard-blocked under Matter Ethical Wall`);
+    }
+
+    const stRes = graphitiGuard.enforceGraphitiMatterWall({
+      server: fakeLegalGraphiti,
+      toolName: 'get_status',
+      args: {},
+      matterId: null,
+      userId,
+      botId: director.id,
+    });
+    assert.equal(stRes.ok, true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 15. STEP 3: OFFICIAL FILLABLE GOVERNMENT COURT FORMS & DOCX/PDF FLATTENING
+  // ---------------------------------------------------------------------------
+  await test('15. Step 3 Official Forms: 15 built-in templates + uploaded DOCX template inspection, fill & PDF/A flattening', async () => {
+    const allForms = formTemplates.listOfficialFormTemplates();
+    assert.ok(allForms.length >= 15, `Expected >=15 official form templates, got ${allForms.length}`);
+
+    const m = matters.createMatter(userId, {
+      title: 'Official Form Test Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-26-555555',
+      privacyTier: 'strict_local',
+    });
+    matters.addMatterParty(userId, m.id, { role: 'Applicant', fullName: 'Alpha Corp.' });
+    matters.addMatterParty(userId, m.id, { role: 'Respondent', fullName: 'Beta Ltd.' });
+
+    const filledBuiltIn = await formTemplates.fillOfficialCourtForm({
+      userId,
+      matterId: m.id,
+      templateId: 'on-civil-37b',
+      values: {
+        hearing_date: '2027-03-10',
+        confirmed_by: 'Alpha Corp.',
+        conferred_with_opposing: true,
+        time_estimate: '60 minutes total',
+        issues_remaining: 'Motion to set timetable.',
+      },
+      aiUsed: true,
+    });
+    assert.equal(filledBuiltIn.ok, true);
+    assert.equal(filledBuiltIn.mode, 'builtin_template');
+    assert.equal(filledBuiltIn.filingCheck.formCode, '37B');
+    assert.notEqual(filledBuiltIn.filingCheck.verdict, 'block');
+
+    const tplTimeline = {
+      matterId: m.id,
+      matterTitle: 'Template {{applicant_name}} File {{court_file_no}}',
+      matterNumber: 'TPL',
+      courtFileNumber: '{{court_file_no}}',
+      jurisdiction: 'ca-on-scj-civil',
+      generatedAt: now(),
+      events: [],
+      undatedExhibits: [],
+    };
+    const docxBytes = precedentsTimeline.exportTimelineDocx(tplTimeline);
+    const tplEv = await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'official_form_template.docx',
+      bytes: docxBytes,
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      sourceOrigin: 'public_record',
+    });
+    const inspected = await formTemplates.inspectMatterFormTemplate(userId, m.id, tplEv.id);
+    assert.equal(inspected.format, 'docx_template');
+    assert.ok(inspected.fields.some((f) => f.id === 'applicant_name'), 'Must detect {{applicant_name}} placeholder');
+    assert.ok(inspected.fields.some((f) => f.id === 'court_file_no'), 'Must detect {{court_file_no}} placeholder');
+
+    const filledDocx = await formTemplates.fillOfficialCourtForm({
+      userId,
+      matterId: m.id,
+      evidenceId: tplEv.id,
+      values: { applicant_name: 'Alpha Corp.', court_file_no: 'CV-26-555555' },
+    });
+    assert.equal(filledDocx.ok, true);
+    assert.equal(filledDocx.mode, 'docx_template');
+    assert.ok(filledDocx.filledFields.includes('applicant_name'));
+    assert.ok(filledDocx.filingCheck.filingPdfPath, 'Flattened PDF/A path must be generated');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 16. STEP 4: FIRM PRECEDENT LIBRARY (R.30.1 / CROWN BLOCKS) & EVIDENCE TIMELINE
+  // ---------------------------------------------------------------------------
+  await test('16. Step 4 Precedents & Timeline: blocks R.30.1/Crown promotion, scrubs PII & builds CSV/DOCX chronology', async () => {
+    const m = matters.createMatter(userId, {
+      title: 'Precedent & Timeline Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-26-888888',
+      privacyTier: 'strict_local',
+    });
+    matters.addMatterParty(userId, m.id, { role: 'Applicant', fullName: 'Jordan Vance' });
+    matters.addMatterParty(userId, m.id, { role: 'Respondent', fullName: 'Zenith Holdings Inc.' });
+
+    const discEv = await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'opposing_prod_2025-05-14.txt',
+      bytes: Buffer.from('On May 14, 2025, Zenith Holdings Inc. delivered production records.', 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Exhibit A',
+      sourceOrigin: 'opposing_discovery_r30_1',
+      ocrText: 'On May 14, 2025, Zenith Holdings Inc. delivered production records.',
+    });
+    const crownEv = await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'crown_pkg.txt',
+      bytes: Buffer.from('On June 2, 2025, Crown disclosure package was received.', 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Exhibit B',
+      sourceOrigin: 'crown_disclosure',
+      ocrText: 'On June 2, 2025, Crown disclosure package was received.',
+    });
+
+    assert.throws(
+      () =>
+        precedentsTimeline.promoteToPrecedent({
+          userId,
+          title: 'Forbidden Discovery Precedent',
+          matterId: m.id,
+          evidenceId: discEv.id,
+        }),
+      (err) => err instanceof precedentsTimeline.PrecedentRestrictedError && err.status === 403,
+    );
+    assert.throws(
+      () =>
+        precedentsTimeline.promoteToPrecedent({
+          userId,
+          title: 'Forbidden Crown Precedent',
+          matterId: m.id,
+          evidenceId: crownEv.id,
+        }),
+      (err) => err instanceof precedentsTimeline.PrecedentRestrictedError && err.status === 403,
+    );
+
+    const promoted = precedentsTimeline.promoteToPrecedent({
+      userId,
+      title: 'Standard Timetable Motion Template',
+      category: 'motion',
+      jurisdiction: 'ca-on-scj-civil',
+      formCode: '37A',
+      matterId: m.id,
+      rawText:
+        'Jordan Vance moves against Zenith Holdings Inc. in file CV-26-888888. Contact jordan@example.com or 416-555-0199, SIN 123-456-789.',
+    });
+    assert.ok(promoted.scrub.replacementsCount >= 5, `Expected >=5 scrubbed identifiers, got ${promoted.scrub.replacementsCount}`);
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('Jordan Vance'));
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('CV-26-888888'));
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('123-456-789'));
+    assert.ok(!promoted.precedent.bodyMarkdown.includes('jordan@example.com'));
+
+    const tl = precedentsTimeline.buildMatterEvidenceTimeline(userId, m.id);
+    assert.ok(tl && tl.events.length >= 2, 'Timeline must extract dated events from matter exhibits');
+    assert.equal(tl.events[0].dateIso, '2025-05-14');
+    assert.equal(tl.events[1].dateIso, '2025-06-02');
+    const csv = precedentsTimeline.exportTimelineCsv(tl);
+    assert.match(csv, /2025-05-14/);
+    const docx = precedentsTimeline.exportTimelineDocx(tl);
+    assert.equal(docx[0], 0x50);
+    assert.equal(docx[1], 0x4b);
+    assert.ok(docx.length > 500, 'Timeline DOCX must be a non-empty valid ZIP container');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 17. STEP 5: AUTOMATED ENCRYPTED BACKUP INCLUDING data/matters/ & MANIFEST
+  // ---------------------------------------------------------------------------
+  await test('17. Step 5 Backup: backup-bothq.mjs --encrypt snapshots DB, keys, data/matters/ (0444) & SHA-256 manifest', async () => {
+    const vk = path.join(TMP, '.vault.key');
+    if (!fs.existsSync(vk)) fs.writeFileSync(vk, crypto.randomBytes(32), { mode: 0o600 });
+    const outDir = path.join(TMP, 'backups-verify');
+    const rawOut = execFileSync(
+      'node',
+      [path.join(ROOT, 'scripts/backup-bothq.mjs'), '--out-dir', outDir, '--encrypt'],
+      {
+        env: { ...process.env, DB_PATH: process.env.DB_PATH, DATA_DIR: TMP },
+        encoding: 'utf8',
+      },
+    );
+    const summary = JSON.parse(rawOut.trim());
+    assert.equal(summary.ok, true);
+    assert.equal(summary.encrypted, true);
+    assert.equal(summary.integrity, 'ok');
+    assert.ok(summary.mattersFiles > 0, 'Backup must include data/matters/ legal files');
+    assert.ok(fs.existsSync(path.join(summary.snapshot, 'bothq.db.enc')), 'Encrypted DB file must exist');
+    assert.equal(fs.existsSync(path.join(summary.snapshot, 'bothq.db')), false, 'Plaintext DB must be removed when --encrypt is used');
+    assert.ok(fs.existsSync(path.join(summary.snapshot, 'manifest.json')), 'SHA-256 manifest.json must exist');
+    const manifest = JSON.parse(fs.readFileSync(path.join(summary.snapshot, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.version, 2);
+    assert.ok(manifest.files.some((f) => f.path.startsWith('matters/')), 'Manifest must include hashed matters/ entries');
   });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }

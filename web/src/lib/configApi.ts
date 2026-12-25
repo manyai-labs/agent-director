@@ -18,6 +18,7 @@ import type {
   User,
 } from '@shared/types';
 import { apiJson as req } from './http';
+import { uploadBinaryWithProgress, type UploadProgress } from './upload';
 
 export interface BotSettingsBundle {
   memories: Memory[];
@@ -287,6 +288,13 @@ export const configApi = {
   previewFile: (botId: string, path: string) => req<FilePreviewResponse>('GET', `/bots/${botId}/files/preview?path=${encodeURIComponent(path)}`),
   uploadFile: (botId: string, filename: string, content: string, encoding: 'utf8' | 'base64' = 'utf8') =>
     req<{ ok: true; name: string; size: number }>('POST', `/bots/${botId}/files/upload`, { filename, content, encoding }),
+  uploadFileStream: (botId: string, file: File, onProgress?: (p: UploadProgress) => void) =>
+    uploadBinaryWithProgress<{ ok: true; name: string; size: number }>(
+      `/api/bots/${encodeURIComponent(botId)}/files/upload`,
+      file,
+      {},
+      onProgress,
+    ),
   downloadFile: (botId: string, path: string) => req<{ url: string }>('POST', `/bots/${botId}/files/download`, { path }),
 
   startSandbox: (botId: string, tier?: 'browser' | 'desktop') => req<{ ok: true; sandbox: { botId: string; tier: string; externalId: string } }>('POST', `/bots/${botId}/sandbox/start`, tier ? { tier } : {}),

@@ -16,7 +16,10 @@ import {
   CANLAW_PRESET_SLUG,
   getBotMcpServerIds,
   getMcpServerRow,
+  GRAPHITI_DEFAULT_URL,
+  GRAPHITI_PRESET_SLUG,
   installCanlawPreset,
+  installGraphitiLegalPreset,
   setBotMcpServerIds,
   toMcpServerSummary,
 } from '../mcp/client.js';
@@ -61,11 +64,18 @@ export const CANLAW_BOUND_LEGAL_SLUGS: ReadonlySet<string> = new Set<string>([
   'legal-director',
 ]);
 
+export const GRAPHITI_BOUND_LEGAL_SLUGS: ReadonlySet<string> = new Set<string>([
+  'legal-director',
+  'motion-affidavit-drafter',
+  'canlii-researcher',
+]);
+
 export const LEGAL_WAR_ROOM_NAME = 'Legal War Room';
 
 export interface DeployLegalTeamOptions {
   includeOllama?: boolean;
   includeCanlaw?: boolean;
+  includeGraphiti?: boolean;
   createWarRoom?: boolean;
 }
 
@@ -96,6 +106,7 @@ export interface DeployLegalTeamResult {
   skillsAttached: number;
   warRoom: LegalTeamWarRoomResult | null;
   canlaw: LegalTeamCanlawStatus;
+  graphiti?: LegalTeamCanlawStatus;
   ollama: EnsureLocalOllamaResult;
 }
 
@@ -207,6 +218,96 @@ async function ensureCanlawForTeam(userId: string, includeCanlaw: boolean): Prom
   }
 }
 
+async function ensureGraphitiForTeam(userId: string, includeGraphiti: boolean): Promise<LegalTeamCanlawStatus> {
+  const existing = getMcpServerRow(userId, GRAPHITI_PRESET_SLUG);
+  if (existing && existing.status === 'active') {
+    const summary = toMcpServerSummary(existing);
+    return {
+      installed: true,
+      active: true,
+      created: false,
+      serverId: existing.id,
+      toolCount: summary.toolCount,
+      boundBotIds: [],
+    };
+  }
+  if (!includeGraphiti) {
+    return {
+      installed: Boolean(existing),
+      active: false,
+      created: false,
+      serverId: existing?.id ?? null,
+      toolCount: 0,
+      boundBotIds: [],
+      skippedReason: 'disabled_by_option',
+    };
+  }
+  const userRow = db.prepare('SELECT email FROM users WHERE id=?').get(userId) as { email?: string | null } | undefined;
+  if (!env.localOnly || (userRow && !isInstanceOwner(userRow))) {
+    return {
+      installed: Boolean(existing),
+      active: false,
+      created: false,
+      serverId: existing?.id ?? null,
+      toolCount: 0,
+      boundBotIds: [],
+      skippedReason: 'local_single_owner_required',
+    };
+  }
+  const url = (process.env.GRAPHITI_MCP_URL?.trim() || GRAPHITI_DEFAULT_URL).trim();
+  let reachable = false;
+  try {
+    const probe = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'bothq-probe', version: '1.0' } },
+      }),
+      signal: AbortSignal.timeout(1_500),
+    });
+    reachable = probe.ok;
+    await probe.body?.cancel().catch(() => {});
+  } catch {
+    reachable = false;
+  }
+  if (!reachable) {
+    return {
+      installed: Boolean(existing),
+      active: false,
+      created: false,
+      serverId: existing?.id ?? null,
+      toolCount: 0,
+      boundBotIds: [],
+      skippedReason: 'unreachable',
+    };
+  }
+  try {
+    const res = await installGraphitiLegalPreset(userId, { url });
+    return {
+      installed: true,
+      active: res.server.status === 'active' && res.testResult.ok,
+      created: res.created,
+      serverId: res.server.id,
+      toolCount: res.server.toolCount,
+      boundBotIds: [],
+      ...(res.testResult.error ? { error: res.testResult.error } : {}),
+    };
+  } catch (err: unknown) {
+    return {
+      installed: Boolean(existing),
+      active: false,
+      created: false,
+      serverId: existing?.id ?? null,
+      toolCount: 0,
+      boundBotIds: [],
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+    };
+  }
+}
+
 function ensureLegalWarRoom(userId: string, legalBotIds: string[]): LegalTeamWarRoomResult {
   const uniqueLegalIds = [...new Set(legalBotIds)];
   const existing = db
@@ -256,6 +357,7 @@ export async function deployLegalTeam(
   opts: DeployLegalTeamOptions = {},
 ): Promise<DeployLegalTeamResult> {
   const includeCanlaw = opts.includeCanlaw !== false;
+  const includeGraphiti = opts.includeGraphiti !== false;
   const includeOllama = opts.includeOllama !== false;
   const createWarRoomOpt = opts.createWarRoom !== false;
 
@@ -294,8 +396,9 @@ export async function deployLegalTeam(
     }
   }
 
-  // 3. Idempotently ensure CanLaw MCP preset & Local Ollama provider (neither fails deployment if absent)
+  // 3. Idempotently ensure CanLaw MCP preset, Graphiti Legal Graph & Local Ollama provider (none fail deployment if absent)
   const canlaw = await ensureCanlawForTeam(userId, includeCanlaw);
+  const graphiti = await ensureGraphitiForTeam(userId, includeGraphiti);
   const ollama: EnsureLocalOllamaResult = includeOllama
     ? await ensureLocalOllamaProvider(userId).catch((err: unknown) => ({
         ok: false,
@@ -362,14 +465,21 @@ export async function deployLegalTeam(
       bot = getBot(bot.id) ?? bot;
     }
 
-    // Bind active CanLaw MCP server to the 3 legal research/audit/director specialists
+    // Bind active CanLaw & Graphiti Legal Graph MCP servers to matching legal specialists
+    const mcpIdsToAdd: string[] = [];
     if (canlaw.active && canlaw.serverId && CANLAW_BOUND_LEGAL_SLUGS.has(slug)) {
+      mcpIdsToAdd.push(canlaw.serverId);
+      if (!canlaw.boundBotIds.includes(bot.id)) canlaw.boundBotIds.push(bot.id);
+    }
+    if (graphiti.active && graphiti.serverId && GRAPHITI_BOUND_LEGAL_SLUGS.has(slug)) {
+      mcpIdsToAdd.push(graphiti.serverId);
+      if (!graphiti.boundBotIds.includes(bot.id)) graphiti.boundBotIds.push(bot.id);
+    }
+    if (mcpIdsToAdd.length > 0) {
       const currentMcpIds = getBotMcpServerIds(bot.id);
-      if (!currentMcpIds.includes(canlaw.serverId)) {
-        setBotMcpServerIds(userId, bot.id, [...currentMcpIds, canlaw.serverId]);
-      }
-      if (!canlaw.boundBotIds.includes(bot.id)) {
-        canlaw.boundBotIds.push(bot.id);
+      const merged = [...new Set([...currentMcpIds, ...mcpIdsToAdd])];
+      if (merged.length !== currentMcpIds.length) {
+        setBotMcpServerIds(userId, bot.id, merged);
       }
     }
 
@@ -401,6 +511,9 @@ export async function deployLegalTeam(
       canlawActive: canlaw.active,
       canlawServerId: canlaw.serverId,
       canlawBoundBotIds: canlaw.boundBotIds,
+      graphitiActive: graphiti.active,
+      graphitiServerId: graphiti.serverId,
+      graphitiBoundBotIds: graphiti.boundBotIds,
       ollamaOk: ollama.ok,
       ollamaCreated: ollama.created,
       ollamaBaseUrl: ollama.baseUrl,
@@ -418,6 +531,7 @@ export async function deployLegalTeam(
     skillsAttached,
     warRoom,
     canlaw,
+    graphiti,
     ollama,
   };
 }

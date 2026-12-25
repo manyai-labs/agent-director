@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { Bot, LibraryFile } from '@shared/types';
 import { configApi, type LibraryListing } from '../../lib/configApi';
 import { relativeShort } from '../../lib/time';
-import { encodeFileForUpload } from '../../lib/upload';
 import { useStore } from '../../store';
 import { Icon } from '../Icon';
 import { Glyph } from './glyphs';
@@ -19,6 +18,7 @@ export function LibraryTab({ bot }: { bot: Bot }) {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busyFile, setBusyFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,17 +56,23 @@ export function LibraryTab({ bot }: { bot: Bot }) {
     const items = Array.from(files);
     if (!items.length) return;
     setUploading(true);
+    setUploadStatus(null);
     setError(null);
     try {
-      for (const file of items) {
-        const { content, encoding } = await encodeFileForUpload(file);
-        await configApi.uploadFile(bot.id, file.name, content, encoding);
+      for (let i = 0; i < items.length; i++) {
+        const file = items[i];
+        const prefix = items.length > 1 ? `${i + 1}/${items.length} · ` : '';
+        setUploadStatus(`${prefix}0%`);
+        await configApi.uploadFileStream(bot.id, file, (p) => {
+          setUploadStatus(`${prefix}${p.percent}%`);
+        });
       }
       await load();
     } catch (e) {
       setError((e as Error).message || 'Upload failed.');
     } finally {
       setUploading(false);
+      setUploadStatus(null);
     }
   };
 
@@ -129,10 +135,10 @@ export function LibraryTab({ bot }: { bot: Bot }) {
               className="link-btn link-btn--small inline-flex items-center gap-1"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
-              title="Upload file to workspace"
+              title="Upload file to workspace (up to 500 MB)"
             >
               <Glyph name="upload" size={12} opacity={0.75} />
-              <span>{uploading ? 'Uploading…' : 'Upload file'}</span>
+              <span>{uploading ? `Uploading ${uploadStatus ?? '…'}` : 'Upload file'}</span>
             </button>
             <button type="button" className="link-btn link-btn--small" onClick={() => load()} disabled={loading} aria-label="Refresh files" title="Refresh">
               <Icon name="refresh" size={12} opacity={0.7} style={loading ? { animation: 'cfg-spin 0.8s linear infinite' } : undefined} />

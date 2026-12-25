@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Bot } from '@shared/types';
 import { api } from '../lib/api';
 import { configApi } from '../lib/configApi';
-import { encodeFileForUpload } from '../lib/upload';
 import { displayName, useStore } from '../store';
 import { useLegalStore } from '../legalStore';
 import { Icon } from './Icon';
@@ -19,6 +18,7 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [multiline, setMultiline] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -84,10 +84,13 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const handleUpload = async (file: File | undefined) => {
     if (!file) return;
     const targetBotId = bot.id;
-    setUploading(true); setError(null);
+    setUploading(true);
+    setUploadPct(0);
+    setError(null);
     try {
-      const encoded = await encodeFileForUpload(file);
-      const r = await configApi.uploadFile(targetBotId, file.name, encoded.content, encoded.encoding);
+      const r = await configApi.uploadFileStream(targetBotId, file, (p) => {
+        if (activeBotIdRef.current === targetBotId) setUploadPct(p.percent);
+      });
       const note = `[Attached workspace file: ${r.name}] `;
       if (activeBotIdRef.current === targetBotId) {
         setText((cur) => `${cur ? `${cur}\n` : ''}${note}`);
@@ -102,6 +105,7 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
       }
     } finally {
       setUploading(false);
+      setUploadPct(null);
       if (fileRef.current) fileRef.current.value = '';
     }
   };
@@ -136,6 +140,11 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
           <button type="button" className="link-btn link-btn--small" onClick={stop}>Stop run</button>
         </div>
       )}
+      {uploading && (
+        <div className="flex items-center justify-between px-3 py-1 mb-1 text-[11px] rounded-lg border border-[var(--wb-border)] bg-[var(--wb-panel-muted)] text-[var(--wb-ink-muted)]">
+          <span>Uploading file to workspace{uploadPct !== null ? ` (${uploadPct}%)` : ''}…</span>
+        </div>
+      )}
       {error && <div className="composer__error">{error} <button type="button" className="link-btn" onClick={() => setError(null)}>Dismiss</button></div>}
       <input ref={fileRef} type="file" hidden onChange={(e) => void handleUpload(e.target.files?.[0])} />
       <div className={`composer${multiline ? ' is-multiline' : ''}`}>
@@ -149,7 +158,7 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
                 placement="above"
                 onClose={() => setMenu(false)}
                 items={[
-                  ...(bot.kind !== 'room' ? [{ label: uploading ? 'Uploading…' : 'Upload file to workspace', onSelect: () => fileRef.current?.click() }] : []),
+                  ...(bot.kind !== 'room' ? [{ label: uploading ? `Uploading${uploadPct !== null ? ` (${uploadPct}%)` : ''}…` : 'Upload file to workspace (≤500 MB)', onSelect: () => fileRef.current?.click() }] : []),
                   { label: 'New conversation', onSelect: fresh },
                   { label: 'Connect apps', onSelect: () => setModal('apps') },
                 ]}
