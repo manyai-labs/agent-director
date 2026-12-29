@@ -379,7 +379,7 @@ function cleanSnippet(text: string, idx: number, len: number): string {
 function extractDatedEventsFromText(text: string): { dateIso: string; dateDisplay: string; snippet: string }[] {
   const out: { dateIso: string; dateDisplay: string; snippet: string }[] = [];
   const seenKey = new Set<string>();
-  const sample = text.slice(0, 400_000);
+  const sample = text.slice(0, 1_200_000);
 
   const p1 = /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(19\d{2}|20\d{2})\b/gi;
   const p2 = /\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:day\s+of\s+)?(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?,?\s+(19\d{2}|20\d{2})\b/gi;
@@ -424,7 +424,7 @@ export function buildMatterEvidenceTimeline(userId: string, matterId: string): M
     if (candidateRel) {
       try {
         const abs = resolveMatterFilePath(matter.id, candidateRel);
-        rawText = readBoundedPrefixSync(abs, 400_000);
+        rawText = readBoundedPrefixSync(abs, 1_200_000);
       } catch {
         rawText = '';
       }

@@ -1,0 +1,237 @@
+id: ca-on-small-claims
+name: Ontario Small Claims Court (O. Reg. 258/98)
+short_name: ON Small Claims
+country: CA
+province_or_scope: ON
+court_name: ONTARIO SUPERIOR COURT OF JUSTICE — SMALL CLAIMS COURT
+court_system: Small Claims Court (Ontario)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "O. Reg. 258/98 (Rules of the Small Claims Court)"
+    url: "https://www.ontario.ca/laws/regulation/980258"
+  - citation: "Courts of Justice Act, R.S.O. 1990, c. C.43, ss. 22-33.1"
+    url: "https://www.ontario.ca/laws/statute/90c43"
+  - citation: "O. Reg. 431/20 (Administering Oath or Declaration Remotely)"
+    url: "https://www.ontario.ca/laws/regulation/200431"
+practice_directions:
+  - title: "Guide to Procedures in Small Claims Court (Ontario MAG)"
+    url: "https://www.ontario.ca/document/guide-procedures-small-claims-court"
+  - title: "Official Ontario Small Claims Court Forms"
+    url: "https://ontariocourtforms.on.ca/en/rules-of-the-small-claims-court-forms/"
+
+forms:
+  heading_action:
+    code: "7A"
+    title: "Plaintiff's Claim"
+    rule_ref: "SCR Rule 7.01"
+  defence:
+    code: "9A"
+    title: "Defence"
+    rule_ref: "SCR Rule 9.01"
+  defendant_claim:
+    code: "10A"
+    title: "Defendant's Claim"
+    rule_ref: "SCR Rule 10.01"
+  notice_of_motion:
+    code: "15A"
+    title: "Notice of Motion and Supporting Affidavit"
+    rule_ref: "SCR Rule 15.01(2)"
+  procedural_motion:
+    code: "15B"
+    title: "Request for Clerk's Order on Consent"
+    rule_ref: "SCR Rule 11.2.01"
+  affidavit:
+    code: "15A-AFF"
+    title: "Supporting Affidavit (Small Claims)"
+    rule_ref: "SCR Rule 15.01 & Rule 18"
+  service_affidavit:
+    code: "8A"
+    title: "Affidavit of Service"
+    rule_ref: "SCR Rule 8.09"
+  factum:
+    code: "SUBMISSIONS"
+    title: "Written Submissions / Brief of Authorities"
+    rule_ref: "SCR Rule 1.03 & Rule 17"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Arial"
+  allowed_fonts:
+    - "Arial"
+    - "Times New Roman"
+    - "Calibri"
+    - "Georgia"
+    - "Tahoma"
+  forbidden_fonts: []
+  line_spacing: 1.5
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: false
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "SCR Rule 1.06 & Rule 7.01"
+
+limits:
+  factum_motion:
+    max_pages: 10
+    max_words: null
+    leave_override: true
+    rule_ref: "Small Claims Court proportionality & judicial guidance"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "SCR Rule 15.01 (concise numbered facts)"
+  notice_of_motion:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "SCR Rule 15.01(2) (Form 15A combines Notice of Motion + Supporting Affidavit)"
+
+pdf_technical:
+  portals:
+    small_claims_online:
+      name: "Small Claims Court Submissions Online (JSO)"
+      max_file_mb: 30
+      max_bundle_mb: 100
+      max_pages: 300
+      auto_route_case_center: false
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: false
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9_ /&().'-]+\\.(pdf|docx)$"
+  naming_example: "Form15A_Notice_of_Motion - Plaintiff - 24-DEC-2026.pdf"
+
+deadlines:
+  calendar: ca-on-court-holidays
+  exclude_weekends_holidays_under_days: 7
+  all_business_days: false
+  seasonal_recess: null
+  rules:
+    - id: motion_form_15a_service
+      label: "Serve Form 15A (Notice of Motion and Supporting Affidavit) on all parties"
+      trigger: hearing_date
+      offset_days: 7
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: null
+      rule_ref: "SCR Rule 15.01(3)"
+      conferral_required: false
+      notes: "Serve at least 7 days before the hearing date, then file Form 15A + Form 8A Affidavit of Service at least 3 days before the hearing."
+    - id: motion_form_15a_filing
+      label: "File Form 15A + Form 8A (Affidavit of Service) with Small Claims Court clerk"
+      trigger: hearing_date
+      offset_days: 3
+      direction: before
+      day_type: calendar_or_rule_3
+      cutoff_time: null
+      rule_ref: "SCR Rule 15.01(4)"
+      conferral_required: false
+      notes: "Must be filed with proof of service (Form 8A) at least 3 days before the motion date."
+    - id: defence_due_after_service
+      label: "Defendant's Defence (Form 9A) due after service of Plaintiff's Claim (Form 7A)"
+      trigger: service_date
+      offset_days: 20
+      direction: after
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "SCR Rule 9.01(1)"
+      conferral_required: false
+      notes: "20 calendar days from date of service of Form 7A before Plaintiff may request default note (Form 9B)."
+    - id: trial_documents_disclosure
+      label: "Serve copies of any documents / witness statements not attached to pleadings before Trial"
+      trigger: hearing_date
+      offset_days: 30
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "SCR Rule 18.02(1)"
+      conferral_required: false
+      notes: "Written statements, invoices, photos, and reports intended for trial must be served at least 30 days before trial."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "SCR Privacy & Ontario Courts Redaction Guidance"
+  notes: "Strip SINs, full bank/card account numbers, and protected personal identifiers before uploading exhibits to Small Claims Court Submissions Online."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "Ontario SCJ Responsible Use of AI Guidance (verify all cases on CanLII)"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: null
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "Ontario SCJ Responsible Use of AI Guidance"
+    boilerplate: null
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: true
+  allow_info_and_belief_on_applications: true
+  strict_personal_knowledge: false
+  hearsay_rule_ref: "SCR Rule 15.01 & Rule 18.02 (state clearly what you personally know vs. what someone told you, naming the source)"
+  forbid_legal_argument_rule_ref: "SCR Rule 15.01 (plain factual statements with attached supporting receipts, contracts, or emails)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "SCR Rule 8.01–8.09 (Form 8A Affidavit of Service; verify current monetary cap — $35,000 / updated Ontario regulation — and 2-year Limitations Act, 2002 limit)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — MUST BE SWORN/AFFIRMED BEFORE A COMMISSIONER OF OATHS (OR SMALL CLAIMS CLERK)"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    This is Exhibit "{letter}" referred to in the Affidavit of {deponent_name},
+    sworn/affirmed before me at {municipality}, Ontario,
+    this _____ day of ________________, 20____.
+
+    _____________________________________________
+    A Commissioner for Taking Affidavits
+  in_person_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME in person
+    at {municipality}, in the Province of Ontario,
+    on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+  remote_commissioning_reg: "O. Reg. 431/20 (Administering Oath or Declaration Remotely)"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) REMOTELY by {deponent_name} located in {deponent_location},
+    before me at {commissioner_location}, on ________________________, 20____,
+    in accordance with O. Reg. 431/20 via live two-way audio-video ({video_platform}).
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

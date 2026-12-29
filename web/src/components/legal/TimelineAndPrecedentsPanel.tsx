@@ -20,6 +20,7 @@ import {
   type MatterTimelineResult,
 } from '../../lib/legalApi';
 import { ContradictionsMatrixSection } from './ContradictionsMatrixSection';
+import { HearingPrepSection } from './HearingPrepSection';
 
 export interface TimelineAndPrecedentsPanelProps {
   matter: Matter;
@@ -227,6 +228,8 @@ export function TimelineAndPrecedentsPanel({ matter, evidence }: TimelineAndPrec
       </section>
 
       <ContradictionsMatrixSection matter={matter} evidenceCount={evidence.length} />
+
+      <HearingPrepSection matter={matter} evidenceCount={evidence.length} />
 
       <section className="space-y-2">
         <div className="section-label section-label--row">

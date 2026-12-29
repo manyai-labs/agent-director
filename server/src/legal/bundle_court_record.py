@@ -880,22 +880,63 @@ def render_toc_pdf(
 # ==============================================================================
 
 def slice_pdf_pages(src_pdf: str, dst_pdf: str, first_page: int, last_page: int) -> None:
+    """Slice [first_page..last_page] quickly using Poppler pdfseparate+pdfunite, falling back to Ghostscript."""
+    pdfsep = shutil.which("pdfseparate")
+    pdfunite = shutil.which("pdfunite")
+    if pdfsep and pdfunite:
+        slice_dir = tempfile.mkdtemp(prefix=".slice-", dir=os.path.dirname(os.path.abspath(dst_pdf)) or ".")
+        try:
+            pattern = os.path.join(slice_dir, "p-%06d.pdf")
+            p1 = subprocess.run(
+                [pdfsep, "-f", str(first_page), "-l", str(last_page), "--", src_pdf, pattern],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+                check=False,
+                env=scrubbed_env(),
+            )
+            if p1.returncode == 0:
+                parts = sorted(
+                    os.path.join(slice_dir, fn)
+                    for fn in os.listdir(slice_dir)
+                    if fn.startswith("p-") and fn.endswith(".pdf")
+                )
+                if len(parts) == 1:
+                    shutil.copyfile(parts[0], dst_pdf)
+                    return
+                if len(parts) > 1:
+                    p2 = subprocess.run(
+                        [pdfunite, *parts, dst_pdf],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=60,
+                        check=False,
+                        env=scrubbed_env(),
+                    )
+                    if p2.returncode == 0 and os.path.isfile(dst_pdf) and os.path.getsize(dst_pdf) > 200:
+                        return
+        finally:
+            shutil.rmtree(slice_dir, ignore_errors=True)
+
     gs_bin = shutil.which("gs")
     if not gs_bin:
         raise RuntimeError("Ghostscript (`gs`) is required to slice PDF page ranges.")
     cmd = [
         gs_bin,
         "-dSAFER",
+        "-P-",
         "-dBATCH",
         "-dNOPAUSE",
         "-q",
         "-sDEVICE=pdfwrite",
+        "-dDetectDuplicateImages=true",
         f"-dFirstPage={first_page}",
         f"-dLastPage={last_page}",
         f"-sOutputFile={dst_pdf}",
+        "-f",
         src_pdf,
     ]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45, check=False, env=scrubbed_env())
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False, env=scrubbed_env())
     if proc.returncode != 0 or not os.path.exists(dst_pdf):
         raise RuntimeError(f"Ghostscript page slice failed ({first_page}-{last_page}): {proc.stderr.decode('utf-8', errors='replace')[:300]}")
 
@@ -980,29 +1021,49 @@ def merge_volume_with_gs(
     with open(marks_path, "w", encoding="ascii") as f:
         f.write("\n".join(mark_lines) + "\n")
 
+    total_input_bytes = sum(os.path.getsize(p) for p in input_pdfs if os.path.isfile(p))
+    # For large court bundles (>5 MB), enable duplicate-image dedup + 150 DPI image downsampling
+    # so Ghostscript finishes rapidly and keeps multi-hundred-page records under JSO 30 MB limits.
+    opt_flags = (
+        [
+            "-dDetectDuplicateImages=true",
+            "-dDownsampleColorImages=true",
+            "-dColorImageDownsampleType=/Bicubic",
+            "-dColorImageResolution=150",
+            "-dDownsampleGrayImages=true",
+            "-dGrayImageDownsampleType=/Bicubic",
+            "-dGrayImageResolution=150",
+            "-dDownsampleMonoImages=true",
+            "-dMonoImageResolution=300",
+        ]
+        if total_input_bytes > 5 * 1024 * 1024
+        else ["-dDetectDuplicateImages=true"]
+    )
+
     # Attempt 1: PDF/A-2b merge
     if icc_path:
         icc_dir = os.path.dirname(icc_path)
+        all_gs_inputs = [pdfa_def_path, *input_pdfs, marks_path]
+        gs_file_args = [arg for p in all_gs_inputs for arg in ("-f", p)]
         cmd_pdfa = [
             gs_bin,
             "-dSAFER",
+            "-P-",
             "-dPDFA=2",
             "-dBATCH",
             "-dNOPAUSE",
-            "-dNOOUTERSAVE",
             "-dPDFACompatibilityPolicy=1",
             "-sColorConversionStrategy=RGB",
             "-sDEVICE=pdfwrite",
             "-dEmbedAllFonts=true",
             "-dSubsetFonts=true",
             "-dPreserveAnnots=true",
+            *opt_flags,
             f"--permit-file-read={icc_dir}/",
             f"-sOutputFile={output_pdf}",
-            pdfa_def_path,
-            *input_pdfs,
-            marks_path,
+            *gs_file_args,
         ]
-        proc = subprocess.run(cmd_pdfa, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False, env=scrubbed_env())
+        proc = subprocess.run(cmd_pdfa, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240, check=False, env=scrubbed_env())
         if proc.returncode == 0 and os.path.exists(output_pdf) and os.path.getsize(output_pdf) > 512:
             return (detect_pdfa_markers(output_pdf), warnings)
         warnings.append(
@@ -1010,21 +1071,23 @@ def merge_volume_with_gs(
         )
 
     # Attempt 2: Standard PDF-1.7 Ghostscript merge with bookmarks & links
+    all_std_inputs = [pdfa_def_path, *input_pdfs, marks_path]
+    std_file_args = [arg for p in all_std_inputs for arg in ("-f", p)]
     cmd_std = [
         gs_bin,
         "-dSAFER",
+        "-P-",
         "-dBATCH",
         "-dNOPAUSE",
         "-sDEVICE=pdfwrite",
         "-dEmbedAllFonts=true",
         "-dSubsetFonts=true",
         "-dPreserveAnnots=true",
+        *opt_flags,
         f"-sOutputFile={output_pdf}",
-        pdfa_def_path,
-        *input_pdfs,
-        marks_path,
+        *std_file_args,
     ]
-    proc2 = subprocess.run(cmd_std, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False, env=scrubbed_env())
+    proc2 = subprocess.run(cmd_std, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240, check=False, env=scrubbed_env())
     if proc2.returncode != 0 or not os.path.exists(output_pdf):
         raise RuntimeError(
             f"Ghostscript merge failed (rc={proc2.returncode}): {proc2.stderr.decode('utf-8', errors='replace')[:400]}"
@@ -1197,8 +1260,13 @@ def pack_units_into_volumes(
 
     expanded: list[dict] = []
     for u in units:
-        if page_budget and u["pageCount"] > page_budget:
-            expanded.extend(split_unit_by_pages(u, page_budget, work_dir, split_counter))
+        target_pages = page_budget
+        # Proactively estimate a page cap when a single exhibit exceeds the portal byte cap
+        if byte_budget and u["estBytes"] > byte_budget and u["bodyPages"] > 1:
+            est_for_bytes = max(1, int(u["pageCount"] * (byte_budget / float(u["estBytes"])) * 0.90))
+            target_pages = min(target_pages, est_for_bytes) if target_pages is not None else est_for_bytes
+        if target_pages and u["pageCount"] > target_pages:
+            expanded.extend(split_unit_by_pages(u, target_pages, work_dir, split_counter))
         else:
             expanded.append(u)
 
@@ -1352,7 +1420,11 @@ def bundle_court_record(manifest: dict) -> dict:
     all_warnings: list[str] = []
     split_counter = [0]
 
-    with tempfile.TemporaryDirectory(prefix="court-bundle-") as work_dir:
+    with tempfile.TemporaryDirectory(prefix=".court-bundle-", dir=output_dir) as work_dir:
+        try:
+            os.chmod(work_dir, 0o700)
+        except OSError:
+            pass
         units = build_units(manifest, work_dir, watermark)
         if not units:
             raise ValueError("Manifest must include at least one tab or schedule to bundle.")

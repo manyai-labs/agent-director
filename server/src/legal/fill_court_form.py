@@ -233,7 +233,7 @@ def _gs_flatten_to_pdfa(input_pdf: str, output_pdf: str) -> dict:
         "-dEmbedAllFonts=true",
         "-dSubsetFonts=true",
         f"-sOutputFile={output_pdf}",
-        "--",
+        "-f",
         input_pdf,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
@@ -248,7 +248,7 @@ def _gs_flatten_to_pdfa(input_pdf: str, output_pdf: str) -> dict:
             "-dPreserveAnnots=false",
             "-dEmbedAllFonts=true",
             f"-sOutputFile={output_pdf}",
-            "--",
+            "-f",
             input_pdf,
         ]
         res2 = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})

@@ -82,6 +82,8 @@ export interface PreFilingValidationInput {
   verifiedCanliiUrls?: string[];
   /** Optional external citation & quote audit results from citation-gate.ts. */
   citationAudit?: CitationAuditInput[];
+  /** True when validating a merged Motion Record bundle containing third-party exhibit PDFs. */
+  isMotionRecordBundle?: boolean;
   rulepacksDir?: string;
 }
 
@@ -1292,14 +1294,36 @@ export function validateCourtFiling(input: PreFilingValidationInput): PreFilingV
   ]);
   const unverifiedLinks: string[] = [];
   const unsafeSchemeLinks: string[] = [];
+  const exhibitAdvisoryLinks: string[] = [];
+  const isBundle = Boolean(input.isMotionRecordBundle);
   for (const url of allDocUrls) {
-    if (!/^https:\/\//i.test(url)) {
+    if (/^(?:javascript|vbscript|data|file):/i.test(url)) {
       unsafeSchemeLinks.push(url);
+      continue;
+    }
+    if (/^(?:mailto|tel):/i.test(url)) {
+      if (isBundle) {
+        exhibitAdvisoryLinks.push(url);
+      } else {
+        unsafeSchemeLinks.push(url);
+      }
+      continue;
+    }
+    if (!/^https:\/\//i.test(url)) {
+      if (isBundle && /^http:\/\//i.test(url) && !/canlii\.org/i.test(url)) {
+        exhibitAdvisoryLinks.push(url);
+      } else {
+        unsafeSchemeLinks.push(url);
+      }
       continue;
     }
     if (isOfficialLegislationUrl(url)) continue;
     if (!allowedUrlSet.has(normalizeUrlForAllowlist(url))) {
-      unverifiedLinks.push(url);
+      if (isBundle && !/canlii\.org/i.test(url)) {
+        exhibitAdvisoryLinks.push(url);
+      } else {
+        unverifiedLinks.push(url);
+      }
     }
   }
   if (unsafeSchemeLinks.length > 0 || unverifiedLinks.length > 0) {
@@ -1316,6 +1340,15 @@ export function validateCourtFiling(input: PreFilingValidationInput): PreFilingV
         .filter(Boolean)
         .join('; '),
       remediation: 'Verify every CanLII URL via CanLII Researcher (canlaw MCP) before including hyperlinks.',
+    });
+  } else if (exhibitAdvisoryLinks.length > 0) {
+    layer1.push({
+      id: 'l1_hyperlinks_offline',
+      layer: 1,
+      category: 'hyperlinks',
+      status: 'warn',
+      ruleRef: 'Rule 4.06.1(2) & Offline Verified Hyperlink Gate',
+      message: `Bundled exhibit PDF(s) contain ${exhibitAdvisoryLinks.length} third-party/contact link(s) (non-CanLII). Confirm no unintended external links appear before filing.`,
     });
   } else {
     layer1.push({

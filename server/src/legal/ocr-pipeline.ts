@@ -343,6 +343,11 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
     if (!opts.forceOcr && existingTextChars >= TEXT_LAYER_MIN_CHARS) {
       await writeTextAtomicInOcrDir(ocrRealDir, ocrTxtAbs, extractedText);
       updateMatterEvidenceOcrRecord(opts.matterId, evidenceId, ocrTxtRel, pageCount);
+      const charsPerPage = pageCount && pageCount > 0 ? existingTextChars / pageCount : existingTextChars;
+      const hybridWarning =
+        pageCount !== null && pageCount >= 10 && charsPerPage < 80
+          ? `Hybrid/partially scanned PDF detected (${pageCount} pp, avg ${Math.round(charsPerPage)} chars/page). Some exhibit pages may be image-only scans — run forced OCR if text is missing.`
+          : undefined;
       return {
         ocrPerformed: false,
         hasTextLayer: true,
@@ -350,6 +355,7 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
         ocrPdfPath: null,
         pageCount,
         textChars: existingTextChars,
+        ...(hybridWarning ? { warning: hybridWarning } : {}),
       };
     }
 

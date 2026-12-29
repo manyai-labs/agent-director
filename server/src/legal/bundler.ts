@@ -481,7 +481,7 @@ function runPythonBundler(manifest: unknown): Promise<RawPythonBundleResult> {
       'python3',
       [scriptPath],
       {
-        timeout: 120_000,
+        timeout: 300_000,
         maxBuffer: 8 * 1024 * 1024,
         // Scrubbed offline environment: zero API keys, zero proxy/network variables
         env: {
@@ -795,6 +795,14 @@ export async function assembleMotionRecordBundle(
         }
         resolvedPdfPath = abs;
         sourceFilename = path.basename(abs);
+        if (exhibitLetter) {
+          bundledExhibitsForValidator.push({
+            letter: exhibitLetter,
+            title: tabLabel,
+            sourcePath: abs,
+            sourceFilename,
+          });
+        }
       } else if (item.pdfPath) {
         const rawPath = item.pdfPath.trim();
         const abs = path.isAbsolute(rawPath) ? path.resolve(rawPath) : resolveMatterFilePath(matter.id, rawPath);
@@ -803,6 +811,14 @@ export async function assembleMotionRecordBundle(
         }
         resolvedPdfPath = abs;
         sourceFilename = path.basename(abs);
+        if (exhibitLetter) {
+          bundledExhibitsForValidator.push({
+            letter: exhibitLetter,
+            title: tabLabel,
+            sourcePath: abs,
+            sourceFilename,
+          });
+        }
       } else {
         throw new Error(`Tab ${tabNumber} ("${tabLabel}") must provide one of spec, evidenceId, filingCheckId, or pdfPath.`);
       }
@@ -954,6 +970,7 @@ export async function assembleMotionRecordBundle(
       verifiedCanliiUrls,
       citationAudit,
       rulepacksDir: opts.rulepacksDir,
+      isMotionRecordBundle: true,
     });
 
     const checks: FilingCheckItem[] = [...validation.layer1, ...validation.layer2].map((c) => ({
@@ -1014,11 +1031,20 @@ export async function assembleMotionRecordBundle(
         entries: [],
         summary: `Bundled ${volumes.length} volume(s), ${totalPages} page(s), ${bookmarks.length} bookmark(s).`,
         _artifacts: {
+          documentTitle: opts.title,
           docxRelPath: null,
           filingPdfRelPath: primaryVol.relPath,
           servicePdfRelPath: null,
           serviceDocxRelPath: null,
           dualCopy: false,
+          volumes: volumes.map((v) => ({
+            volumeNumber: v.volumeNumber,
+            totalVolumes: v.totalVolumes,
+            relPath: v.relPath,
+            pageCount: v.pageCount,
+            byteSize: v.byteSize,
+            isPdfA: v.isPdfA,
+          })),
         },
       },
       piiFindings,

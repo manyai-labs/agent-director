@@ -1128,7 +1128,8 @@ routines:
 
     // 2b. Legal sub-tabs: Evidence, Citations + Preview Rule 4.06.1 Schedules A & B, Deadlines, Time Log
     const legalSections = page.locator('.details [aria-label="Matter legal sections"]');
-    await legalSections.getByRole('button', { name: /^Evidence/i }).waitFor({ timeout: 3000 });
+    await legalSections.getByRole('button', { name: /^Evidence/i }).click();
+    await page.locator('[data-testid="evidence-portal-zip-btn"]').waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Citations/i }).click();
     await page.locator('.details').getByText('Verified Authorities').waitFor({ timeout: 3000 });
 
@@ -1147,6 +1148,9 @@ routines:
     await legalSections.getByRole('button', { name: /^Timeline/i }).click();
     await page.locator('.details').getByText('Chronological Evidence Timeline').waitFor({ timeout: 3000 });
     await page.locator('[data-testid="contradictions-matrix-section"]').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="hearing-prep-section"]').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="hearing-prep-docx-link"]').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="hearing-prep-pdf-link"]').waitFor({ timeout: 3000 });
     await page.locator('.details').getByText(/Firm Precedent Library/i).waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Time Log/i }).click();
     await page.locator('.details').getByText('Log Time Entry').waitFor({ timeout: 3000 });

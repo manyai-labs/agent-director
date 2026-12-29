@@ -254,6 +254,7 @@ export function FilingBuilderModal({
 
   // Submission + Post-Assembly Result state
   const [busy, setBusy] = useState(false);
+  const [portalZipBusy, setPortalZipBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [assembledCard, setAssembledCard] = useState<FilingCheckCardBody | null>(null);
   const [bundleMeta, setBundleMeta] = useState<BundleMotionRecordResult | null>(null);
@@ -2039,6 +2040,36 @@ export function FilingBuilderModal({
                 </>
               )}
             </div>
+            {resultUnlocked && (
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                disabled={portalZipBusy}
+                data-testid="download-portal-zip-btn"
+                onClick={async () => {
+                  setPortalZipBusy(true);
+                  setError(null);
+                  try {
+                    const pkg = await legalApi.downloadPortalPackageZip(matter.id);
+                    const url = URL.createObjectURL(pkg.blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = pkg.filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 5_000);
+                  } catch (err) {
+                    setError((err as Error).message || 'Could not export Court Portal ZIP.');
+                  } finally {
+                    setPortalZipBusy(false);
+                  }
+                }}
+              >
+                <FolderArchive size={13} />
+                <span>{portalZipBusy ? 'Building Portal ZIP…' : 'Download Court Portal ZIP'}</span>
+              </button>
+            )}
             <button type="button" className="btn btn--primary btn--sm" onClick={onClose}>
               Done
             </button>

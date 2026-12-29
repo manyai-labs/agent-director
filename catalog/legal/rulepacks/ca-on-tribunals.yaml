@@ -1,0 +1,237 @@
+id: ca-on-tribunals
+name: Ontario Tribunals — LTB & HRTO (Tribunals Ontario)
+short_name: ON LTB/HRTO
+country: CA
+province_or_scope: ON
+court_name: TRIBUNALS ONTARIO (LTB / HRTO)
+court_system: Administrative Tribunal (Ontario)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "Residential Tenancies Act, 2006, S.O. 2006, c. 17 & LTB Rules of Procedure"
+    url: "https://www.ontario.ca/laws/statute/06r17"
+  - citation: "Human Rights Code, R.S.O. 1990, c. H.19 & HRTO Rules of Procedure"
+    url: "https://www.ontario.ca/laws/statute/90h19"
+  - citation: "Statutory Powers Procedure Act, R.S.O. 1990, c. S.22"
+    url: "https://www.ontario.ca/laws/statute/90s22"
+practice_directions:
+  - title: "Tribunals Ontario — Landlord and Tenant Board (LTB) Rules & Practice Directions"
+    url: "https://tribunalsontario.ca/ltb/rules-practice-directions-guidelines/"
+  - title: "Tribunals Ontario — Human Rights Tribunal of Ontario (HRTO) Rules & Forms"
+    url: "https://tribunalsontario.ca/hrto/rules-of-procedure/"
+
+forms:
+  ltb_l1:
+    code: "L1"
+    title: "LTB Application to Evict a Tenant for Non-payment of Rent & Collect Rent"
+    rule_ref: "RTA ss. 59, 69"
+  ltb_t2:
+    code: "T2"
+    title: "LTB Application About Tenant Rights (Harassment / Interference / Illegal Entry)"
+    rule_ref: "RTA s. 29"
+  ltb_t6:
+    code: "T6"
+    title: "LTB Tenant Application About Maintenance & Disrepair"
+    rule_ref: "RTA s. 20 & s. 30"
+  hrto_f1:
+    code: "HRTO-F1"
+    title: "HRTO Form 1 — Human Rights Application (within 1 year of last incident)"
+    rule_ref: "Human Rights Code s. 34"
+  hrto_f2:
+    code: "HRTO-F2"
+    title: "HRTO Form 2 — Response to Human Rights Application"
+    rule_ref: "HRTO Rule 8 (35 days from delivery)"
+  notice_of_motion:
+    code: "REQUEST"
+    title: "Request for an Order During a Proceeding (Form 10 HRTO / LTB Request)"
+    rule_ref: "HRTO Rule 19 / LTB Rule 19"
+  affidavit:
+    code: "STATEMENT"
+    title: "Witness Statement / Written Narrative of Facts"
+    rule_ref: "LTB Rule 19 / HRTO Rule 17 (Witness Statements)"
+  service_affidavit:
+    code: "COS"
+    title: "Certificate of Service (Tribunals Ontario)"
+    rule_ref: "LTB Rule 3 / HRTO Rule 1.18"
+  factum:
+    code: "SUBMISSIONS"
+    title: "Written Legal Submissions & Book of Authorities"
+    rule_ref: "SPPA s. 5.1 / LTB & HRTO Rules"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 11
+  default_font: "Arial"
+  allowed_fonts:
+    - "Arial"
+    - "Times New Roman"
+    - "Calibri"
+    - "Georgia"
+    - "Tahoma"
+  forbidden_fonts: []
+  line_spacing: 1.5
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 25.4
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: false
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "Tribunals Ontario Portal Document Formatting Guidelines"
+
+limits:
+  factum_motion:
+    max_pages: 15
+    max_words: null
+    leave_override: true
+    rule_ref: "Tribunals Ontario concise submissions guidance"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "LTB Rule 19 / HRTO Rule 17"
+  notice_of_motion:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "HRTO Rule 19 / LTB Practice Direction on Evidence"
+
+pdf_technical:
+  portals:
+    tribunals_ontario_portal:
+      name: "Tribunals Ontario Portal (TOP)"
+      max_file_mb: 25
+      max_bundle_mb: 100
+      max_pages: 300
+      auto_route_case_center: false
+      require_docx_for_factum: false
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: false
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: false
+  naming_pattern: "^[A-Za-z0-9_ /&().'-]+\\.(pdf|docx)$"
+  naming_example: "Evidence_Package - Tenant - 24-DEC-2026.pdf"
+
+deadlines:
+  calendar: ca-on-court-holidays
+  exclude_weekends_holidays_under_days: 7
+  all_business_days: false
+  seasonal_recess: null
+  rules:
+    - id: ltb_evidence_disclosure
+      label: "Upload & serve all LTB Hearing Evidence (photos, receipts, texts, witness list)"
+      trigger: hearing_date
+      offset_days: 7
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "LTB Rule 19.2 & Practice Direction on Evidence (at least 7 days before hearing)"
+      conferral_required: false
+      notes: "Serve the other party AND upload to the Tribunals Ontario Portal at least 7 days before the LTB hearing (5 days for reply evidence)."
+    - id: ltb_reply_evidence
+      label: "Upload & serve LTB Reply Evidence"
+      trigger: hearing_date
+      offset_days: 5
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "LTB Rule 19.3"
+      conferral_required: false
+      notes: "Reply evidence strictly addressing issues raised in the opposing party's 7-day disclosure."
+    - id: hrto_disclosure_45d
+      label: "HRTO Pre-Hearing Document & Witness Statement Disclosure (45 days before hearing)"
+      trigger: hearing_date
+      offset_days: 45
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "HRTO Rules 16 & 17 (45 days before first scheduled hearing day)"
+      conferral_required: false
+      notes: "Serve list of documents, copies of relied documents, witness list, and witness will-say statements at least 45 days before the HRTO hearing."
+    - id: hrto_response_35d
+      label: "HRTO Response (Form 2) due after Tribunal delivers Form 1 Application"
+      trigger: service_date
+      offset_days: 35
+      direction: after
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "HRTO Rule 8.1"
+      conferral_required: false
+      notes: "Respondent must file Form 2 Response within 35 calendar days after HRTO delivers the Application."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - ohip
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+  permanent_text_removal_required: true
+  dual_copy_required: false
+  rule_ref: "Tribunals Ontario Confidentiality / Anonymization Orders & FIPPA"
+  notes: "Strip SINs, OHIP numbers, financial account numbers, and any medical/minor identifiers covered by a confidentiality or anonymization order."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: false
+    rule_ref: "Tribunals Ontario Practice Direction — Verify all LTB/HRTO/CanLII decisions"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: null
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "Tribunals Ontario Guidance on Responsible Use of AI"
+    boilerplate: null
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: true
+  allow_info_and_belief_on_applications: true
+  strict_personal_knowledge: false
+  hearsay_rule_ref: "SPPA s. 15 (Tribunals may admit hearsay, but direct firsthand evidence + dated documents carry substantially greater weight)"
+  forbid_legal_argument_rule_ref: "LTB Rule 19 / HRTO Rule 17 (separate chronological facts & exhibits from legal remedies)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "LTB Rule 3 / HRTO Rule 1.18 (Certificate of Service)"
+
+commissioning:
+  draft_watermark: "DRAFT TRIBUNAL SUBMISSION — REVIEW DATES, EXHIBITS & LIMITATION PERIODS BEFORE UPLOAD"
+  require_exhibit_cover_stamp: false
+  exhibit_endorsement_template: |
+    EXHIBIT "{letter}" — {deponent_name}
+    Tribunals Ontario Evidence Package (Verify Original Integrity Before Hearing)
+  in_person_jurat_template: |
+    DECLARED / SIGNED by {deponent_name} at {municipality}, Ontario,
+    on ________________________, 20____.
+
+    ____________________________________
+    Signature of Party / Witness ({deponent_name})
+  remote_commissioning_reg: "O. Reg. 431/20 (where sworn affidavit required)"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) REMOTELY by {deponent_name} located in {deponent_location},
+    before me at {commissioner_location}, on ________________________, 20____,
+    in accordance with O. Reg. 431/20 via live two-way audio-video ({video_platform}).
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

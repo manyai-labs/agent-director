@@ -86,6 +86,9 @@ const graphitiGuard = await import('../server/dist/mcp/graphiti-guard.js');
 const formTemplates = await import('../server/dist/legal/form-templates.js');
 const precedentsTimeline = await import('../server/dist/legal/precedents-timeline.js');
 const contradictions = await import('../server/dist/legal/contradictions.js');
+const redactor = await import('../server/dist/legal/redactor.js');
+const portalZip = await import('../server/dist/legal/portal-zip.js');
+const hearingPrep = await import('../server/dist/legal/hearing-prep.js');
 const legalRoutesMod = await import('../server/dist/legal/routes.js');
 
 const legalApi = legalRoutesMod.legalApi ?? legalRoutesMod.default;
@@ -632,8 +635,8 @@ try {
   // 5. ALL 5 JURISDICTIONS ASSEMBLY + 3-LAYER VALIDATOR + HUMAN ATTESTATION GATE
   // ---------------------------------------------------------------------------
   await test('5. All 5 jurisdictions assemble & validate; negative traps block; HTTP export gated on verdict!=block & human attestation', async () => {
-    // 5a. Verify all 7 rulepacks (5 original Canadian + QC + US Federal) & deterministic deadline assertions
-    assert.equal(rulepacks.listJurisdictionRulepacks().length, 7);
+    // 5a. Verify all 10 rulepacks (5 original Canadian + QC + US Federal + Criminal + ON Small Claims + ON Tribunals) & deterministic deadline assertions
+    assert.equal(rulepacks.listJurisdictionRulepacks().length, 10);
     const f13 = loadFixture('13-deadline-arithmetic-holidays.json');
     for (const item of f13.deadlineAssertions) {
       const calc = rulepacks.computeCourtDeadlines(item.input);
@@ -948,9 +951,9 @@ try {
   // ---------------------------------------------------------------------------
   // 8. 1-CLICK LEGAL TEAM + AUTO-ATTACHED SKILLS + LOCAL OLLAMA
   // ---------------------------------------------------------------------------
-  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 11 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
+  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 14 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
     const allPacks = legalSkills.listAllLegalSkillPacks();
-    assert.equal(allPacks.length, 11, `Expected all 11 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
+    assert.equal(allPacks.length, 14, `Expected all 14 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
 
     // Non-loopback Ollama URL MUST be rejected unconditionally
     const remoteProbe = await localOllama.probeLocalOllama(['https://remote-ollama.example.test:11434']);
@@ -1560,16 +1563,19 @@ try {
   // ---------------------------------------------------------------------------
   // 11. ZERO-CODE-CHANGE QUEBEC (ca-qc-cs) & US FEDERAL (us-fed-frcp) RULEPACKS
   // ---------------------------------------------------------------------------
-  await test('11. Zero-code-change Quebec (ca-qc-cs) & US Federal (us-fed-frcp) rulepacks load cleanly (7 total) and pass deadlines, assembly & 3-layer validation', async () => {
+  await test('11. Zero-code-change Quebec (ca-qc-cs) & US Federal (us-fed-frcp) rulepacks load cleanly (10 total) and pass deadlines, assembly & 3-layer validation', async () => {
     rulepacks.clearRulepackCache();
     const allRps = rulepacks.listJurisdictionRulepacks();
     const sortedIds = allRps.map((r) => r.id).sort();
     assert.deepEqual(sortedIds, [
       'ca-ab-kb',
       'ca-bc-sc',
+      'ca-criminal',
       'ca-fc',
       'ca-on-scj-civil',
       'ca-on-scj-family',
+      'ca-on-small-claims',
+      'ca-on-tribunals',
       'ca-qc-cs',
       'us-fed-frcp',
     ]);
@@ -2191,6 +2197,195 @@ try {
     assert.equal(merged.ok, true);
     assert.equal(merged.volumes[0].isPdfA, true, 'Merged Official Form Motion Record must be PDF/A-2b');
     assert.ok(merged.totalPages >= 2, 'Merged Official Form Motion Record must include TOC + Form + Backsheet');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 19. DESTRUCTIVE PDF EXHIBIT REDACTOR & 1-CLICK COURT PORTAL FILING PACKAGE ZIP
+  // ---------------------------------------------------------------------------
+  await test('19. Destructive PDF Redactor & Portal ZIP: raster blackout verifies zero surviving PII + 403/422 pre-filing gate', async () => {
+    const m = matters.createMatter(userId, {
+      title: 'Redaction & Portal Package Synthetic Matter',
+      jurisdiction: 'ca-on-scj-family',
+      courtFileNumber: 'FS-26-009911',
+      privacyTier: 'strict_local',
+    });
+    matters.addMatterParty(userId, m.id, {
+      role: 'minor_child',
+      fullName: 'Jamie Exampleton',
+      isMinor: true,
+      redactInFilings: true,
+    });
+
+    const psPath = path.join(TMP, 'redact-input.ps');
+    const pdfPath = path.join(TMP, 'redact-input.pdf');
+    fs.writeFileSync(
+      psPath,
+      [
+        '%!PS-Adobe-3.0',
+        '/Helvetica findfont 13 scalefont setfont',
+        '72 720 moveto (Page 1 - Public Court Statement Summary) show',
+        '72 690 moveto (SIN: 046-454-286 and OHIP: 4567-123-890-AB) show',
+        '72 660 moveto (Minor Child: Jamie Exampleton, Email: private.synth@example.org) show',
+        'showpage',
+        '/Helvetica findfont 13 scalefont setfont',
+        '72 720 moveto (Page 2 - Contract Reference and Account Details) show',
+        '72 690 moveto (Transit Account: 12345-003-9876543) show',
+        '72 660 moveto (Public Non-Sensitive Clause: Delivery completed on schedule.) show',
+        'showpage',
+      ].join('\n'),
+    );
+    execFileSync(
+      'gs',
+      ['-dSAFER', '-P-', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pdfwrite', `-sOutputFile=${pdfPath}`, '-f', psPath],
+      { stdio: 'pipe' },
+    );
+
+    const origBytes = fs.readFileSync(pdfPath);
+    const ev = await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'financial_statement_exhibit.pdf',
+      bytes: origBytes,
+      mimeType: 'application/pdf',
+      exhibitLabel: 'Exhibit A',
+      sourceOrigin: 'client_provided',
+    });
+
+    const red = await redactor.redactMatterExhibitPdf({
+      userId,
+      matterId: m.id,
+      evidenceId: ev.id,
+      autoDetect: ['sin', 'ohip', 'account', 'email'],
+      includeMatterMinorsAndParties: true,
+      dpi: 150,
+      makeSearchable: true,
+    });
+    assert.equal(red.ok, true);
+    assert.equal(red.receipt.pageCount, 2, 'Redacted PDF must preserve exact 2-page count (Ghostscript -f fix)');
+    assert.equal(red.receipt.verifiedZeroLeak, true, 'pdftotext zero-leak verification must pass');
+    assert.equal(red.receipt.originalIntact, true, 'Original 0444 SERVICE_COPY SHA-256 must stay immutable');
+    assert.ok(red.receipt.redactionCount >= 5, `Expected >=5 redactions, got ${red.receipt.redactionCount}`);
+
+    const outAbs = matters.resolveMatterFilePath(m.id, red.receipt.filingCopyPath);
+    const outInfo = execFileSync('pdfinfo', ['--', outAbs], { encoding: 'utf8' });
+    assert.match(outInfo, /Pages:\s+2\b/, 'Output FILING_COPY must contain exactly 2 pages');
+    const outTxt = execFileSync('pdftotext', ['--', outAbs, '-'], { encoding: 'utf8' });
+    assert.equal(outTxt.includes('046-454-286'), false, 'SIN must not survive in output text layer');
+    assert.equal(outTxt.includes('4567-123-890-AB'), false, 'OHIP must not survive in output text layer');
+    assert.equal(outTxt.includes('Jamie Exampleton'), false, 'Minor name must not survive in output text layer');
+    assert.equal(outTxt.includes('private.synth@example.org'), false, 'Email must not survive in output text layer');
+    assert.equal(outTxt.includes('12345-003-9876543'), false, 'Account number must not survive in output text layer');
+
+    let gateErr = null;
+    try {
+      await portalZip.buildCourtPortalPackageZip(userId, m.id, { filingCheckIds: [red.filingCheckId] });
+    } catch (err) {
+      gateErr = err;
+    }
+    assert.equal(gateErr?.statusCode, 403, 'Portal ZIP must reject unattested filings with HTTP 403');
+
+    matters.attestMatterFilingCheck(userId, m.id, red.filingCheckId);
+    const pkg = await portalZip.buildCourtPortalPackageZip(userId, m.id, { filingCheckIds: [red.filingCheckId] });
+    assert.equal(pkg.ok, true);
+    assert.ok(pkg.fileCount >= 2, 'Portal ZIP must include manifest + redacted FILING_COPY');
+    const entries = execFileSync('unzip', ['-Z1', pkg.zipAbsPath], { encoding: 'utf8' }).trim().split('\n');
+    assert.ok(entries.includes('00_Portal_Filing_Manifest.txt'), 'Portal ZIP must contain manifest');
+    assert.ok(entries.some((e) => e.includes('FILING_COPY') && e.endsWith('.pdf')), 'Portal ZIP must pack FILING_COPY PDF');
+    assert.equal(entries.some((e) => e.includes('FILING_COPY_FILING_COPY')), false, 'Archive filename must not duplicate FILING_COPY');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 20. CANADIAN CRIMINAL, ONTARIO SMALL CLAIMS & ONTARIO TRIBUNALS (LTB/HRTO) RULEPACKS + FORMS
+  // ---------------------------------------------------------------------------
+  await test('20. 10 Rulepacks & Expanded Forms: Criminal (ca-criminal), ON Small Claims, ON LTB/HRTO + Service Forms', async () => {
+    const allRps = rulepacks.listJurisdictionRulepacks();
+    assert.ok(allRps.length >= 10, `Expected >=10 rulepacks, got ${allRps.length}`);
+
+    for (const id of ['ca-criminal', 'ca-on-small-claims', 'ca-on-tribunals']) {
+      const rp = rulepacks.getJurisdictionRulepack(id);
+      assert.ok(rp, `${id} rulepack must load`);
+      const ddl = rulepacks.computeCourtDeadlines({
+        jurisdictionId: id,
+        hearingDate: '2027-06-15',
+        serviceDate: '2027-05-01',
+      });
+      assert.ok(ddl.deadlines.length >= 3, `${id} must compute >=3 deterministic deadlines`);
+
+      const forms = formTemplates.listOfficialFormTemplates(id);
+      assert.ok(forms.length >= 2, `${id} must expose >=2 built-in official form templates`);
+    }
+
+    assert.ok(formTemplates.getOfficialFormTemplate('bc-sc-15'), 'BC Form 15 Affidavit of Service must exist');
+    assert.ok(formTemplates.getOfficialFormTemplate('fc-146a'), 'Federal Court Form 146A must exist');
+
+    const mTrib = matters.createMatter(userId, {
+      title: 'Synthetic LTB Disrepair Matter',
+      jurisdiction: 'ca-on-tribunals',
+      privacyTier: 'strict_local',
+    });
+    const guide = caseGuide.buildMatterCaseGuide(userId, mTrib.id);
+    assert.ok(guide, 'Case Coach guide must build for ca-on-tribunals');
+    assert.match(guide.portalName, /Tribunals Ontario Portal/i);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 21. HEARING PREP & CROSS-EXAMINATION PACK (JSON + DOCX + PDF + ETHICAL WALL)
+  // ---------------------------------------------------------------------------
+  await test('21. Hearing Prep Pack: generates time-boxed oral roadmap, Commit->Confront scripts, bench card, DOCX & PDF', async () => {
+    const m = matters.createMatter(userId, {
+      title: 'Hearing Prep Synthetic Action',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-26-008812',
+      privacyTier: 'strict_local',
+    });
+
+    const own = 'On January 15, 2026, the parties signed the service contract for $62,000.00. Notice of termination was delivered on March 3, 2026.';
+    const opp = 'The respondent never received notice of termination on March 3, 2026, and claims the service contract amount was $24,000.00.';
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'client_contract_affidavit.txt',
+      bytes: Buffer.from(own, 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Exhibit A',
+      sourceOrigin: 'client_provided',
+      ocrText: own,
+    });
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: m.id,
+      filename: 'opposing_response_affidavit.txt',
+      bytes: Buffer.from(opp, 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Exhibit B',
+      sourceOrigin: 'opposing_discovery_r30_1',
+      ocrText: opp,
+    });
+
+    const pack = hearingPrep.buildMatterHearingPrepPack(userId, m.id, { timeBudgetMinutes: 40 });
+    assert.equal(pack.matterId, m.id);
+    assert.equal(pack.oralOutline.length, 5, 'Oral roadmap must have 5 courtroom stages');
+    assert.equal(
+      pack.oralOutline.reduce((sum, s) => sum + s.allocatedMinutes, 0),
+      40,
+      'Allocated minutes must sum to requested 40-minute budget',
+    );
+    assert.ok(pack.crossExamScripts.length >= 1, 'Must generate >=1 Commit->Confront impeachment script');
+    assert.equal(pack.hasRestrictedDiscovery, true, 'Must flag Rule 30.1 restricted discovery');
+
+    const docx = hearingPrep.exportHearingPrepDocx(pack);
+    assert.equal(docx[0], 0x50);
+    assert.equal(docx[1], 0x4b);
+    assert.ok(docx.length > 600, 'Hearing Prep DOCX must be valid OOXML ZIP');
+
+    const pdf = hearingPrep.exportHearingPrepPdf(pack);
+    assert.equal(pdf.subarray(0, 5).toString('ascii'), '%PDF-', 'Hearing Prep PDF must have valid %PDF- header');
+    const hpPdfPath = path.join(TMP, 'hearing-prep-test.pdf');
+    fs.writeFileSync(hpPdfPath, pdf);
+    const pdfTxt = execFileSync('pdftotext', ['--', hpPdfPath, '-'], { encoding: 'utf8' });
+    assert.match(pdfTxt, /PART I.*ORAL ARGUMENT ROADMAP/i);
+    assert.match(pdfTxt, /Commit Q:/i);
+    assert.match(pdfTxt, /Confront:/i);
   });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }

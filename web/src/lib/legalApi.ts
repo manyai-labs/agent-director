@@ -872,6 +872,63 @@ export const DEFAULT_JURISDICTIONS: JurisdictionSummary[] = [
       { code: 'CERT-SVC', title: 'Certificate of Service (FRCP 5(d))', ruleRef: 'FRCP 5(d)' },
     ],
   },
+  {
+    id: 'ca-criminal',
+    name: 'Canadian Criminal Courts (Ontario Criminal Proceedings & Charter)',
+    shortName: 'CA Criminal',
+    country: 'CA',
+    courtName: 'Ontario Superior Court of Justice (Criminal)',
+    rulesCitation: 'Criminal Code, R.S.C. 1985, c. C-46 & CPR (SI/2012-7)',
+    aiPracticeDirection: 'Strict Local Privacy + Crown Disclosure Lock + ss. 486.4/517/539 & YCJA s. 110 Publication Bans',
+    dualCopyRequired: true,
+    portalName: 'Ontario SCJ Case Center (Criminal)',
+    portalUrl: 'https://www.ontariocourts.ca/scj/practice/provincial-practice-directions/criminal/',
+    forms: [
+      { code: 'FORM1', title: 'Notice of Charter / Pre-Trial Application', ruleRef: 'CPR R. 27.04' },
+      { code: 'AFFIDAVIT', title: 'Affidavit in Support of Application', ruleRef: 'CPR R. 6.05' },
+      { code: 'FACTUM', title: 'Criminal Application Factum', ruleRef: 'CPR R. 6.06' },
+      { code: 'SERVICE', title: 'Proof of Service (Crown / AG)', ruleRef: 'CPR R. 5.01' },
+      { code: 'CONFIRM', title: 'Confirmation of Hearing', ruleRef: 'SCJ Criminal PD' },
+    ],
+  },
+  {
+    id: 'ca-on-small-claims',
+    name: 'Ontario Small Claims Court (O. Reg. 258/98)',
+    shortName: 'ON Small Claims',
+    country: 'CA',
+    courtName: 'Ontario Superior Court of Justice — Small Claims Court',
+    rulesCitation: 'O. Reg. 258/98 (Rules of the Small Claims Court)',
+    aiPracticeDirection: 'SRL-Friendly Plain Language + CanLII Verification & PII Redaction',
+    dualCopyRequired: false,
+    portalName: 'Small Claims Court Submissions Online (JSO)',
+    portalUrl: 'https://www.ontario.ca/page/file-small-claims-court-documents-online',
+    forms: [
+      { code: '7A', title: "Plaintiff's Claim", ruleRef: 'SCR R. 7.01' },
+      { code: '9A', title: 'Defence', ruleRef: 'SCR R. 9.01' },
+      { code: '15A', title: 'Notice of Motion & Supporting Affidavit', ruleRef: 'SCR R. 15.01' },
+      { code: '8A', title: 'Affidavit of Service', ruleRef: 'SCR R. 8.09' },
+      { code: '15B', title: "Request for Clerk's Order on Consent", ruleRef: 'SCR R. 11.2.01' },
+    ],
+  },
+  {
+    id: 'ca-on-tribunals',
+    name: 'Ontario Tribunals — LTB & HRTO (Tribunals Ontario)',
+    shortName: 'ON LTB/HRTO',
+    country: 'CA',
+    courtName: 'Tribunals Ontario (LTB / HRTO)',
+    rulesCitation: 'RTA (S.O. 2006, c. 17) / Human Rights Code / SPPA',
+    aiPracticeDirection: 'Tribunals Ontario 7-Day (LTB) & 45-Day (HRTO) Disclosure + PII Redaction',
+    dualCopyRequired: false,
+    portalName: 'Tribunals Ontario Portal (TOP)',
+    portalUrl: 'https://tribunalsontario.ca/en/tribunals-ontario-portal/',
+    forms: [
+      { code: 'T2', title: 'LTB Tenant Rights Application (T2)', ruleRef: 'RTA s. 29' },
+      { code: 'T6', title: 'LTB Maintenance & Disrepair Application (T6)', ruleRef: 'RTA s. 20' },
+      { code: 'HRTO-F1', title: 'HRTO Form 1 — Human Rights Application', ruleRef: 'Code s. 34' },
+      { code: 'STATEMENT', title: 'Witness Statement / Narrative of Facts', ruleRef: 'LTB R. 19 / HRTO R. 17' },
+      { code: 'COS', title: 'Certificate of Service', ruleRef: 'LTB R. 3 / HRTO R. 1.18' },
+    ],
+  },
 ];
 
 export const SOURCE_ORIGIN_META: Record<
@@ -920,6 +977,151 @@ export function isSafeExternalUrl(url: string | null | undefined): url is string
 }
 
 // ---------------- Typed REST Client ----------------
+
+export type RedactCategory =
+  | 'sin'
+  | 'ohip'
+  | 'credit_card'
+  | 'account'
+  | 'email'
+  | 'phone'
+  | 'dob'
+  | 'postal_code';
+
+export interface RedactionReceipt {
+  evidenceId: string;
+  exhibitLabel: string | null;
+  originalFilename: string;
+  serviceCopyPath: string;
+  filingCopyPath: string;
+  originalSha256: string;
+  redactedSha256: string;
+  originalIntact: boolean;
+  pageCount: number;
+  pagesRedacted: number[];
+  redactionCount: number;
+  boxesApplied: number;
+  categories: Record<string, number>;
+  verifiedZeroLeak: boolean;
+  isPdfA: boolean;
+  searchableOcr: boolean;
+  outputBytes: number;
+  warning?: string | null;
+  redactedAt: string;
+}
+
+export interface RedactExhibitResult {
+  ok: true;
+  receipt: RedactionReceipt;
+  filingCheckId: string;
+  filingCheck: MatterFilingCheck;
+}
+
+export interface PortalPackageFileEntry {
+  filingCheckId: string;
+  formCode: string;
+  archiveName: string;
+  sourceRelPath: string;
+  byteSize: number;
+  sha256: string;
+  exceedsPortalMaxMb: boolean;
+  isRedactedFilingCopy: boolean;
+}
+
+export interface PortalPackagePreview {
+  matterId: string;
+  matterTitle: string;
+  jurisdiction: string;
+  portalName: string;
+  portalMaxFileMb: number;
+  requireDocxForFactum: boolean;
+  readyCount: number;
+  blockedCount: number;
+  unattestedCount: number;
+  files: PortalPackageFileEntry[];
+  warnings: string[];
+  blockedChecks: { id: string; formCode: string; reason: string }[];
+  unattestedChecks: { id: string; formCode: string }[];
+}
+
+export interface OralOutlineSection {
+  stepNumber: number;
+  title: string;
+  allocatedMinutes: number;
+  objective: string;
+  talkingPoints: string[];
+}
+
+export interface CrossExamSequence {
+  id: string;
+  priority: 'high' | 'medium';
+  crossSide: boolean;
+  kind: 'amount_conflict' | 'date_conflict' | 'polarity_conflict' | 'missing_exhibit';
+  topic: string;
+  targetSource: {
+    filename: string;
+    exhibitLabel: string | null;
+    page: number | null;
+    value: string;
+    excerpt: string;
+  };
+  impeachmentExhibit: {
+    filename: string;
+    exhibitLabel: string | null;
+    page: number | null;
+    value: string;
+    excerpt: string;
+  } | null;
+  setupQuestion: string;
+  commitQuestion: string;
+  expectedAnswer: string;
+  confrontScript: string;
+  closingSubmission: string;
+}
+
+export interface HearingAuthorityCard {
+  id: string;
+  citation: string;
+  court: string | null;
+  decisionDate: string | null;
+  canliiUrl: string | null;
+  verificationDepth: 'full_text' | 'metadata_only';
+  treatmentStatus: string;
+  pinpoints: string;
+  cautionNote: string | null;
+}
+
+export interface HearingExhibitCard {
+  evidenceId: string;
+  exhibitLabel: string;
+  filename: string;
+  sourceOrigin: string;
+  pageCount: number | null;
+  sha256Short: string;
+  hasPublicationBan: boolean;
+}
+
+export interface HearingPrepPack {
+  matterId: string;
+  matterTitle: string;
+  courtName: string;
+  courtFileNumber: string;
+  jurisdiction: string;
+  jurisdictionName: string;
+  workspaceMode: WorkspaceMode;
+  timeBudgetMinutes: number;
+  hasRestrictedDiscovery: boolean;
+  hasPublicationBan: boolean;
+  disclaimer: string;
+  oralOutline: OralOutlineSection[];
+  crossExamScripts: CrossExamSequence[];
+  authorities: HearingAuthorityCard[];
+  excludedUnverifiedCitationsCount: number;
+  exhibits: HearingExhibitCard[];
+  missingExhibits: MatterContradictionsReport['missingExhibits'];
+  upcomingDeadlines: { title: string; ruleRef: string; dueDateIso: string; status: string }[];
+  generatedAt: string;
+}
 
 export const legalApi = {
   getProfile: () => apiJson<{ profile: UserLegalProfile }>('GET', '/legal/profile'),
@@ -1286,4 +1488,75 @@ export const legalApi = {
 
   exportContradictionsDocxUrl: (matterId: string): string =>
     `/api/legal/matters/${encodeURIComponent(matterId)}/contradictions.docx`,
+
+  getMatterHearingPrep: (matterId: string, minutes = 30) =>
+    apiJson<{ ok: true; pack: HearingPrepPack }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/hearing-prep?minutes=${encodeURIComponent(String(minutes))}`,
+    ),
+
+  exportHearingPrepDocxUrl: (matterId: string, minutes = 30): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/hearing-prep.docx?minutes=${encodeURIComponent(String(minutes))}`,
+
+  exportHearingPrepPdfUrl: (matterId: string, minutes = 30): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/hearing-prep.pdf?minutes=${encodeURIComponent(String(minutes))}`,
+
+  // ---------------- Destructive PDF Redactor & 1-Click Court Portal Filing Package ZIP ----------------
+
+  redactEvidencePdf: (
+    matterId: string,
+    evidenceId: string,
+    body: {
+      autoDetect?: RedactCategory[];
+      customTerms?: string[];
+      manualBoxes?: { page: number; x: number; y: number; width: number; height: number }[];
+      includeMatterMinorsAndParties?: boolean;
+      dpi?: number;
+      makeSearchable?: boolean;
+    } = {},
+  ) =>
+    apiJson<RedactExhibitResult>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/evidence/${encodeURIComponent(evidenceId)}/redact`,
+      body,
+    ),
+
+  previewPortalPackage: (matterId: string, filingCheckIds?: string[]) => {
+    const qs = filingCheckIds?.length
+      ? `?filingCheckIds=${encodeURIComponent(filingCheckIds.join(','))}`
+      : '';
+    return apiJson<{ ok: true; preview: PortalPackagePreview }>(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/portal-package/preview${qs}`,
+    );
+  },
+
+  downloadPortalPackageZip: async (
+    matterId: string,
+    filingCheckIds?: string[],
+  ): Promise<{ filename: string; blob: Blob; sha256: string | null; fileCount: number }> => {
+    const res = await fetch(
+      `/api/legal/matters/${encodeURIComponent(matterId)}/portal-package.zip`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(filingCheckIds?.length ? { filingCheckIds } : {}),
+      },
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error || `Portal package export failed (HTTP ${res.status})`);
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = /filename="([^"]+)"/i.exec(disp);
+    const filename = m?.[1] || `${matterId}-portal-package.zip`;
+    const blob = await res.blob();
+    return {
+      filename,
+      blob,
+      sha256: res.headers.get('X-Portal-Package-Sha256'),
+      fileCount: Number(res.headers.get('X-Portal-Package-Files') || '0'),
+    };
+  },
 };

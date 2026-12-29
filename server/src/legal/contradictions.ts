@@ -153,7 +153,7 @@ function readEvidenceExtractedText(matterId: string, ev: MatterEvidence): string
   if (!rel) return '';
   try {
     const abs = resolveMatterFilePath(matterId, rel);
-    return readBoundedPrefixSync(abs, 400_000);
+    return readBoundedPrefixSync(abs, 1_200_000);
   } catch {
     return '';
   }
@@ -211,7 +211,7 @@ function splitEvidenceIntoSentences(matterId: string, ev: MatterEvidence): Index
         text: clipped,
         tokens: extractAnchorTokens(clipped),
       });
-      if (out.length >= 900) return out;
+      if (out.length >= 1_800) return out;
     }
   }
   return out;

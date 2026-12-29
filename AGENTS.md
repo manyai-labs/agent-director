@@ -7,8 +7,8 @@ Guide for coding agents working in `/mnt/data/projects/bot-hq` (remote: `manyai-
 ## 1. Architecture Overview
 
 - **Monorepo:** npm workspaces `server/` (Node 22, TypeScript, Hono, `better-sqlite3` FTS5, Vercel AI SDK, Composio, WebSocket, Web Push, MCP client/server) + `web/` (React 18, TypeScript, Vite 8, Tailwind CSS v4, Zustand, `@novnc/novnc`).
-- **Offline Legal Python Helpers (`server/src/legal/*.py`):** `render_court_doc.py` (OOXML `.docx` + Ghostscript PDF/A-2b), `bundle_court_record.py` (Motion Record PDF/A-2b merger + TOC/bookmarks/volume split), `fill_court_form.py` (AcroForm PDF & `.docx` inspector/filler + PDF/A flattening). Always copied into `server/dist/legal/` during `npm run build -w server`.
-- **Jurisdiction Rulepacks (`catalog/legal/rulepacks/*.yaml`):** 7 zero-code-change YAML rulepacks (`ca-on-scj-civil`, `ca-on-scj-family`, `ca-bc-sc`, `ca-ab-kb`, `ca-fc`, `ca-criminal`, `ca-qc-cs`, `us-fed-frcp`) plus 5 legal bots (`catalog/legal/bots/*.md`) and 11 `SKILL.md` playbooks (`catalog/legal/skills/`).
+- **Offline Legal Python Helpers (`server/src/legal/*.py`):** `render_court_doc.py` (OOXML `.docx` + Ghostscript PDF/A-2b), `bundle_court_record.py` (Motion Record PDF/A-2b merger + TOC/bookmarks/Poppler volume split), `fill_court_form.py` (AcroForm PDF & `.docx` inspector/filler + PDF/A flattening), `redact_pdf.py` (offline destructive raster blackout PDF redactor + zero-leak `pdftotext` verifier). All `*.py` helpers are copied into `server/dist/legal/` during `npm run build -w server`.
+- **Jurisdiction Rulepacks (`catalog/legal/rulepacks/*.yaml`):** 10 zero-code-change YAML rulepacks (`ca-on-scj-civil`, `ca-on-scj-family`, `ca-bc-sc`, `ca-ab-kb`, `ca-fc`, `ca-qc-cs`, `ca-criminal`, `ca-on-small-claims`, `ca-on-tribunals`, `us-fed-frcp`) plus 5 legal bots (`catalog/legal/bots/*.md`) and 14 `SKILL.md` playbooks (`catalog/legal/skills/`).
 - **Live Services (local Linux host):** `bothq.service` (`127.0.0.1:8795`), `graphiti-mcp-legal.service` (`127.0.0.1:8000/mcp`), `bothq-backup.timer` (daily 04:00 encrypted/manifested backups), rootless Docker (`unix:///run/user/1000/docker.sock`).
 
 ---

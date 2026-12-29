@@ -1,0 +1,234 @@
+id: ca-criminal
+name: Canadian Criminal Courts (Ontario Criminal Proceedings Rules & Charter Applications)
+short_name: CA Criminal
+country: CA
+province_or_scope: ON
+court_name: ONTARIO SUPERIOR COURT OF JUSTICE (CRIMINAL)
+court_system: Criminal Court (SCJ / OCJ)
+effective_date: "2026-09-01"
+governing_rules:
+  - citation: "Criminal Code, R.S.C. 1985, c. C-46"
+    url: "https://laws-lois.justice.gc.ca/eng/acts/c-46/"
+  - citation: "Criminal Proceedings Rules for the Superior Court of Justice (Ontario), SI/2012-7"
+    url: "https://laws-lois.justice.gc.ca/eng/regulations/SI-2012-7/"
+  - citation: "Canadian Charter of Rights and Freedoms (ss. 7, 8, 9, 10, 11(b), 24(2))"
+    url: "https://laws-lois.justice.gc.ca/eng/const/page-12.html"
+  - citation: "Youth Criminal Justice Act, S.C. 2002, c. 1 (s. 110 Publication Ban)"
+    url: "https://laws-lois.justice.gc.ca/eng/acts/Y-1.5/"
+practice_directions:
+  - title: "Ontario SCJ Provincial Practice Direction for Criminal Proceedings"
+    url: "https://www.ontariocourts.ca/scj/practice/provincial-practice-directions/criminal/"
+  - title: "Ontario Court of Justice Criminal Rules (SI/2012-30)"
+    url: "https://www.ontariocourts.ca/ocj/rules/"
+
+forms:
+  heading_action:
+    code: "1"
+    title: "Notice of Application (Criminal / Charter)"
+    rule_ref: "CPR Rule 6.03 & Rule 27.04"
+  backsheet:
+    code: "BACKSHEET"
+    title: "Criminal Filing Backsheet"
+    rule_ref: "CPR Rule 4.02"
+    required: true
+  notice_of_motion:
+    code: "FORM1"
+    title: "Notice of Application (Charter / Pre-Trial Motion)"
+    rule_ref: "CPR Rule 27.04 / Rule 30"
+  affidavit:
+    code: "AFFIDAVIT"
+    title: "Affidavit in Support of Criminal Application"
+    rule_ref: "CPR Rule 4.06 & Rule 6.05"
+  factum:
+    code: "FACTUM"
+    title: "Factum (Criminal Application / Charter)"
+    rule_ref: "CPR Rule 6.06 & Rule 27.05"
+  service_affidavit:
+    code: "SERVICE"
+    title: "Affidavit / Proof of Service on Crown & Attorney General"
+    rule_ref: "CPR Rule 5.01 & Courts of Justice Act s. 109"
+  confirmation:
+    code: "CONFIRM"
+    title: "Confirmation of Criminal Application Hearing"
+    rule_ref: "SCJ Criminal Provincial PD"
+
+typography:
+  page_size: letter
+  width_mm: 215.9
+  height_mm: 279.4
+  min_font_pt: 12
+  default_font: "Times New Roman"
+  allowed_fonts:
+    - "Times New Roman"
+    - "Arial"
+    - "Georgia"
+    - "Tahoma"
+    - "Calibri"
+  forbidden_fonts: []
+  line_spacing: 2.0
+  block_quote_min_lines: 4
+  margins_mm:
+    top: 25.4
+    bottom: 25.4
+    left: 38.1
+    right: 25.4
+  max_lines_per_page: null
+  consecutive_paragraph_numbers: true
+  originating_party_bold_caps: false
+  affidavit_corner_endorsement: false
+  consecutive_exhibit_pagination: false
+  rule_ref: "CPR Rule 4.01"
+
+limits:
+  factum_motion:
+    max_pages: 30
+    max_words: null
+    leave_override: true
+    rule_ref: "CPR Rule 6.06(3) (max 30 pages without leave)"
+  affidavit_primary:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "CPR Rule 6.05"
+  notice_of_motion:
+    max_pages: null
+    max_words: null
+    leave_override: true
+    rule_ref: "CPR Rule 27.04"
+
+pdf_technical:
+  portals:
+    case_center_criminal:
+      name: "Ontario SCJ Case Center (Criminal) / Court Registry Email"
+      max_file_mb: 30
+      max_bundle_mb: 100
+      max_pages: 500
+      auto_route_case_center: true
+      require_docx_for_factum: true
+      split_level1_bookmarks: true
+  pdf_standard: "PDF/A-2b"
+  require_pdfa: false
+  require_ocr_searchable: true
+  min_scan_dpi: 300
+  forbid_encryption: true
+  forbid_javascript: true
+  forbid_xfa: true
+  require_embedded_fonts: true
+  flatten_form_fields: true
+  require_bookmarks:
+    - "toc"
+    - "sections"
+    - "exhibits"
+  sync_pdf_page_labels: true
+  require_docx_for_factum: true
+  naming_pattern: "^[A-Za-z0-9_ /&().'-]+\\.(pdf|docx)$"
+  naming_example: "Notice_of_Charter_Application - Defence - R_v_Accused - 24-DEC-2026.pdf"
+
+deadlines:
+  calendar: ca-on-court-holidays
+  exclude_weekends_holidays_under_days: 7
+  all_business_days: false
+  seasonal_recess: null
+  rules:
+    - id: charter_application_record
+      label: "Serve and file Notice of Charter Application, Application Record & Factum (s. 24(2) / s. 11(b) / Garofoli)"
+      trigger: hearing_date
+      offset_days: 30
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "CPR Rule 27.04 & Rule 30.05 (30 days before hearing unless judge orders otherwise)"
+      conferral_required: true
+      notes: "Serve Crown Attorney (and Attorney General of Canada & Ontario under CJA s. 109 at least 15 days prior if challenging constitutional validity of legislation)."
+    - id: constitutional_question_notice
+      label: "Serve Notice of Constitutional Question on Attorneys General (CJA s. 109)"
+      trigger: hearing_date
+      offset_days: 15
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "Courts of Justice Act, R.S.O. 1990, c. C.43, s. 109"
+      conferral_required: false
+      notes: "Mandatory 15-day notice when challenging constitutional validity or applicability of a statute or regulation."
+    - id: crown_response_record
+      label: "Crown Respondent's Application Record & Factum"
+      trigger: hearing_date
+      offset_days: 10
+      direction: before
+      day_type: calendar
+      cutoff_time: null
+      rule_ref: "CPR Rule 27.05(4)"
+      conferral_required: false
+      notes: "Crown responding materials due at least 10 days before the application hearing unless otherwise scheduled at judicial pre-trial."
+
+redaction:
+  mandatory_before_filing:
+    - sin
+    - bank_account
+    - credit_card
+    - minor_full_name_if_protected
+    - complainant_or_witness_under_s486_4
+    - young_person_ycja_s110
+  permanent_text_removal_required: true
+  dual_copy_required: true
+  rule_ref: "Criminal Code ss. 486.4, 486.5, 517, 539 & YCJA s. 110 (Mandatory Publication Bans)"
+  notes: "STRICT PRIVILEGE & DISCLOSURE LOCK: Use strict_local privacy tier for criminal matters. Tag all Stinchcombe materials as crown_disclosure. Permanently redact complainant/witness/youth identifiers covered by ss. 486.4/517/539 or YCJA s. 110."
+
+citations_and_ai:
+  citation_standard: "canadian-neutral-mcgill"
+  require_canlii_hyperlinks: true
+  factum_authenticity_cert:
+    required: true
+    rule_ref: "Ontario SCJ Responsible Use of AI & Authority Verification Directive"
+    covers_quotes: true
+    binds_srl: true
+    boilerplate: |
+      CERTIFICATE OF AUTHORITY AUTHENTICITY AND VERBATIM QUOTATION ACCURACY
+
+      I, [NAME OF COUNSEL / SELF-REPRESENTED ACCUSED], certify that every authority cited and every quotation reproduced in this Factum has been verified directly against CanLII, an official court judgment, or a recognized legal publisher.
+
+      Date: ________________________        Signature: _______________________________
+  ai_declaration:
+    required: false
+    placement: null
+    rule_ref: "Ontario SCJ Criminal Practice Direction & Judicial AI Guidance"
+    boilerplate: null
+
+affidavit_rules:
+  allow_info_and_belief_on_motions: true
+  allow_info_and_belief_on_applications: true
+  strict_personal_knowledge: false
+  hearsay_rule_ref: "CPR Rule 4.06 / Rule 6.05 (state source & grounds of belief; preserve accused right against self-incrimination — avoid unnecessary accused affidavits)"
+  forbid_legal_argument_rule_ref: "CPR Rule 4.06 (affidavits contain facts, not legal argument)"
+  prohibit_party_personal_service: false
+  service_rule_ref: "CPR Rule 5.01 (Service on Crown Attorney & Registrar)"
+
+commissioning:
+  draft_watermark: "UNSWORN DRAFT — PRIVILEGED CRIMINAL WORK PRODUCT — VERIFY PUBLICATION BANS BEFORE FILING"
+  require_exhibit_cover_stamp: true
+  exhibit_endorsement_template: |
+    This is Exhibit "{letter}" referred to in the Affidavit of {deponent_name},
+    sworn/affirmed before me at {municipality}, Ontario,
+    this _____ day of ________________, 20____.
+
+    _____________________________________________
+    A Commissioner for Taking Affidavits / Notary Public
+  in_person_jurat_template: |
+    SWORN (OR AFFIRMED) BEFORE ME in person
+    at {municipality}, in the Province of Ontario,
+    on ________________________, 20____.
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+  remote_commissioning_reg: "O. Reg. 431/20 (Administering Oath or Declaration Remotely)"
+  remote_jurat_template: |
+    SWORN (OR AFFIRMED) REMOTELY by {deponent_name} located in {deponent_location},
+    before me at {commissioner_location}, on ________________________, 20____,
+    in accordance with O. Reg. 431/20 via live two-way audio-video ({video_platform}).
+
+    ____________________________________          ____________________________________
+    Commissioner for Taking Affidavits            {deponent_name}
+  remote_commissioning_fields:
+    - deponent_location
+    - commissioner_location
+    - video_platform

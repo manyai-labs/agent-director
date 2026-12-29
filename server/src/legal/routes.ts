@@ -25,6 +25,20 @@ import {
   exportContradictionsDocx,
 } from './contradictions.js';
 import {
+  buildMatterHearingPrepPack,
+  exportHearingPrepDocx,
+  exportHearingPrepPdf,
+} from './hearing-prep.js';
+import {
+  buildCourtPortalPackageZip,
+  PortalPackageGateError,
+  previewCourtPortalPackage,
+} from './portal-zip.js';
+import {
+  redactMatterExhibitPdf,
+  type RedactCategory,
+} from './redactor.js';
+import {
   buildMatterEvidenceTimeline,
   deletePrecedent,
   exportTimelineCsv,
@@ -1825,6 +1839,178 @@ legalApi.get('/matters/:id/contradictions.docx', (c) => {
       headers: {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'Content-Disposition': `attachment; filename="${safe}-contradictions-matrix.docx"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+// ---------- 16. Destructive PDF Exhibit Redactor & 1-Click Court Portal Filing Package ZIP ----------
+
+const redactExhibitSchema = z.object({
+  autoDetect: z
+    .array(z.enum(['sin', 'ohip', 'credit_card', 'account', 'email', 'phone', 'dob', 'postal_code']))
+    .max(16)
+    .optional(),
+  customTerms: z.array(z.string().trim().min(2).max(160)).max(100).optional(),
+  manualBoxes: z
+    .array(
+      z.object({
+        page: z.number().int().min(1).max(200),
+        x: z.number().min(0).max(1),
+        y: z.number().min(0).max(1),
+        width: z.number().gt(0).max(1),
+        height: z.number().gt(0).max(1),
+      }),
+    )
+    .max(200)
+    .optional(),
+  includeMatterMinorsAndParties: z.boolean().optional(),
+  dpi: z.number().int().min(150).max(300).optional(),
+  makeSearchable: z.boolean().optional(),
+});
+
+const portalPackageSchema = z.object({
+  filingCheckIds: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+});
+
+legalApi.post('/matters/:id/evidence/:evidenceId/redact', async (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = redactExhibitSchema.parse(rawBody);
+  try {
+    const res = await redactMatterExhibitPdf({
+      userId: user.id,
+      matterId: matter.id,
+      evidenceId: c.req.param('evidenceId'),
+      autoDetect: body.autoDetect as RedactCategory[] | undefined,
+      customTerms: body.customTerms,
+      manualBoxes: body.manualBoxes,
+      includeMatterMinorsAndParties: body.includeMatterMinorsAndParties,
+      dpi: body.dpi,
+      makeSearchable: body.makeSearchable,
+    });
+    return c.json(res, 201);
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ ok: false, error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+legalApi.get('/matters/:id/portal-package/preview', (c) => {
+  const user = c.get('user');
+  const idsParam = c.req.query('filingCheckIds');
+  const filingCheckIds = idsParam
+    ? idsParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
+  try {
+    const preview = previewCourtPortalPackage(user.id, c.req.param('id'), { filingCheckIds });
+    return c.json({ ok: true, preview });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+legalApi.post('/matters/:id/portal-package.zip', async (c) => {
+  const user = c.get('user');
+  const rawBody = await c.req.json().catch(() => ({}));
+  const body = portalPackageSchema.parse(rawBody);
+  try {
+    const res = await buildCourtPortalPackageZip(user.id, c.req.param('id'), {
+      filingCheckIds: body.filingCheckIds,
+    });
+    const nodeStream = fsSync.createReadStream(res.zipAbsPath);
+    const webStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        nodeStream.on('data', (chunk: string | Buffer) => {
+          controller.enqueue(typeof chunk === 'string' ? Buffer.from(chunk) : new Uint8Array(chunk));
+        });
+        nodeStream.on('end', () => controller.close());
+        nodeStream.on('error', (err) => controller.error(err));
+      },
+      cancel() {
+        nodeStream.destroy();
+      },
+    });
+    return new Response(webStream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/zip',
+        'Content-Length': String(res.zipBytes),
+        'Content-Disposition': `attachment; filename="${res.zipFilename}"`,
+        'X-Portal-Package-Sha256': res.zipSha256,
+        'X-Portal-Package-Files': String(res.fileCount),
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    if (err instanceof PortalPackageGateError) {
+      return c.json({ ok: false, error: err.message }, err.statusCode);
+    }
+    const msg = String(err?.message ?? err);
+    return c.json({ ok: false, error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+// ---------- 17. Hearing Prep, Oral Argument Roadmap & Cross-Examination Pack ----------
+
+legalApi.get('/matters/:id/hearing-prep', (c) => {
+  const user = c.get('user');
+  const rawMinutes = Number(c.req.query('minutes') ?? 30);
+  const timeBudgetMinutes = Number.isFinite(rawMinutes) ? rawMinutes : 30;
+  try {
+    const pack = buildMatterHearingPrepPack(user.id, c.req.param('id'), { timeBudgetMinutes });
+    return c.json({ ok: true, pack });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+legalApi.get('/matters/:id/hearing-prep.docx', (c) => {
+  const user = c.get('user');
+  const rawMinutes = Number(c.req.query('minutes') ?? 30);
+  const timeBudgetMinutes = Number.isFinite(rawMinutes) ? rawMinutes : 30;
+  try {
+    const pack = buildMatterHearingPrepPack(user.id, c.req.param('id'), { timeBudgetMinutes });
+    const docx = exportHearingPrepDocx(pack);
+    const safe = pack.matterId.replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+    return new Response(new Uint8Array(docx), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Disposition': `attachment; filename="${safe}-hearing-prep-pack.docx"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+legalApi.get('/matters/:id/hearing-prep.pdf', (c) => {
+  const user = c.get('user');
+  const rawMinutes = Number(c.req.query('minutes') ?? 30);
+  const timeBudgetMinutes = Number.isFinite(rawMinutes) ? rawMinutes : 30;
+  try {
+    const pack = buildMatterHearingPrepPack(user.id, c.req.param('id'), { timeBudgetMinutes });
+    const pdf = exportHearingPrepPdf(pack);
+    const safe = pack.matterId.replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+    return new Response(new Uint8Array(pdf), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safe}-hearing-prep-pack.pdf"`,
         'Cache-Control': 'no-store',
       },
     });

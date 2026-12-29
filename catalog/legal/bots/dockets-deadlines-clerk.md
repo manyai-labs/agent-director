@@ -20,6 +20,9 @@ skill_packs:
   - ca-fc-motion-memo
   - ca-bc-sc-application
   - ca-ab-kb-application
+  - ca-criminal-charter-motion
+  - ca-on-small-claims
+  - ca-on-tribunals-ltb-hrto
 ---
 
 # Dockets & Deadlines Clerk

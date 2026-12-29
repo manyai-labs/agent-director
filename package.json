@@ -10,7 +10,8 @@
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
     "test": "node scripts/run-tests.mjs",
     "backup": "node --env-file-if-exists=.env scripts/backup-bothq.mjs",
-    "preflight": "node --env-file-if-exists=.env scripts/deploy-preflight.mjs"
+    "preflight": "node --env-file-if-exists=.env scripts/deploy-preflight.mjs",
+    "eval:legal-agentic": "node --env-file-if-exists=.env scripts/eval-legal-agentic.mjs"
   },
   "engines": { "node": ">=22" }
 }

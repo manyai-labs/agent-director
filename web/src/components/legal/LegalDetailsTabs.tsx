@@ -37,6 +37,8 @@ import {
   type MatterDeadline,
   type MatterEvidence,
   type MatterTimeEntry,
+  type RedactCategory,
+  type RedactExhibitResult,
   type Rule4061SchedulesResponse,
   type SourceOrigin,
   type WorkspaceMode,
@@ -164,6 +166,22 @@ export function LegalDetailsTabs({
   const [ocrNotes, setOcrNotes] = useState<Record<string, { searchable: boolean; note: string; isWarn?: boolean }>>({});
   const [screenBusyId, setScreenBusyId] = useState<string | null>(null);
   const [quarantineById, setQuarantineById] = useState<Record<string, EvidenceQuarantineReport>>({});
+  const [redactOpenId, setRedactOpenId] = useState<string | null>(null);
+  const [redactBusyId, setRedactBusyId] = useState<string | null>(null);
+  const [redactCustomTerms, setRedactCustomTerms] = useState('');
+  const [redactCategories, setRedactCategories] = useState<RedactCategory[]>([
+    'sin',
+    'ohip',
+    'credit_card',
+    'account',
+    'email',
+    'phone',
+    'dob',
+  ]);
+  const [redactResults, setRedactResults] = useState<Record<string, RedactExhibitResult>>({});
+  const [attestingRedactId, setAttestingRedactId] = useState<string | null>(null);
+  const [portalZipBusy, setPortalZipBusy] = useState(false);
+  const [portalZipNotice, setPortalZipNotice] = useState<string | null>(null);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [schedulesData, setSchedulesData] = useState<Rule4061SchedulesResponse | null>(null);
@@ -333,6 +351,10 @@ export function LegalDetailsTabs({
     setCustomRuleRef('');
     setTimeDescription('');
     setComputedDeadlines([]);
+    setRedactOpenId(null);
+    setRedactCustomTerms('');
+    setRedactResults({});
+    setPortalZipNotice(null);
     setBuilderOpen(false);
     setPreviewEvidenceId(null);
     setOcrBusyId(null);
@@ -449,6 +471,88 @@ export function LegalDetailsTabs({
       setTimeout(() => setCopiedHashId((cur) => (cur === id ? null : cur)), 1400);
     } catch {
       // clipboard unavailable
+    }
+  };
+
+  const toggleRedactCategory = (cat: RedactCategory) => {
+    setRedactCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat],
+    );
+  };
+
+  const handleRedactExhibit = async (item: MatterEvidence) => {
+    if (!matterId || redactBusyId) return;
+    const targetId = matterId;
+    setRedactBusyId(item.id);
+    setEvidenceError(null);
+    try {
+      const terms = redactCustomTerms
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      const res = await legalApi.redactEvidencePdf(targetId, item.id, {
+        autoDetect: redactCategories,
+        customTerms: terms,
+        includeMatterMinorsAndParties: true,
+        makeSearchable: true,
+      });
+      if (activeMatterRef.current !== targetId) return;
+      setRedactResults((prev) => ({ ...prev, [item.id]: res }));
+      bumpGuide();
+    } catch (err) {
+      if (activeMatterRef.current !== targetId) return;
+      setEvidenceError((err as Error).message || 'Destructive PDF redaction failed.');
+    } finally {
+      if (activeMatterRef.current === targetId) setRedactBusyId(null);
+    }
+  };
+
+  const handleAttestRedactedCopy = async (item: MatterEvidence, res: RedactExhibitResult) => {
+    if (!matterId || attestingRedactId) return;
+    const targetId = matterId;
+    setAttestingRedactId(res.filingCheckId);
+    setEvidenceError(null);
+    try {
+      const updated = await legalApi.attestFilingCheck(targetId, res.filingCheckId);
+      if (activeMatterRef.current !== targetId) return;
+      setRedactResults((prev) => ({
+        ...prev,
+        [item.id]: { ...res, filingCheck: updated.filingCheck },
+      }));
+      bumpGuide();
+    } catch (err) {
+      if (activeMatterRef.current !== targetId) return;
+      setEvidenceError((err as Error).message || 'Could not attest redacted exhibit.');
+    } finally {
+      if (activeMatterRef.current === targetId) setAttestingRedactId(null);
+    }
+  };
+
+  const handleDownloadPortalZip = async () => {
+    if (!matterId || portalZipBusy) return;
+    const targetId = matterId;
+    setPortalZipBusy(true);
+    setPortalZipNotice(null);
+    setEvidenceError(null);
+    try {
+      const pkg = await legalApi.downloadPortalPackageZip(targetId);
+      if (activeMatterRef.current !== targetId) return;
+      const url = URL.createObjectURL(pkg.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = pkg.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5_000);
+      setPortalZipNotice(
+        `Exported ${pkg.filename} (${pkg.fileCount} files${pkg.sha256 ? ` · SHA-256 ${pkg.sha256.slice(0, 10)}…` : ''}).`,
+      );
+    } catch (err) {
+      if (activeMatterRef.current !== targetId) return;
+      setEvidenceError((err as Error).message || 'Could not export Court Portal ZIP.');
+    } finally {
+      if (activeMatterRef.current === targetId) setPortalZipBusy(false);
     }
   };
 
@@ -787,6 +891,17 @@ export function LegalDetailsTabs({
                 <button
                   type="button"
                   className="link-btn link-btn--small inline-flex items-center gap-1"
+                  onClick={() => void handleDownloadPortalZip()}
+                  disabled={portalZipBusy}
+                  data-testid="evidence-portal-zip-btn"
+                  title="Download attested court filings & redacted exhibits as a court-portal ZIP"
+                >
+                  <Download size={12} />
+                  <span>{portalZipBusy ? 'Packing…' : 'Portal ZIP'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="link-btn link-btn--small inline-flex items-center gap-1"
                   onClick={() => setShowUpload((v) => !v)}
                 >
                   <Upload size={12} />
@@ -802,6 +917,11 @@ export function LegalDetailsTabs({
                 </button>
               </div>
             </div>
+            {portalZipNotice && (
+              <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)] px-2.5 py-1.5 text-[11px]">
+                {portalZipNotice}
+              </div>
+            )}
 
             {showUpload && (
               <form
@@ -1097,19 +1217,130 @@ export function LegalDetailsTabs({
                             </button>
                           )}
                           {isPdfExhibit && (
+                            <>
+                              <button
+                                type="button"
+                                className={`wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] ${
+                                  isPreviewingPdf ? 'font-semibold border-[var(--wb-ink)]' : ''
+                                }`}
+                                onClick={() =>
+                                  setPreviewEvidenceId((cur) => (cur === item.id ? null : item.id))
+                                }
+                                aria-expanded={isPreviewingPdf}
+                              >
+                                {isPreviewingPdf ? <EyeOff size={10} /> : <Eye size={10} />}
+                                <span>{isPreviewingPdf ? 'Hide PDF' : 'Preview PDF'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] ${
+                                  redactOpenId === item.id ? 'font-semibold border-[var(--wb-ink)]' : ''
+                                }`}
+                                onClick={() =>
+                                  setRedactOpenId((cur) => (cur === item.id ? null : item.id))
+                                }
+                                data-testid={`redact-exhibit-btn-${item.id}`}
+                              >
+                                <ShieldCheck size={10} />
+                                <span>{redactOpenId === item.id ? 'Close Redactor' : 'Redact PDF'}</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+
+                      {redactOpenId === item.id && isPdfExhibit && (
+                        <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-panel-muted)] p-2.5 space-y-2 text-[11px]">
+                          <div className="font-semibold text-[var(--wb-ink)]">
+                            Permanent Burn-In PDF Redaction (Rule 1.2(1) / Publication Ban)
+                          </div>
+                          <div className="text-[var(--wb-ink-subtle)] leading-snug">
+                            Rasterizes pages, permanently blacks out matched PII &amp; minor party names,
+                            rebuilds archival PDF/A-2b <code>FILING_COPY</code>, and verifies zero surviving
+                            text via <code>pdftotext</code>. Original <code>SERVICE_COPY</code> stays untouched.
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {(
+                              [
+                                ['sin', 'SIN'],
+                                ['ohip', 'OHIP'],
+                                ['account', 'Bank/Acct #'],
+                                ['credit_card', 'Card #'],
+                                ['email', 'Email'],
+                                ['phone', 'Phone'],
+                                ['dob', 'DOB'],
+                                ['postal_code', 'Postal Code'],
+                              ] as [RedactCategory, string][]
+                            ).map(([cat, label]) => (
+                              <label key={cat} className="inline-flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={redactCategories.includes(cat)}
+                                  onChange={() => toggleRedactCategory(cat)}
+                                />
+                                <span>{label}</span>
+                              </label>
+                            ))}
+                          </div>
+                          <input
+                            type="text"
+                            className="text-input !py-1 w-full text-[11px]"
+                            placeholder="Extra custom terms to permanently black out (comma-separated, e.g., minor names, account numbers)…"
+                            value={redactCustomTerms}
+                            onChange={(e) => setRedactCustomTerms(e.target.value)}
+                          />
+                          <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              className={`wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] ${
-                                isPreviewingPdf ? 'font-semibold border-[var(--wb-ink)]' : ''
-                              }`}
-                              onClick={() =>
-                                setPreviewEvidenceId((cur) => (cur === item.id ? null : item.id))
-                              }
-                              aria-expanded={isPreviewingPdf}
+                              className="btn btn--primary btn--sm text-[11px]"
+                              disabled={redactBusyId !== null}
+                              onClick={() => void handleRedactExhibit(item)}
+                              data-testid={`run-redact-exhibit-btn-${item.id}`}
                             >
-                              {isPreviewingPdf ? <EyeOff size={10} /> : <Eye size={10} />}
-                              <span>{isPreviewingPdf ? 'Hide PDF' : 'Preview PDF'}</span>
+                              {redactBusyId === item.id
+                                ? 'Burning In Redactions & Verifying…'
+                                : 'Burn-In Redact → FILING_COPY'}
                             </button>
+                          </div>
+                          {redactResults[item.id] && (
+                            <div className="rounded-md bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)] p-2 space-y-1.5">
+                              <div className="font-semibold">
+                                Zero-Leak Verified · {redactResults[item.id].receipt.redactionCount} redaction(s)
+                                {' '}across {redactResults[item.id].receipt.pagesRedacted.length} page(s) ·{' '}
+                                {redactResults[item.id].receipt.isPdfA ? 'PDF/A-2b' : 'Flattened PDF'}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {redactResults[item.id].filingCheck.attestedByUserAt ? (
+                                  <a
+                                    href={legalApi.exportFilingUrl(
+                                      matter.id,
+                                      redactResults[item.id].filingCheckId,
+                                      'filing_copy',
+                                    )}
+                                    className="btn btn--secondary btn--sm text-[11px]"
+                                  >
+                                    <Download size={11} />
+                                    <span>Download Redacted FILING_COPY</span>
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn btn--secondary btn--sm text-[11px]"
+                                    disabled={attestingRedactId === redactResults[item.id].filingCheckId}
+                                    onClick={() =>
+                                      void handleAttestRedactedCopy(item, redactResults[item.id])
+                                    }
+                                  >
+                                    <CheckCircle2 size={11} />
+                                    <span>
+                                      {attestingRedactId === redactResults[item.id].filingCheckId
+                                        ? 'Attesting…'
+                                        : 'Attest & Unlock FILING_COPY'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
                           )}
                         </div>
                       )}

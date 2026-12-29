@@ -22,6 +22,9 @@ skill_packs:
   - ca-bc-sc-application
   - ca-ab-kb-application
   - ca-qc-motion
+  - ca-criminal-charter-motion
+  - ca-on-small-claims
+  - ca-on-tribunals-ltb-hrto
   - us-fed-motion-brief
 ---
 
