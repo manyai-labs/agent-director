@@ -1126,13 +1126,69 @@ routines:
     await builderModal.getByRole('button', { name: 'Done', exact: true }).click();
     await builderModal.waitFor({ state: 'detached', timeout: 5000 });
 
-    // 2b. Legal sub-tabs: Evidence (incl. Bates Drawer), Citations + Schedules A & B, Deadlines, Timeline, Time Log (incl. Form 57B Costs Outline)
+    // 2b. Legal sub-tabs: Evidence (incl. upload PDF, Visual Redactor mouse-drag + Bates Drawer), Citations + Schedules A & B, Deadlines, Timeline, Time Log (incl. Form 57B Costs + Trust Ledger + Invoice)
     const legalSections = page.locator('.details [aria-label="Matter legal sections"]');
     await legalSections.getByRole('button', { name: /^Evidence/i }).click();
     await page.locator('[data-testid="evidence-portal-zip-btn"]').waitFor({ timeout: 3000 });
+
+    const psFile = path.join(TMP, 'e2e-exhibit.ps');
+    const pdfFile = path.join(TMP, 'e2e-exhibit.pdf');
+    fs.writeFileSync(
+      psFile,
+      '%!PS-Adobe-3.0\n/Helvetica findfont 14 scalefont setfont\n72 720 moveto (E2E Synthetic Exhibit - Confidential SIN 046-454-286) show\nshowpage\n',
+    );
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('gs', ['-dSAFER', '-P-', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pdfwrite', `-sOutputFile=${pdfFile}`, '-f', psFile], { stdio: 'pipe' });
+
+    await page.locator('.details').getByRole('button', { name: 'Upload Exhibit' }).click();
+    await page.locator('.details input[type="file"]').setInputFiles(pdfFile);
+    const uploadEvRespP = page.waitForResponse(
+      (r) => r.url().includes('/api/legal/matters/') && r.url().endsWith('/evidence') && r.request().method() === 'POST',
+      { timeout: 15_000 },
+    );
+    await page.locator('.details').getByRole('button', { name: /Store .*Immutable Exhibit/i }).click();
+    const uploadEvRes = await uploadEvRespP;
+    assert.ok(uploadEvRes.status() === 200 || uploadEvRes.status() === 201, `Evidence upload failed with ${uploadEvRes.status()}`);
+
+    const redactOpenBtn = page.locator('[data-testid^="redact-exhibit-btn-"]').first();
+    await redactOpenBtn.waitFor({ timeout: 10_000 });
+    const redactTestId = await redactOpenBtn.getAttribute('data-testid');
+    const uploadedEvId = redactTestId?.replace('redact-exhibit-btn-', '') ?? '';
+    assert.ok(uploadedEvId, 'Uploaded exhibit must render a redact-exhibit-btn-<id> control');
+
+    await redactOpenBtn.click();
+    await page.locator(`[data-testid="toggle-visual-redactor-btn-${uploadedEvId}"]`).click();
+    const redactCanvas = page.locator('[data-testid="pdf-redaction-canvas"]');
+    await redactCanvas.waitFor({ timeout: 15_000 });
+    await redactCanvas.locator('img').waitFor({ state: 'visible', timeout: 15_000 });
+    await redactCanvas.scrollIntoViewIfNeeded();
+    const boxBounds = await redactCanvas.boundingBox();
+    assert.ok(boxBounds && boxBounds.width > 40 && boxBounds.height > 40, 'Visual redaction canvas must have measurable bounds');
+    await page.mouse.move(boxBounds.x + boxBounds.width * 0.15, boxBounds.y + boxBounds.height * 0.12);
+    await page.mouse.down();
+    await page.mouse.move(boxBounds.x + boxBounds.width * 0.65, boxBounds.y + boxBounds.height * 0.24, { steps: 6 });
+    await page.mouse.up();
+    assert.equal(await page.locator('[data-testid="pdf-redaction-box"]').count(), 1, 'Mouse drag must create 1 visual blackout box');
+
+    const redactRespP = page.waitForResponse(
+      (r) => r.url().includes(`/evidence/${uploadedEvId}/redact`) && r.request().method() === 'POST',
+      { timeout: 30_000 },
+    );
+    await page.locator(`[data-testid="run-redact-exhibit-btn-${uploadedEvId}"]`).click();
+    assert.equal((await redactRespP).status(), 201, 'Burn-in redaction must succeed with 201');
+    await page.locator('.details').getByText(/Zero-Leak Verified/i).waitFor({ timeout: 10_000 });
+
     await page.locator('[data-testid="evidence-bates-btn"]').click();
     await page.locator('[data-testid="bates-stamp-drawer"]').waitFor({ timeout: 3000 });
+    const batesRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/evidence/bates-stamp') && r.request().method() === 'POST',
+      { timeout: 25_000 },
+    );
+    await page.locator('[data-testid="run-bates-stamp-btn"]').click();
+    assert.equal((await batesRespP).status(), 201, 'Bates stamping must return 201');
+    await page.locator('[data-testid="bates-stamp-result"]').waitFor({ timeout: 5000 });
     await page.locator('[data-testid="evidence-bates-btn"]').click();
+
     await legalSections.getByRole('button', { name: /^Citations/i }).click();
     await page.locator('.details').getByText('Verified Authorities').waitFor({ timeout: 3000 });
 
@@ -1158,6 +1214,34 @@ routines:
     await legalSections.getByRole('button', { name: /^Time Log/i }).click();
     await page.locator('.details').getByText('Log Time Entry').waitFor({ timeout: 3000 });
     await page.locator('[data-testid="costs-outline-section"]').waitFor({ timeout: 3000 });
+
+    const trustSec = page.locator('[data-testid="trust-billing-section"]');
+    await trustSec.waitFor({ timeout: 3000 });
+    await trustSec.getByPlaceholder(/Trust ledger memo/i).fill('Initial E2E client retainer');
+    const trustRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/trust-ledger') && r.request().method() === 'POST',
+    );
+    await trustSec.locator('[data-testid="record-trust-entry-btn"]').click();
+    assert.equal((await trustRespP).status(), 201, 'Trust retainer deposit must succeed');
+    await trustSec.locator('[data-testid="trust-balance-pill"]').getByText(/\$2500\.00/).waitFor({ timeout: 3000 });
+
+    const invRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/invoices') && r.request().method() === 'POST',
+    );
+    await trustSec.locator('[data-testid="generate-invoice-btn"]').click();
+    assert.equal((await invRespP).status(), 201, 'Legal invoice issuance must succeed');
+    await trustSec.getByText(/INV-/).first().waitFor({ timeout: 3000 });
+
+    await legalSections.getByRole('button', { name: /^Guide/i }).click();
+    const accessSec = page.locator('[data-testid="matter-access-section"]');
+    await accessSec.waitFor({ timeout: 5000 });
+    await accessSec.locator('[data-testid="matter-member-email-input"]').fill('associate@firm.test');
+    const memberRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/members') && r.request().method() === 'POST',
+    );
+    await accessSec.locator('[data-testid="matter-member-add-btn"]').click();
+    assert.equal((await memberRespP).status(), 201, 'Granting associate seat must return 201');
+    await accessSec.getByText('associate@firm.test').waitFor({ timeout: 3000 });
 
     // 3. Switch to Self-Rep (SRL) Mode -> SrlOnboardingModal clickwrap -> persistent non-privilege banner
     await page.locator('main.chat').getByRole('radio', { name: /Self-Rep Mode/i }).click();

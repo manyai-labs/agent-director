@@ -34,6 +34,7 @@ import { computeCourtDeadlines, listJurisdictionRulepacks } from './rulepacks.js
 import { analysisRoutes } from './routes-analysis.js';
 import { enrichEvidenceForApi, evidenceRoutes } from './routes-evidence.js';
 import { filingsRoutes } from './routes-filings.js';
+import { firmRoutes } from './routes-firm.js';
 import { litigationRoutes } from './routes-litigation.js';
 import { deployLegalTeam } from './team-deploy.js';
 
@@ -375,6 +376,7 @@ legalApi.post('/deadlines/compute', (c) => handleComputeDeadlines(c));
 // Mount sub-routers with static /matters/import-archive & /filing-checks/* BEFORE /matters/:id
 legalApi.route('/', filingsRoutes);
 legalApi.route('/', litigationRoutes);
+legalApi.route('/', firmRoutes);
 legalApi.route('/', evidenceRoutes);
 legalApi.route('/', analysisRoutes);
 

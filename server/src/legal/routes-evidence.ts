@@ -15,6 +15,13 @@ import type { EvidenceSourceOrigin, MatterEvidence } from '../types.js';
 import { registerUploadedAuthorityPdfText } from './citation-gate.js';
 import { isEmlMimeOrExt, processStoredEmlExhibit, type IngestEmlResult } from './eml-ingest.js';
 import {
+  isOutlookMsgFile,
+  processStoredChatExhibit,
+  processStoredMsgExhibit,
+  type IngestChatResult,
+  type IngestMsgResult,
+} from './msg-chat-ingest.js';
+import {
   loadEvidenceQuarantineReport,
   screenHostileEvidence,
   type EvidenceQuarantineReport,
@@ -115,7 +122,7 @@ function isImageMimeOrExt(mimeType: string, filename: string): boolean {
 }
 
 function isTextMimeOrExt(mimeType: string, filename: string): boolean {
-  return mimeType.toLowerCase().startsWith('text/') || /\.(txt|md|csv|json)$/i.test(filename);
+  return mimeType.toLowerCase().startsWith('text/') || /\.(txt|md|csv|json|xml)$/i.test(filename);
 }
 
 export function mapPdfErrorStatus(err: unknown): 400 | 403 | 404 {
@@ -326,6 +333,7 @@ evidenceRoutes.post('/matters/:id/evidence', async (c) => {
   try {
     const isTextLike = isTextMimeOrExt(mimeType, filename);
     const isEml = isEmlMimeOrExt(mimeType, filename);
+    const isMsg = isOutlookMsgFile(mimeType, filename, bytes);
     const isPdf = isPdfMimeOrExt(mimeType, filename);
     const isImage = isImageMimeOrExt(mimeType, filename);
 
@@ -374,8 +382,45 @@ evidenceRoutes.post('/matters/:id/evidence', async (c) => {
       }
     }
 
+    let msgIngest: IngestMsgResult | null = null;
+    if (isMsg) {
+      try {
+        msgIngest = await processStoredMsgExhibit({
+          userId: user.id,
+          matterId: matter.id,
+          evidence: saved,
+          rawBytes: bytes ?? undefined,
+        });
+        if (msgIngest.bodyPreview) {
+          extractedText = readEvidenceTextSafe(matter.id, msgIngest.evidence) || msgIngest.bodyPreview;
+        }
+      } catch {
+        msgIngest = null;
+      }
+    }
+
+    let chatIngest: IngestChatResult | null = null;
+    if (!isEml && !isMsg && isTextLike && saved.byteSize <= 25 * 1024 * 1024) {
+      const chatRaw =
+        extractedText ??
+        readBoundedPrefixSync(resolveMatterFilePath(matter.id, saved.relPath), 25 * 1024 * 1024);
+      try {
+        chatIngest = await processStoredChatExhibit({
+          userId: user.id,
+          matterId: matter.id,
+          evidence: saved,
+          rawText: chatRaw,
+        });
+        if (chatIngest) {
+          extractedText = readEvidenceTextSafe(matter.id, chatIngest.evidence) || chatRaw;
+        }
+      } catch {
+        chatIngest = null;
+      }
+    }
+
     let ocr: OcrPipelineResult | null = null;
-    if (!isEml && (isPdf || isImage || (isTextLike && !extractedText && saved.byteSize <= 25 * 1024 * 1024))) {
+    if (!isEml && !isMsg && !chatIngest && (isPdf || isImage || (isTextLike && !extractedText && saved.byteSize <= 25 * 1024 * 1024))) {
       const absOriginal = resolveMatterFilePath(matter.id, saved.relPath);
       try {
         ocr = await runExhibitOcrPipeline({
@@ -444,6 +489,30 @@ evidenceRoutes.post('/matters/:id/evidence', async (c) => {
                 ),
                 skippedAttachments: emlIngest.skippedAttachments,
                 ocrTextRelPath: emlIngest.ocrTextRelPath,
+              },
+            }
+          : {}),
+        ...(msgIngest
+          ? {
+              msgIngest: {
+                headers: msgIngest.headers,
+                extractedAttachments: msgIngest.extractedAttachments.map((e) =>
+                  enrichEvidenceForApi(matter.id, e),
+                ),
+                skippedAttachments: msgIngest.skippedAttachments,
+                ocrTextRelPath: msgIngest.ocrTextRelPath,
+              },
+            }
+          : {}),
+        ...(chatIngest
+          ? {
+              chatIngest: {
+                platform: chatIngest.platform,
+                messageCount: chatIngest.messageCount,
+                participants: chatIngest.participants,
+                firstDateIso: chatIngest.firstDateIso,
+                lastDateIso: chatIngest.lastDateIso,
+                ocrTextRelPath: chatIngest.ocrTextRelPath,
               },
             }
           : {}),

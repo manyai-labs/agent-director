@@ -80,6 +80,8 @@ export function ChatView() {
             activeMatterId={activeMatterId}
             workspaceMode={workspaceMode}
             jurisdictions={legalJurisdictions}
+            activeBotProvider={bot.provider}
+            activeBotModel={bot.model}
             onSelectMatter={selectMatter}
             onCreateMatter={() => setCreateMatterOpen(true)}
             onSwitchMode={(mode) => void switchWorkspaceMode(mode)}

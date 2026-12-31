@@ -404,7 +404,7 @@ export function EvidenceTab({
                 </span>
               ) : (
                 <span className="text-[11px] text-[var(--wb-ink-subtle)]">
-                  PDF, DOCX, images, .eml emails — drag &amp; drop
+                  PDF, DOCX, images, .eml/.msg, WhatsApp/SMS — drag &amp; drop
                 </span>
               )}
             </div>

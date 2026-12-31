@@ -22,10 +22,20 @@ export interface MatterBannerProps {
   activeMatterId: string | null;
   workspaceMode: WorkspaceMode;
   jurisdictions?: JurisdictionSummary[];
+  activeBotProvider?: string | null;
+  activeBotModel?: string | null;
   onSelectMatter: (matterId: string | null) => void;
   onCreateMatter: () => void;
   onSwitchMode: (mode: WorkspaceMode) => void;
   onOpenSrlNotice?: () => void;
+}
+
+function parseSmallLocalModelB(modelId: string | null | undefined): number | null {
+  if (!modelId) return null;
+  const m = modelId.match(/(?:^|[:/_-\s])(\d+(?:\.\d+)?)\s*b(?=$|[:/_-\s])/i);
+  if (!m) return null;
+  const b = Number(m[1]);
+  return Number.isFinite(b) && b > 0 ? b : null;
 }
 
 export function MatterBanner({
@@ -33,6 +43,8 @@ export function MatterBanner({
   activeMatterId,
   workspaceMode,
   jurisdictions,
+  activeBotProvider,
+  activeBotModel,
   onSelectMatter,
   onCreateMatter,
   onSwitchMode,
@@ -89,6 +101,13 @@ export function MatterBanner({
       title: 'Standard cloud tier — avoid for confidential client matters',
     };
   }, [activeMatter]);
+
+  const smallLocalModelParams = useMemo(() => {
+    if (activeMatter?.privacyTier !== 'strict_local') return null;
+    if (activeBotProvider && activeBotProvider !== 'custom' && activeBotProvider !== 'ollama') return null;
+    const b = parseSmallLocalModelB(activeBotModel);
+    return b !== null && b < 14 ? b : null;
+  }, [activeMatter?.privacyTier, activeBotProvider, activeBotModel]);
 
   return (
     <div className="shrink-0 z-10">
@@ -238,6 +257,27 @@ export function MatterBanner({
           </div>
         </div>
       </div>
+
+      {/* Small Local Model (<14B) Legal Safety Guardrail Banner */}
+      {smallLocalModelParams !== null && activeBotModel && (
+        <div
+          role="status"
+          data-testid="small-local-model-warning"
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--wb-warn-ink)]/20 bg-[var(--wb-warn-bg)]/80 text-[var(--wb-warn-ink)] text-[11px] leading-snug"
+        >
+          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+            <AlertTriangle size={13} className="shrink-0 mt-0.5 sm:mt-0" />
+            <span>
+              <strong>Small local model active</strong> (<code>{activeBotModel}</code> · ~
+              {smallLocalModelParams}B) on a <code>strict_local</code> matter. Server-side
+              Citation, Redaction &amp; Attestation gates stay enforced, but models under 14B score
+              lower on adversarial legal traps — prefer a <strong>14B+</strong> local model (e.g.{' '}
+              <code>qwen2.5:14b</code>) or <strong>Venice Private ZDR</strong> for high-stakes
+              filings.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Persistent Non-Dismissible SRL Non-Legal-Advice & Non-Privilege Banner */}
       {workspaceMode === 'srl' && (

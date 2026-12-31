@@ -22,6 +22,11 @@ import type {
 } from '../types.js';
 import type { ResolvedModelRoute } from '../runtime/types.js';
 import { SRL_DISCLAIMER_VERSION } from './local-tools.js';
+import {
+  hasMatterPermission,
+  listAccessibleMatterIdsForUser,
+  resolveMatterRole,
+} from './matter-rbac.js';
 
 /**
  * Legal Matter Isolation, Chain-of-Custody, Conflict Check, Privacy Tier & Deemed Undertaking Guard.
@@ -276,7 +281,9 @@ function toMatter(row: any): Matter {
 }
 
 export function getMatter(userId: string, matterId: string): Matter | null {
-  const row = db.prepare('SELECT * FROM matters WHERE id=? AND user_id=?').get(matterId, userId) as any;
+  const role = resolveMatterRole(userId, matterId);
+  if (!role) return null;
+  const row = db.prepare('SELECT * FROM matters WHERE id=?').get(matterId) as any;
   return row ? toMatter(row) : null;
 }
 
@@ -290,10 +297,17 @@ export function getMatterById(matterId: string): Matter | null {
 }
 
 export function listMatters(userId: string, opts: { status?: string } = {}): Matter[] {
+  const ids = listAccessibleMatterIdsForUser(userId);
+  if (!ids.length) return [];
+  const placeholders = ids.map(() => '?').join(',');
   const rows = (
     opts.status
-      ? db.prepare('SELECT * FROM matters WHERE user_id=? AND status=? ORDER BY updated_at DESC').all(userId, opts.status)
-      : db.prepare('SELECT * FROM matters WHERE user_id=? ORDER BY updated_at DESC').all(userId)
+      ? db
+          .prepare(`SELECT * FROM matters WHERE id IN (${placeholders}) AND status=? ORDER BY updated_at DESC`)
+          .all(...ids, opts.status)
+      : db
+          .prepare(`SELECT * FROM matters WHERE id IN (${placeholders}) ORDER BY updated_at DESC`)
+          .all(...ids)
   ) as any[];
   return rows.map(toMatter);
 }
@@ -456,6 +470,9 @@ export function updateMatter(
 }
 
 export function deleteMatter(userId: string, matterId: string): { ok: boolean; error?: string } {
+  if (!hasMatterPermission(userId, matterId, 'delete_matter')) {
+    return { ok: false, error: 'Only Lead Counsel may delete a matter.' };
+  }
   const cur = getMatter(userId, matterId);
   if (!cur) return { ok: false, error: 'Matter not found.' };
   if (cur.legalHold) {
@@ -468,7 +485,7 @@ export function deleteMatter(userId: string, matterId: string): { ok: boolean; e
     });
     return { ok: false, error: 'Cannot delete matter while Legal Hold is active.' };
   }
-  db.prepare('DELETE FROM matters WHERE id=? AND user_id=?').run(matterId, userId);
+  db.prepare('DELETE FROM matters WHERE id=?').run(matterId);
   recordLegalAudit({
     userId,
     matterId,

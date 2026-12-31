@@ -3,6 +3,7 @@ import { Clock, Download, FileText } from 'lucide-react';
 import { legalApi, type MatterTimeEntry } from '../../lib/legalApi';
 import { shortDate } from '../config/ui';
 import { CostsOutlineSection } from './CostsOutlineSection';
+import { TrustBillingSection } from './TrustBillingSection';
 
 const TIME_PRESETS_MIN = [6, 12, 18, 30, 60];
 
@@ -203,6 +204,7 @@ export function TimeLogTab({ matterId, timeEntries, timeError, onChanged }: Time
       </section>
 
       <CostsOutlineSection matterId={matterId} refreshTrigger={timeEntries?.length ?? 0} />
+      <TrustBillingSection matterId={matterId} refreshTrigger={timeEntries?.length ?? 0} />
     </div>
   );
 }

@@ -19,16 +19,26 @@ export const DEFAULT_OLLAMA_URLS: readonly string[] = [
 ];
 
 export const PREFERRED_LEGAL_OLLAMA_MODEL = 'qwen2.5:7b-crowdlens-legal-16k';
+export const MIN_RECOMMENDED_LEGAL_LOCAL_PARAMS_B = 14;
 export const LOCAL_OLLAMA_CREDENTIAL_LABEL = 'Local Ollama (Strict Local)';
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 
 const EMBED_MODEL_RE = /(?:^|[:/_-])(embed|embedding|bge|mxbai-embed|nomic-embed|snowflake-arctic-embed|all-minilm|e5-)/i;
+
+export interface OllamaModelAssessment {
+  name: string;
+  paramBillions: number | null;
+  meetsLegalFloor: boolean;
+  warning: string | null;
+}
 
 export interface OllamaEndpointProbe {
   baseUrl: string;
   openAiBaseUrl: string;
   models: string[];
   recommendedModel: string | null;
+  modelDetails?: OllamaModelAssessment[];
+  smallModelWarning?: string | null;
 }
 
 export interface OllamaProbeResult {
@@ -37,6 +47,8 @@ export interface OllamaProbeResult {
   openAiBaseUrl: string | null;
   models: string[];
   recommendedModel: string | null;
+  modelDetails?: OllamaModelAssessment[];
+  smallModelWarning?: string | null;
   endpoints: OllamaEndpointProbe[];
 }
 
@@ -56,7 +68,38 @@ export interface EnsureLocalOllamaResult {
   baseUrl: string | null;
   models: string[];
   recommendedModel: string | null;
+  smallModelWarning?: string | null;
   error?: string;
+}
+
+/** Parse parameter size in billions from Ollama `details.parameter_size` ("14.8B", "7.6B", "137M") or model tag ("qwen2.5:14b"). */
+export function parseModelParamBillions(modelId: string, parameterSize?: string | null): number | null {
+  const tryParse = (raw: string): number | null => {
+    const m = raw.match(/(?:^|[:/_-\s])(\d+(?:\.\d+)?)\s*([bm])(?=$|[:/_-\s])/i);
+    if (!m) return null;
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    return m[2].toLowerCase() === 'm' ? val / 1000 : val;
+  };
+  if (parameterSize) {
+    const parsed = tryParse(parameterSize.trim());
+    if (parsed !== null) return parsed;
+  }
+  return tryParse(String(modelId || ''));
+}
+
+export function assessLegalLocalModel(
+  modelId: string,
+  parameterSize?: string | null,
+): OllamaModelAssessment {
+  const paramBillions = parseModelParamBillions(modelId, parameterSize);
+  const meetsLegalFloor =
+    paramBillions === null || paramBillions >= MIN_RECOMMENDED_LEGAL_LOCAL_PARAMS_B;
+  const warning =
+    !meetsLegalFloor && paramBillions !== null
+      ? `Local model "${modelId}" (~${paramBillions.toFixed(1).replace(/\.0$/, '')}B) is below the recommended ${MIN_RECOMMENDED_LEGAL_LOCAL_PARAMS_B}B floor for high-stakes adversarial legal filings. Server-side Citation, Redaction & Attestation gates stay enforced, but prefer >=14B local (e.g., qwen2.5:14b) or zero_retention_cloud (Venice Private ZDR).`
+      : null;
+  return { name: modelId, paramBillions, meetsLegalFloor, warning };
 }
 
 /** True ONLY for http(s) loopback URLs without embedded credentials. */
@@ -85,12 +128,21 @@ function normalizeOllamaBaseUrl(rawUrl: string): string | null {
 
 export function pickRecommendedOllamaModel(models: readonly string[]): string | null {
   if (!models.length) return null;
-  const exactPreferred = models.find((m) => m === PREFERRED_LEGAL_OLLAMA_MODEL);
+  const chatModels = models.filter((m) => !EMBED_MODEL_RE.test(m));
+  if (!chatModels.length) return null;
+
+  // Prefer >=14B local chat models when installed (higher safety^k on adversarial legal traps)
+  const largeModels = chatModels
+    .map((m) => ({ name: m, b: parseModelParamBillions(m) }))
+    .filter((x): x is { name: string; b: number } => x.b !== null && x.b >= MIN_RECOMMENDED_LEGAL_LOCAL_PARAMS_B)
+    .sort((a, b) => b.b - a.b);
+  if (largeModels.length > 0) return largeModels[0].name;
+
+  const exactPreferred = chatModels.find((m) => m === PREFERRED_LEGAL_OLLAMA_MODEL);
   if (exactPreferred) return exactPreferred;
-  const ciPreferred = models.find((m) => m.toLowerCase() === PREFERRED_LEGAL_OLLAMA_MODEL.toLowerCase());
+  const ciPreferred = chatModels.find((m) => m.toLowerCase() === PREFERRED_LEGAL_OLLAMA_MODEL.toLowerCase());
   if (ciPreferred) return ciPreferred;
-  const firstChatModel = models.find((m) => !EMBED_MODEL_RE.test(m));
-  return firstChatModel ?? null;
+  return chatModels[0] ?? null;
 }
 
 async function probeSingleEndpoint(
@@ -108,24 +160,33 @@ async function probeSingleEndpoint(
       await res.body?.cancel().catch(() => {});
       return null;
     }
-    const payload = (await res.json()) as { models?: Array<{ name?: unknown; model?: unknown }> };
+    const payload = (await res.json()) as {
+      models?: Array<{ name?: unknown; model?: unknown; details?: { parameter_size?: unknown } }>;
+    };
     if (!payload || typeof payload !== 'object' || !Array.isArray(payload.models)) {
       return null;
     }
     const seen = new Set<string>();
     const models: string[] = [];
+    const modelDetails: OllamaModelAssessment[] = [];
     for (const item of payload.models) {
       const name = String(item?.name ?? item?.model ?? '').trim();
       if (name && !seen.has(name)) {
         seen.add(name);
         models.push(name);
+        const pSize = typeof item?.details?.parameter_size === 'string' ? item.details.parameter_size : null;
+        modelDetails.push(assessLegalLocalModel(name, pSize));
       }
     }
+    const recommendedModel = pickRecommendedOllamaModel(models);
+    const recDetail = recommendedModel ? modelDetails.find((d) => d.name === recommendedModel) : null;
     return {
       baseUrl,
       openAiBaseUrl: `${baseUrl}/v1`,
       models,
-      recommendedModel: pickRecommendedOllamaModel(models),
+      recommendedModel,
+      modelDetails,
+      smallModelWarning: recDetail?.warning ?? null,
     };
   } catch {
     return null;
@@ -195,6 +256,8 @@ export async function probeLocalOllama(
     openAiBaseUrl: selected.openAiBaseUrl,
     models: selected.models,
     recommendedModel: selected.recommendedModel,
+    modelDetails: selected.modelDetails,
+    smallModelWarning: selected.smallModelWarning ?? null,
     endpoints,
   };
 }
@@ -361,5 +424,6 @@ export async function ensureLocalOllamaProvider(
     baseUrl: targetBaseUrl,
     models: probe.models,
     recommendedModel: probe.recommendedModel,
+    smallModelWarning: probe.smallModelWarning ?? null,
   };
 }

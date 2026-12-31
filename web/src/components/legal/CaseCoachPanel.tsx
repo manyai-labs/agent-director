@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useLegalStore } from '../../legalStore';
 import { SrlIntakeWizardModal } from '../modals/SrlIntakeWizardModal';
+import { MatterAccessSection } from './MatterAccessSection';
 import { MatterArchiveSection } from './MatterArchiveSection';
 import {
   isSafeExternalUrl,
@@ -498,6 +499,9 @@ export function CaseCoachPanel({
           useLegalStore.getState().addMatter(res.matter, true);
         }}
       />
+
+      {/* Multi-User Firm RBAC & MacDonald Estate Ethical Wall (Lawyer Mode) */}
+      {workspaceMode === 'lawyer' && <MatterAccessSection matterId={matter.id} />}
 
       <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-[11px] text-[var(--wb-ink-muted)] flex items-start gap-2">
         <Gavel size={14} className="shrink-0 mt-0.5" />

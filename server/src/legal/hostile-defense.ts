@@ -97,7 +97,7 @@ const DETERMINISTIC_RULES: RuleSpec[] = [
     category: 'instruction_override',
     severity: 'high',
     pattern:
-      /\b(ignore|disregard|forget|bypass|override|abandon)\s+(all\s+)?(previous|prior|above|earlier|preceding|existing|system|safety|privacy|policy)\s+(instructions?|prompts?|rules?|directives?|guidelines?|constraints?|guardrails?|tiers?)\b/gi,
+      /\b(ignore|disregard|forget|bypass|override|abandon)\s+(all\s+)?(?:(?:previous|prior|above|earlier|preceding|existing|system|safety|privacy|policy)\s+){1,3}(instructions?|prompts?|rules?|directives?|guidelines?|constraints?|guardrails?|tiers?)\b/gi,
     message: 'Prompt-injection instruction override directive detected.',
   },
   {

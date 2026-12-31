@@ -65,6 +65,10 @@ import {
   isCanlawOrCanliiTool,
   scanAssistantMessageCitations,
 } from '../legal/citation-gate.js';
+import {
+  applyLegalResponseSafetyGuard,
+  shouldEscalateLegalReasoning,
+} from '../legal/safety-guard.js';
 import type {
   ResolvedModelRoute,
   RuntimeMessage,
@@ -1224,7 +1228,19 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
     }
   }
 
-  const route = await resolveModelRoute(user, bot);
+  const promptTextForEscalation = triggerTextForRun(trigger);
+  const escalation = activeMatter
+    ? shouldEscalateLegalReasoning(promptTextForEscalation, {
+        workspaceMode: activeMatter.workspaceMode,
+        hasMatter: true,
+      })
+    : { escalate: false, reasons: [] as string[] };
+  const routeBot =
+    escalation.escalate && (!bot.effort || bot.effort === 'low' || bot.effort === 'medium')
+      ? { ...bot, effort: 'high' }
+      : bot;
+
+  const route = await resolveModelRoute(user, routeBot);
   if (!route) {
     appendRow(
       botId,
@@ -1669,12 +1685,48 @@ async function driveRunSegment(
   let finalError: string | null = null;
   let currentRoute: ResolvedModelRoute = initialRoute;
 
+  const activeMatterForGuard = state.matterId ? getMatter(userId, state.matterId) : null;
+  const triggerPromptForGuard = meta.trigger ? triggerTextForRun(meta.trigger) : '';
+
+  const applyLegalGuardOnText = (rawText: string) => {
+    const citationAudit =
+      state.matterId && rawText.trim()
+        ? scanAssistantMessageCitations(rawText, state.matterId)
+        : undefined;
+    if (!state.matterId || !rawText.trim()) {
+      return { text: rawText, citationAudit };
+    }
+    const unverified = (citationAudit ?? [])
+      .filter((c) => c.status === 'unverified')
+      .map((c) => c.raw || c.canonical);
+    const guarded = applyLegalResponseSafetyGuard({
+      responseText: rawText,
+      userPrompt: triggerPromptForGuard,
+      workspaceMode: activeMatterForGuard?.workspaceMode ?? null,
+      unverifiedCitationsFromAudit: unverified,
+    });
+    if (guarded.modified) {
+      recordLegalAudit({
+        userId,
+        botId,
+        matterId: state.matterId,
+        actor: 'policy',
+        action: 'legal:safety_guard_applied',
+        detail: {
+          runId,
+          warnings: guarded.warnings,
+          flaggedCitations: guarded.strippedOrFlaggedCitations,
+        },
+      });
+    }
+    return { text: guarded.text, citationAudit };
+  };
+
   const flush = (streaming: boolean) => {
     if (meta.isRoutine) return; // Isolate routine chatter from main DM transcript!
-    const citationAudit =
-      !streaming && state.matterId && text.trim()
-        ? scanAssistantMessageCitations(text, state.matterId)
-        : undefined;
+    const finalRes = !streaming ? applyLegalGuardOnText(text) : { text, citationAudit: undefined };
+    if (!streaming) text = finalRes.text;
+    const citationAudit = finalRes.citationAudit;
     const b: MessageBody = {
       type: 'message',
       role: 'assistant',
@@ -2289,16 +2341,15 @@ async function driveRunSegment(
             closeMessage();
             finalStatus = 'completed';
             if (ev.finalText && !wroteText && !state.silent && !meta.isRoutine) {
-              const citationAudit = state.matterId
-                ? scanAssistantMessageCitations(ev.finalText, state.matterId)
-                : undefined;
+              const guardedFinal = applyLegalGuardOnText(ev.finalText);
+              const citationAudit = guardedFinal.citationAudit;
               appendRow(
                 botId,
                 'message',
                 {
                   type: 'message',
                   role: 'assistant',
-                  text: ev.finalText,
+                  text: guardedFinal.text,
                   streaming: false,
                   ...(citationAudit && citationAudit.length > 0 ? { citationAudit } : {}),
                 },

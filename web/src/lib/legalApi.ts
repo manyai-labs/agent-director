@@ -1702,6 +1702,69 @@ export const legalApi = {
     }
     return data as ImportMatterArchiveResult;
   },
+
+  // Trust Retainer Ledger (LSO By-Law 9) & Legal Invoices
+  getTrustLedger(matterId: string): Promise<{ ok: true; ledger: TrustLedgerSummary }> {
+    return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}/trust-ledger`);
+  },
+  recordTrustEntry(
+    matterId: string,
+    payload: {
+      entryType: TrustEntryType;
+      amountCad: number;
+      referenceNumber?: string;
+      payeeOrPayor?: string;
+      description: string;
+      entryDate?: string;
+    },
+  ): Promise<{ ok: true; entry: TrustLedgerEntry; ledger: TrustLedgerSummary }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/trust-ledger`, payload);
+  },
+  listInvoices(matterId: string): Promise<{ ok: true; invoices: MatterInvoice[] }> {
+    return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}/invoices`);
+  },
+  generateInvoice(
+    matterId: string,
+    payload: {
+      hourlyRateCad?: number;
+      hstRate?: number;
+      clientName?: string;
+      counselName?: string;
+      dueDays?: number;
+      applyFromTrust?: boolean;
+      notes?: string;
+      disbursements?: { description: string; amountCad: number; taxable?: boolean }[];
+    },
+  ): Promise<{ ok: true; invoice: MatterInvoice; ledger: TrustLedgerSummary }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/invoices`, payload);
+  },
+  exportInvoiceUrl(matterId: string, invoiceId: string, format: 'pdf' | 'docx' = 'pdf'): string {
+    return `/api/legal/matters/${encodeURIComponent(matterId)}/invoices/${encodeURIComponent(invoiceId)}/export?format=${format}`;
+  },
+
+  // Multi-User Firm RBAC & MacDonald Estate Ethical-Wall Access List
+  listMatterMembers(
+    matterId: string,
+  ): Promise<{ ok: true; myRole: MatterMemberRole; members: MatterMember[] }> {
+    return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}/members`);
+  },
+  upsertMatterMember(
+    matterId: string,
+    payload: {
+      email: string;
+      displayName?: string;
+      role: MatterMemberRole;
+      screenReason?: string;
+    },
+  ): Promise<{ ok: true; member: MatterMember }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/members`, payload);
+  },
+  removeMatterMember(matterId: string, memberId: string): Promise<{ ok: true }> {
+    return apiJson(
+      'DELETE',
+      `/legal/matters/${encodeURIComponent(matterId)}/members/${encodeURIComponent(memberId)}`,
+    );
+  },
 };
 
 export type SrlSituationCategory =
@@ -1839,4 +1902,78 @@ export interface CostsOutlinePack {
   };
   rule57Factors: string[];
   disclaimer: string;
+}
+
+export type TrustEntryType =
+  | 'retainer_deposit'
+  | 'trust_disbursement'
+  | 'trust_to_general_transfer'
+  | 'refund_to_client';
+
+export interface TrustLedgerEntry {
+  id: string;
+  matterId: string;
+  userId: string;
+  entryType: TrustEntryType;
+  amountCents: number;
+  amountCad: number;
+  balanceAfterCents: number;
+  balanceAfterCad: number;
+  referenceNumber: string;
+  payeeOrPayor: string;
+  description: string;
+  entryDate: string;
+  createdAt: number;
+}
+
+export interface TrustLedgerSummary {
+  matterId: string;
+  currentBalanceCents: number;
+  currentBalanceCad: number;
+  totalDepositsCents: number;
+  totalWithdrawalsCents: number;
+  entries: TrustLedgerEntry[];
+}
+
+export interface MatterInvoice {
+  id: string;
+  matterId: string;
+  userId: string;
+  invoiceNumber: string;
+  issueDate: string;
+  dueDate: string;
+  clientName: string;
+  counselName: string;
+  hourlyRateCents: number;
+  feesCents: number;
+  disbursementsCents: number;
+  hstRate: number;
+  hstCents: number;
+  totalCents: number;
+  trustAppliedCents: number;
+  balanceDueCents: number;
+  status: 'draft' | 'issued' | 'paid' | 'void';
+  notes: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type MatterMemberRole =
+  | 'lead_counsel'
+  | 'associate'
+  | 'paralegal'
+  | 'client_viewer'
+  | 'screened_out';
+
+export interface MatterMember {
+  id: string;
+  matterId: string;
+  userId: string | null;
+  email: string;
+  displayName: string;
+  role: MatterMemberRole;
+  screenReason: string;
+  grantedBy: string;
+  createdAt: number;
+  updatedAt: number;
 }
