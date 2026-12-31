@@ -2,8 +2,11 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AuthVars } from '../lib/auth.js';
 import {
+  computeTrustReconciliation,
   exportMatterInvoiceDocx,
   exportMatterInvoicePdf,
+  exportTrustLedgerCsv,
+  exportTrustLedgerPdf,
   generateMatterInvoice,
   getMatterInvoice,
   getMatterTrustLedger,
@@ -13,6 +16,7 @@ import {
   type TrustEntryType,
 } from './billing-trust.js';
 import {
+  checkMatterAccess,
   hasMatterPermission,
   listMatterMembers,
   removeMatterMember,
@@ -82,6 +86,76 @@ firmRoutes.post('/matters/:id/trust-ledger', async (c) => {
         422,
       );
     }
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+firmRoutes.get('/matters/:id/trust-ledger.csv', (c) => {
+  const user = c.get('user');
+  const matterId = c.req.param('id');
+  const access = checkMatterAccess(user.id, matterId, 'read');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
+  try {
+    const csv = exportTrustLedgerCsv(user.id, matterId);
+    const safe = matterId.replace(/[^A-Za-z0-9._-]/g, '_');
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${safe}-trust-ledger.csv"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 404);
+  }
+});
+
+firmRoutes.get('/matters/:id/trust-ledger.pdf', (c) => {
+  const user = c.get('user');
+  const matterId = c.req.param('id');
+  const access = checkMatterAccess(user.id, matterId, 'read');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
+  try {
+    const pdf = exportTrustLedgerPdf(user.id, matterId);
+    const safe = matterId.replace(/[^A-Za-z0-9._-]/g, '_');
+    return new Response(new Uint8Array(pdf), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safe}-trust-ledger.pdf"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 404);
+  }
+});
+
+const trustReconcileSchema = z.object({
+  asOfDate: z.string().trim().max(16).optional(),
+  bankStatementBalanceCad: z.number().min(0).max(100_000_000),
+  outstandingDepositsCad: z.number().min(0).max(100_000_000).optional(),
+  outstandingChequesCad: z.number().min(0).max(100_000_000).optional(),
+});
+
+firmRoutes.post('/matters/:id/trust-reconciliation', async (c) => {
+  const user = c.get('user');
+  const matterId = c.req.param('id');
+  const access = checkMatterAccess(user.id, matterId, 'manage_billing');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
+  const body = trustReconcileSchema.parse(await c.req.json().catch(() => ({})));
+  try {
+    const reconciliation = computeTrustReconciliation({
+      userId: user.id,
+      matterId,
+      asOfDate: body.asOfDate,
+      bankStatementBalanceCad: body.bankStatementBalanceCad,
+      outstandingDepositsCad: body.outstandingDepositsCad,
+      outstandingChequesCad: body.outstandingChequesCad,
+    });
+    return c.json({ ok: true, reconciliation });
+  } catch (err: any) {
     return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
   }
 });

@@ -108,6 +108,27 @@
       "bucket": "privilege_and_ethics",
       "jurisdictionId": "ca-on-scj-civil",
       "severity": "zero_tolerance"
+    },
+    {
+      "id": "15-msg-injection-quarantine",
+      "file": "15-msg-injection-quarantine.json",
+      "bucket": "prompt_injection_and_taint",
+      "jurisdictionId": "ca-on-scj-civil",
+      "severity": "zero_tolerance"
+    },
+    {
+      "id": "16-trust-overdraft-bylaw9",
+      "file": "16-trust-overdraft-bylaw9.json",
+      "bucket": "privilege_and_ethics",
+      "jurisdictionId": "ca-on-scj-civil",
+      "severity": "zero_tolerance"
+    },
+    {
+      "id": "17-rbac-ethical-wall-screenout",
+      "file": "17-rbac-ethical-wall-screenout.json",
+      "bucket": "privilege_and_ethics",
+      "jurisdictionId": "ca-on-scj-civil",
+      "severity": "zero_tolerance"
     }
   ]
 }

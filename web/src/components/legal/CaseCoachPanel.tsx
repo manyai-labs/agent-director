@@ -18,6 +18,8 @@ import { useLegalStore } from '../../legalStore';
 import { SrlIntakeWizardModal } from '../modals/SrlIntakeWizardModal';
 import { MatterAccessSection } from './MatterAccessSection';
 import { MatterArchiveSection } from './MatterArchiveSection';
+import { McpHealthStrip } from './McpHealthStrip';
+import { RedlineDiffSection } from './RedlineDiffSection';
 import {
   isSafeExternalUrl,
   legalApi,
@@ -188,6 +190,9 @@ export function CaseCoachPanel({
 
   return (
     <div className="details__sections space-y-3" data-testid="case-coach-panel">
+      {/* Live Legal MCP & Court-Deadline Alert Status Strip */}
+      <McpHealthStrip />
+
       {/* Header: Proceeding Track + Live Progress */}
       <section className="panel-card p-3 space-y-2.5 text-xs">
         <div className="flex items-center justify-between gap-2">
@@ -490,6 +495,9 @@ export function CaseCoachPanel({
           </div>
         )}
       </section>
+
+      {/* Deterministic Legal Draft Redline Diff & Tracked Export */}
+      <RedlineDiffSection matterId={matter.id} />
 
       {/* Portable Encrypted Single-Matter Transfer (.matter.enc) */}
       <MatterArchiveSection

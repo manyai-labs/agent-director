@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createRoom, roomMembers } from '../agent/rooms.js';
 import { agentCount, UserError } from '../bots.js';
+import { parseMarkdownWithFrontmatter } from '../catalog/markdown.js';
 import {
   attachLegalSkillPacksToBot,
   catalogTemplateVersion,
@@ -77,6 +78,7 @@ export interface DeployLegalTeamOptions {
   includeCanlaw?: boolean;
   includeGraphiti?: boolean;
   createWarRoom?: boolean;
+  syncPrompts?: boolean;
 }
 
 export interface LegalTeamCanlawStatus {
@@ -104,6 +106,7 @@ export interface DeployLegalTeamResult {
   createdBots: Bot[];
   reusedBots: Bot[];
   skillsAttached: number;
+  promptsSynced: number;
   warRoom: LegalTeamWarRoomResult | null;
   canlaw: LegalTeamCanlawStatus;
   graphiti?: LegalTeamCanlawStatus;
@@ -360,6 +363,7 @@ export async function deployLegalTeam(
   const includeGraphiti = opts.includeGraphiti !== false;
   const includeOllama = opts.includeOllama !== false;
   const createWarRoomOpt = opts.createWarRoom !== false;
+  const syncPromptsOpt = opts.syncPrompts === true;
 
   // 1. Seed / refresh built-in legal catalog templates before inspecting headroom
   ensureStarterCatalogSeeded();
@@ -423,6 +427,7 @@ export async function deployLegalTeam(
   const createdBots: Bot[] = [];
   const reusedBots: Bot[] = [];
   let skillsAttached = 0;
+  let promptsSynced = 0;
 
   for (const slug of LEGAL_TEAM_SLUGS) {
     const catRow = catalogRows.get(slug)!;
@@ -434,6 +439,17 @@ export async function deployLegalTeam(
       const botId = String(existing.id);
       if (!existing.source_catalog_slug) {
         db.prepare('UPDATE bots SET source_catalog_slug=?, updated_at=? WHERE id=?').run(slug, now(), botId);
+      }
+      if (syncPromptsOpt) {
+        const parsed = parseMarkdownWithFrontmatter(String(catRow.body ?? ''));
+        const nextInstructions = parsed.body.trim();
+        const nextVer = catalogTemplateVersion(catRow);
+        if (nextInstructions && String(existing.instructions ?? '').trim() !== nextInstructions) {
+          db.prepare(
+            'UPDATE bots SET instructions=?, source_catalog_slug=?, source_catalog_version=?, updated_at=? WHERE id=?',
+          ).run(nextInstructions, slug, nextVer, now(), botId);
+          promptsSynced++;
+        }
       }
       const packSlugs = extractSkillPackSlugs(String(catRow.body ?? ''), slug);
       const attached = attachLegalSkillPacksToBot(botId, packSlugs);
@@ -525,6 +541,7 @@ export async function deployLegalTeam(
       createdBotIds: createdBots.map((b) => b.id),
       reusedBotIds: reusedBots.map((b) => b.id),
       skillsAttached,
+      promptsSynced,
       warRoomId: warRoom?.id ?? null,
       warRoomCreated: warRoom?.created ?? false,
       canlawActive: canlaw.active,
@@ -548,6 +565,7 @@ export async function deployLegalTeam(
     createdBots,
     reusedBots,
     skillsAttached,
+    promptsSynced,
     warRoom,
     canlaw,
     graphiti,

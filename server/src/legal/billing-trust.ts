@@ -15,6 +15,22 @@ import { db, now } from '../db.js';
 import { newId } from '../lib/ids.js';
 import { getMatter, listMatterParties, listMatterTimeEntries, recordLegalAudit } from './matters.js';
 import { getJurisdictionRulepack } from './rulepacks.js';
+import { renderWinAnsiPdf } from './pdf-winansi.js';
+
+export interface JurisdictionTaxDefault {
+  rate: number;
+  label: string;
+}
+
+/** Jurisdiction-aware Canadian/US legal sales tax defaults (overrideable via `hstRate`). */
+export function defaultTaxForJurisdiction(jurisdiction: string): JurisdictionTaxDefault {
+  const j = (jurisdiction || '').toLowerCase();
+  if (j.startsWith('ca-qc')) return { rate: 0.14975, label: 'GST+QST (14.975% QC)' };
+  if (j.startsWith('ca-bc')) return { rate: 0.12, label: 'GST+PST (12% BC)' };
+  if (j.startsWith('ca-ab')) return { rate: 0.05, label: 'GST (5% AB)' };
+  if (j.startsWith('us-')) return { rate: 0, label: 'Tax (0%)' };
+  return { rate: 0.13, label: 'HST (13% ON)' };
+}
 
 export type TrustEntryType =
   | 'retainer_deposit'
@@ -248,7 +264,7 @@ export function recordTrustLedgerEntry(opts: {
       ts,
     );
     return db.prepare('SELECT * FROM matter_trust_ledger WHERE id=?').get(id);
-  })();
+  }).immediate();
 
   recordLegalAudit({
     userId: opts.userId,
@@ -292,10 +308,11 @@ export function generateMatterInvoice(opts: {
   if (!matter) throw new Error('Matter not found.');
 
   const rateCents = Math.max(0, cadToCents(opts.hourlyRateCad ?? 350));
+  const taxDefault = defaultTaxForJurisdiction(matter.jurisdiction);
   const hstRate =
     typeof opts.hstRate === 'number' && Number.isFinite(opts.hstRate)
       ? Math.max(0, Math.min(0.25, opts.hstRate))
-      : 0.13;
+      : taxDefault.rate;
 
   const parties = listMatterParties(opts.userId, matter.id);
   const clientParty = parties.find((p) => /client|applicant|plaintiff|moving/i.test(p.role)) ?? parties[0];
@@ -402,7 +419,7 @@ export function generateMatterInvoice(opts: {
       ts,
     );
     return db.prepare('SELECT * FROM matter_invoices WHERE id=?').get(id);
-  })();
+  }).immediate();
 
   recordLegalAudit({
     userId: opts.userId,
@@ -547,66 +564,149 @@ export function exportMatterInvoicePdf(userId: string, matterId: string, inv: Ma
   const matter = getMatter(userId, matterId);
   const rp = matter ? getJurisdictionRulepack(matter.jurisdiction) : null;
   const rawLines = buildInvoiceLines(inv, matter?.title ?? matterId, rp?.court_name ?? 'Superior Court');
-  const wrapped: string[] = [];
-  for (const line of rawLines) {
-    if (line.length <= 88) {
-      wrapped.push(line);
-      continue;
-    }
-    let rem = line;
-    while (rem.length > 88) {
-      wrapped.push(rem.slice(0, 88));
-      rem = `  ${rem.slice(88)}`;
-    }
-    if (rem) wrapped.push(rem);
-  }
+  return renderWinAnsiPdf(
+    rawLines.map((text, idx) => ({
+      text,
+      bold: idx === 0 || /^(FEES|DISBURSEMENTS|SUMMARY|BALANCE DUE|NOTES)/i.test(text.trim()),
+    })),
+    {
+      baseFont: 'Courier',
+      boldFont: 'Courier-Bold',
+      defaultSize: 9.5,
+      lineHeight: 13.5,
+      maxCharsPerLine: 86,
+      linesPerPage: 48,
+      fallbackTitle: 'STATEMENT OF ACCOUNT',
+    },
+  );
+}
 
-  const perPage = 48;
-  const pages: string[][] = [];
-  for (let i = 0; i < wrapped.length; i += perPage) pages.push(wrapped.slice(i, i + perPage));
-  if (pages.length === 0) pages.push(['STATEMENT OF ACCOUNT']);
+// ---------- LSO By-Law 9 Trust Journal Exports & Monthly 3-Way Trust Reconciliation ----------
 
-  const objects: string[] = [];
-  const addObj = (body: string) => {
-    objects.push(body);
-    return objects.length;
+export interface TrustReconciliationResult {
+  matterId: string;
+  matterTitle: string;
+  asOfDate: string;
+  bookBalanceCents: number;
+  bookBalanceCad: number;
+  bankStatementBalanceCents: number;
+  outstandingDepositsCents: number;
+  outstandingChequesCents: number;
+  adjustedBankBalanceCents: number;
+  clientTrustListingCents: number;
+  varianceBookVsBankCents: number;
+  varianceBookVsClientCents: number;
+  reconciled: boolean;
+  entryCountThroughDate: number;
+  summaryNote: string;
+}
+
+export function computeTrustReconciliation(opts: {
+  userId: string;
+  matterId: string;
+  asOfDate?: string;
+  bankStatementBalanceCad: number;
+  outstandingDepositsCad?: number;
+  outstandingChequesCad?: number;
+}): TrustReconciliationResult {
+  const matter = getMatter(opts.userId, opts.matterId);
+  if (!matter) throw new Error('Matter not found.');
+  const asOfDate = (opts.asOfDate?.trim() || new Date().toISOString().slice(0, 10)).slice(0, 16);
+  const ledger = getMatterTrustLedger(opts.userId, matter.id);
+  const throughEntries = ledger.entries.filter((e) => e.entryDate <= asOfDate);
+  const bookBalanceCents =
+    throughEntries.length > 0 ? throughEntries[throughEntries.length - 1].balanceAfterCents : 0;
+
+  const bankStatementBalanceCents = cadToCents(opts.bankStatementBalanceCad);
+  const outstandingDepositsCents = cadToCents(opts.outstandingDepositsCad ?? 0);
+  const outstandingChequesCents = cadToCents(opts.outstandingChequesCad ?? 0);
+  const adjustedBankBalanceCents =
+    bankStatementBalanceCents + outstandingDepositsCents - outstandingChequesCents;
+  const clientTrustListingCents = bookBalanceCents;
+  const varianceBookVsBankCents = adjustedBankBalanceCents - bookBalanceCents;
+  const varianceBookVsClientCents = clientTrustListingCents - bookBalanceCents;
+  const reconciled = varianceBookVsBankCents === 0 && varianceBookVsClientCents === 0;
+
+  recordLegalAudit({
+    userId: opts.userId,
+    matterId: matter.id,
+    actor: 'user',
+    action: 'legal:trust_reconciliation_computed',
+    detail: { asOfDate, bookBalanceCents, adjustedBankBalanceCents, reconciled },
+  });
+
+  return {
+    matterId: matter.id,
+    matterTitle: matter.title,
+    asOfDate,
+    bookBalanceCents,
+    bookBalanceCad: Number((bookBalanceCents / 100).toFixed(2)),
+    bankStatementBalanceCents,
+    outstandingDepositsCents,
+    outstandingChequesCents,
+    adjustedBankBalanceCents,
+    clientTrustListingCents,
+    varianceBookVsBankCents,
+    varianceBookVsClientCents,
+    reconciled,
+    entryCountThroughDate: throughEntries.length,
+    summaryNote: reconciled
+      ? `LSO By-Law 9 3-Way Trust Reconciliation BALANCED as of ${asOfDate}: Book = Adjusted Bank = Client Listing = ${fmtCents(bookBalanceCents)}.`
+      : `DISCREPANCY DETECTED (${fmtCents(varianceBookVsBankCents)}): Adjusted Bank (${fmtCents(adjustedBankBalanceCents)}) differs from Trust Book (${fmtCents(bookBalanceCents)}). Investigate immediately under By-Law 9.`,
   };
-  const catalogId = addObj('');
-  const pagesId = addObj('');
-  const fontId = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>');
-  const pageIds: number[] = [];
+}
 
-  for (const pLines of pages) {
-    const cmds = ['BT', '/F1 10 Tf', '54 744 Td', '14 TL'];
-    pLines.forEach((l, idx) => {
-      cmds.push(idx === 0 ? `(${pdfEscape(l)}) Tj` : `T* (${pdfEscape(l)}) Tj`);
-    });
-    cmds.push('ET');
-    const stream = cmds.join('\n');
-    const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream`);
-    const pageId = addObj(
-      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`,
+export function exportTrustLedgerCsv(userId: string, matterId: string): string {
+  const ledger = getMatterTrustLedger(userId, matterId);
+  const escCsv = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    'Date,Type,Reference,PayeeOrPayor,Description,AmountCAD,BalanceAfterCAD',
+    ...ledger.entries.map((e) =>
+      [
+        escCsv(e.entryDate),
+        escCsv(e.entryType),
+        escCsv(e.referenceNumber),
+        escCsv(e.payeeOrPayor),
+        escCsv(e.description),
+        (e.entryType === 'retainer_deposit' ? e.amountCad : -e.amountCad).toFixed(2),
+        e.balanceAfterCad.toFixed(2),
+      ].join(','),
+    ),
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+export function exportTrustLedgerPdf(userId: string, matterId: string): Buffer {
+  const matter = getMatter(userId, matterId);
+  if (!matter) throw new Error('Matter not found.');
+  const ledger = getMatterTrustLedger(userId, matter.id);
+  const lines: string[] = [
+    'CLIENT TRUST LEDGER — LSO BY-LAW 9 RECORD',
+    `Matter: ${matter.title}${matter.matterNumber ? ` (${matter.matterNumber})` : ''}`,
+    `Generated: ${new Date().toISOString().slice(0, 10)}`,
+    '--------------------------------------------------------------------------------',
+    `Total Deposits:      ${fmtCents(ledger.totalDepositsCents)}`,
+    `Total Withdrawals:   ${fmtCents(ledger.totalWithdrawalsCents)}`,
+    `CURRENT BALANCE:     ${fmtCents(ledger.currentBalanceCents)}`,
+    '--------------------------------------------------------------------------------',
+    'DATE        TYPE                      AMOUNT         BALANCE       DESCRIPTION',
+  ];
+  for (const e of ledger.entries) {
+    const sign = e.entryType === 'retainer_deposit' ? '+' : '-';
+    lines.push(
+      `${e.entryDate.padEnd(11)} ${e.entryType.padEnd(25)} ${(sign + fmtCents(e.amountCents)).padEnd(14)} ${fmtCents(e.balanceAfterCents).padEnd(13)} ${e.description}`,
     );
-    pageIds.push(pageId);
   }
-
-  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`;
-  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
-
-  const chunks: string[] = ['%PDF-1.4\n'];
-  const offsets: number[] = [0];
-  let byteLen = Buffer.byteLength(chunks[0], 'utf8');
-  for (let i = 0; i < objects.length; i++) {
-    offsets.push(byteLen);
-    const block = `${i + 1} 0 obj\n${objects[i]}\nendobj\n`;
-    chunks.push(block);
-    byteLen += Buffer.byteLength(block, 'utf8');
+  if (ledger.entries.length === 0) {
+    lines.push('  (No trust transactions recorded for this matter.)');
   }
-  const xrefStart = byteLen;
-  chunks.push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
-  for (let i = 1; i <= objects.length; i++) {
-    chunks.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
-  }
-  chunks.push(`trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`);
-  return Buffer.from(chunks.join(''), 'utf8');
+  return renderWinAnsiPdf(lines, {
+    baseFont: 'Courier',
+    boldFont: 'Courier-Bold',
+    defaultSize: 8.5,
+    lineHeight: 13,
+    maxCharsPerLine: 94,
+    linesPerPage: 50,
+    fallbackTitle: 'CLIENT TRUST LEDGER',
+  });
 }

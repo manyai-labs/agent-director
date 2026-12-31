@@ -213,13 +213,20 @@ try {
   }
   fs.chmodSync(destDb, 0o600);
 
-  const verify = new Database(destDb, { readonly: true });
+  // Convert the copied DB out of WAL mode so it is self-contained and never leaves
+  // unencrypted `-wal` / `-shm` sidecar files inside the backup directory.
+  const verify = new Database(destDb);
   try {
+    verify.pragma('journal_mode = DELETE');
     const res = verify.pragma('integrity_check', { simple: true });
     integrity = String(res);
   } finally {
     verify.close();
   }
+  for (const sidecar of [`${destDb}-wal`, `${destDb}-shm`, `${destDb}-journal`]) {
+    try { fs.rmSync(sidecar, { force: true }); } catch { /* ignore */ }
+  }
+  fs.chmodSync(destDb, 0o600);
   if (integrity.toLowerCase() !== 'ok') {
     throw new Error(`Backup failed PRAGMA integrity_check: ${integrity}`);
   }
@@ -289,6 +296,21 @@ try {
     { mode: 0o600 },
   );
   fs.chmodSync(manifestPath, 0o600);
+
+  // Fail-closed encryption invariant: never leave ANY plaintext DB, sidecar, key, or matter file in an encrypted snapshot.
+  if (encryptEnabled) {
+    const assertEncryptedOnly = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          assertEncryptedOnly(full);
+        } else if (entry.name !== 'manifest.json' && !entry.name.endsWith('.enc')) {
+          throw new Error(`Encryption invariant violated: unencrypted file "${path.relative(tmpDir, full)}" found in encrypted snapshot.`);
+        }
+      }
+    };
+    assertEncryptedOnly(tmpDir);
+  }
 
   fs.renameSync(tmpDir, snapDir);
 } catch (err) {

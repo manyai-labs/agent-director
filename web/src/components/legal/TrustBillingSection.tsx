@@ -5,6 +5,7 @@ import {
   type MatterInvoice,
   type TrustEntryType,
   type TrustLedgerSummary,
+  type TrustReconciliationResult,
 } from '../../lib/legalApi';
 
 export interface TrustBillingSectionProps {
@@ -42,6 +43,8 @@ export function TrustBillingSection({ matterId, refreshTrigger = 0 }: TrustBilli
   const [hourlyRate, setHourlyRate] = useState('350');
   const [applyFromTrust, setApplyFromTrust] = useState(true);
   const [issuingInvoice, setIssuingInvoice] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconResult, setReconResult] = useState<TrustReconciliationResult | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -110,6 +113,23 @@ export function TrustBillingSection({ matterId, refreshTrigger = 0 }: TrustBilli
     }
   };
 
+  const handleQuickReconcile = async () => {
+    if (reconciling) return;
+    setReconciling(true);
+    setError(null);
+    try {
+      const bankCad = Number(((ledger?.currentBalanceCents ?? 0) / 100).toFixed(2));
+      const res = await legalApi.computeTrustReconciliation(matterId, {
+        bankStatementBalanceCad: bankCad,
+      });
+      setReconResult(res.reconciliation);
+    } catch (err) {
+      setError((err as Error).message || 'Could not compute By-Law 9 reconciliation.');
+    } finally {
+      setReconciling(false);
+    }
+  };
+
   return (
     <section
       className="space-y-2.5 pt-2 border-t border-[var(--wb-border)]"
@@ -120,10 +140,48 @@ export function TrustBillingSection({ matterId, refreshTrigger = 0 }: TrustBilli
           <Landmark size={12} />
           <span>Trust Retainer (By-Law 9) &amp; Client Invoices</span>
         </span>
-        <span className="wb-pill wb-pill--ok font-mono" data-testid="trust-balance-pill">
-          Trust: {fmtCad(ledger?.currentBalanceCents ?? 0)}
-        </span>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <a
+            href={legalApi.trustLedgerExportUrl(matterId, 'csv')}
+            className="wb-pill no-underline hover:border-[var(--wb-ink)]"
+            title="Download By-Law 9 Trust Journal CSV"
+          >
+            CSV
+          </a>
+          <a
+            href={legalApi.trustLedgerExportUrl(matterId, 'pdf')}
+            className="wb-pill no-underline hover:border-[var(--wb-ink)]"
+            title="Download By-Law 9 Trust Journal PDF"
+          >
+            PDF
+          </a>
+          <button
+            type="button"
+            className="wb-pill cursor-pointer hover:border-[var(--wb-ink)]"
+            disabled={reconciling}
+            onClick={() => void handleQuickReconcile()}
+            data-testid="trust-reconcile-btn"
+          >
+            {reconciling ? 'Checking…' : '3-Way Recon'}
+          </button>
+          <span className="wb-pill wb-pill--ok font-mono" data-testid="trust-balance-pill">
+            Trust: {fmtCad(ledger?.currentBalanceCents ?? 0)}
+          </span>
+        </div>
       </div>
+
+      {reconResult && (
+        <div
+          className={`rounded-md px-2.5 py-1.5 text-[11px] ${
+            reconResult.reconciled
+              ? 'bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)]'
+              : 'bg-[var(--wb-danger-bg)] text-[var(--wb-danger-ink)]'
+          }`}
+          data-testid="trust-reconcile-result"
+        >
+          {reconResult.summaryNote}
+        </div>
+      )}
 
       {error && (
         <div className="cfg-error text-[11px]" role="alert">

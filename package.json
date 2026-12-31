@@ -9,7 +9,9 @@
     "start": "npm run start -w server",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
     "test": "node scripts/run-tests.mjs",
+    "test:live-mcp": "node --env-file-if-exists=.env scripts/test-live-mcp.mjs",
     "backup": "node --env-file-if-exists=.env scripts/backup-bothq.mjs",
+    "restore": "node scripts/restore-bothq.mjs",
     "preflight": "node --env-file-if-exists=.env scripts/deploy-preflight.mjs",
     "eval:legal-agentic": "node --env-file-if-exists=.env scripts/eval-legal-agentic.mjs"
   },

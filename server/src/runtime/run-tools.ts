@@ -313,7 +313,7 @@ export async function runConcreteTool(
   }
 
   if (own) {
-    const r = await own.impl(args ?? {}, ctx);
+    const r = await own.impl(args ?? {}, { ...ctx, matterId: effectiveMatterId });
     return { output: r.output, summary: r.summary, endTurn: r.endTurn, ok: true };
   }
   if (isExtMcp) {

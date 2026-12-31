@@ -19,6 +19,7 @@ import { memoryProviderFor } from './memory/ali-memory.js';
 import { deletePolicy, listPolicies, recordAudit, toLegacyMode, upsertPolicy } from './policy/broker.js';
 import { isSubscriptionOwner } from './providers/registry.js';
 import { activeRunIdForBot, recoverIndeterminateRun, steerActiveRun, enqueueRoutineDryRun } from './runtime/run-engine.js';
+import { checkMatterAccess } from './legal/matter-rbac.js';
 import { getMatter, lookupRunMatterId } from './legal/matters.js';
 import { activateRoutine } from './runtime/dry-run.js';
 import { triggerDirectorSelfHeal } from './runtime/eval-twin.js';
@@ -566,8 +567,12 @@ api.post('/bots/:id/messages', async (c) => {
   const mRes = resolveOwnedMatterId(user.id, rawMatterId);
   if (!mRes.ok) return c.json({ error: mRes.error }, 404);
   const matterId = mRes.matterId;
+  if (matterId) {
+    const access = checkMatterAccess(user.id, matterId, 'write_evidence');
+    if (!access.ok) return c.json({ error: access.error }, access.status);
+  }
   const row = appendRow(b.id, 'message', { type: 'message', role: 'user', text }, { matterId });
-  if (b.kind === 'room') dispatchRoomMessage(b.id, text, enqueue);
+  if (b.kind === 'room') dispatchRoomMessage(b.id, text, enqueue, { matterId });
   else enqueue(b.id, { type: 'user', text, ...(matterId ? { matterId } : {}) });
   return c.json({ row });
 });
@@ -588,6 +593,10 @@ api.post('/bots/:id/steer', async (c) => {
   const mRes = resolveOwnedMatterId(user.id, rawMatterId);
   if (!mRes.ok) return c.json({ error: mRes.error }, 404);
   const matterId = mRes.matterId;
+  if (matterId) {
+    const access = checkMatterAccess(user.id, matterId, 'write_evidence');
+    if (!access.ok) return c.json({ error: access.error }, access.status);
+  }
   const activeRunId = activeRunIdForBot(b.id);
   if (activeRunId) {
     const activeRunMatterId = lookupRunMatterId(activeRunId);

@@ -15,6 +15,9 @@ import type { EvidenceSourceOrigin, MatterEvidence } from '../types.js';
 import { registerUploadedAuthorityPdfText } from './citation-gate.js';
 import { isEmlMimeOrExt, processStoredEmlExhibit, type IngestEmlResult } from './eml-ingest.js';
 import {
+  isAudioVideoMediaFile,
+} from './media-transcribe.js';
+import {
   isOutlookMsgFile,
   processStoredChatExhibit,
   processStoredMsgExhibit,
@@ -36,6 +39,7 @@ import {
   storeOriginalEvidence,
   storeOriginalEvidenceFromStream,
 } from './matters.js';
+import { checkMatterAccess } from './matter-rbac.js';
 import {
   getExhibitOcrStatus,
   runExhibitOcrPipeline,
@@ -194,6 +198,8 @@ evidenceRoutes.get('/matters/:id/evidence', (c) => {
 
 evidenceRoutes.post('/matters/:id/evidence', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
 
@@ -516,6 +522,9 @@ evidenceRoutes.post('/matters/:id/evidence', async (c) => {
               },
             }
           : {}),
+        ...(isAudioVideoMediaFile(mimeType, path.basename(latestSaved.relPath))
+          ? { mediaEligibleForTranscription: true }
+          : {}),
         ...(authorityCitation ? { authorityCitation } : {}),
       },
       201,
@@ -530,6 +539,8 @@ evidenceRoutes.post('/matters/:id/evidence', async (c) => {
 
 evidenceRoutes.post('/matters/:id/evidence/:evidenceId/ocr', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const ev = getMatterEvidence(matter.id, c.req.param('evidenceId'));
@@ -559,6 +570,8 @@ evidenceRoutes.post('/matters/:id/evidence/:evidenceId/ocr', async (c) => {
 
 evidenceRoutes.post('/matters/:id/evidence/:evidenceId/screen', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const ev = getMatterEvidence(matter.id, c.req.param('evidenceId'));
@@ -658,6 +671,8 @@ evidenceRoutes.get('/matters/:id/evidence/:evidenceId/page/:page', async (c) => 
 
 evidenceRoutes.post('/matters/:id/evidence/:evidenceId/redact', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const rawBody = await c.req.json().catch(() => ({}));
@@ -701,6 +716,8 @@ evidenceRoutes.get('/matters/:id/portal-package/preview', (c) => {
 
 evidenceRoutes.post('/matters/:id/portal-package.zip', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'attest_export');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
   const rawBody = await c.req.json().catch(() => ({}));
   const body = portalPackageSchema.parse(rawBody);
   try {

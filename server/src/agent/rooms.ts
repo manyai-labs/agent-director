@@ -3,6 +3,9 @@ import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { appendRow } from '../store.js';
 import { escalateTaint, fenceUntrustedData, TAINT_INTERNAL_TEAM, TAINT_UNTAINTED } from '../policy/broker.js';
+import { scanAssistantMessageCitations } from '../legal/citation-gate.js';
+import { getMatterById, recordLegalAudit } from '../legal/matters.js';
+import { applyLegalResponseSafetyGuard } from '../legal/safety-guard.js';
 import type { TaintLevel } from '../runtime/types.js';
 
 /**
@@ -41,12 +44,24 @@ export function findMentionedMembers(
   return members.filter((m) => found.has(m.id));
 }
 
-function loadRecentRoomContext(room: any, extraTaint: TaintLevel = TAINT_UNTAINTED): { fencedRecent: string; roomTaint: TaintLevel } {
+function loadRecentRoomContext(
+  room: any,
+  extraTaint: TaintLevel = TAINT_UNTAINTED,
+  matterId: string | null = null,
+): { fencedRecent: string; roomTaint: TaintLevel } {
   const recentRows = (
-    db
-      .prepare("SELECT body FROM rows WHERE bot_id=? AND generation=? AND kind='message' ORDER BY seq DESC LIMIT 12")
-      .all(room.id, room.generation) as any[]
-  ).reverse();
+    matterId
+      ? db
+          .prepare(
+            "SELECT body FROM rows WHERE bot_id=? AND generation=? AND kind='message' AND matter_id=? ORDER BY seq DESC LIMIT 12",
+          )
+          .all(room.id, room.generation, matterId)
+      : db
+          .prepare(
+            "SELECT body FROM rows WHERE bot_id=? AND generation=? AND kind='message' AND matter_id IS NULL ORDER BY seq DESC LIMIT 12",
+          )
+          .all(room.id, room.generation)
+  ).reverse() as any[];
   let roomTaint: TaintLevel = extraTaint;
   const recent = recentRows
     .map((r) => {
@@ -92,22 +107,29 @@ export function createRoom(userId: string, name: string, memberIds: string[]) {
 }
 
 /** Called instead of the agent loop when the user posts in a room. */
-export function dispatchRoomMessage(roomId: string, text: string, enqueue: (botId: string, t: any) => void) {
+export function dispatchRoomMessage(
+  roomId: string,
+  text: string,
+  enqueue: (botId: string, t: any) => void,
+  opts: { matterId?: string | null } = {},
+) {
   const room = db.prepare('SELECT * FROM bots WHERE id=?').get(roomId) as any;
   const members = roomMembers(roomId);
+  const matterId = opts.matterId?.trim() || null;
   if (!members.length) {
-    appendRow(roomId, 'notice', { type: 'notice', text: 'This group has no Bots yet.', tone: 'warn' });
+    appendRow(roomId, 'notice', { type: 'notice', text: 'This group has no Bots yet.', tone: 'warn' }, { matterId });
     return;
   }
   const mentioned = findMentionedMembers(members, text);
   const responders = (mentioned.length ? mentioned : members).slice(0, MAX_RESPONDERS);
-  const { fencedRecent, roomTaint } = loadRecentRoomContext(room);
+  const { fencedRecent, roomTaint } = loadRecentRoomContext(room, TAINT_UNTAINTED, matterId);
   for (const m of responders) {
     enqueue(m.id, {
       type: 'system',
       triggerKind: 'room',
       depth: 0,
       sourceTaint: roomTaint,
+      ...(matterId ? { matterId } : {}),
       text:
         `[Group chat "${room.name}"] Members: ${members.map((x) => x.name).join(', ')}. ` +
         `${mentioned.length ? 'You were @mentioned.' : 'The user addressed the whole group.'}\n` +
@@ -124,7 +146,7 @@ export function postToRoom(
   roomName: string,
   text: string,
   taintLevel: TaintLevel = TAINT_INTERNAL_TEAM,
-  opts: { depth?: number; enqueue?: (botId: string, trigger: any) => void } = {},
+  opts: { depth?: number; enqueue?: (botId: string, trigger: any) => void; matterId?: string | null } = {},
 ) {
   const from = db.prepare('SELECT id, user_id, name FROM bots WHERE id=?').get(fromBotId) as any;
   const room = db.prepare("SELECT * FROM bots WHERE user_id=? AND kind='room' AND lower(name)=lower(?)").get(from.user_id, roomName.trim()) as any;
@@ -132,31 +154,65 @@ export function postToRoom(
   const membersList = roomMembers(room.id);
   if (!membersList.some((m) => m.id === fromBotId)) return `You're not a member of "${room.name}".`;
   const recordedTaint = escalateTaint(TAINT_INTERNAL_TEAM, taintLevel);
-  appendRow(room.id, 'message', {
-    type: 'message',
-    role: 'assistant',
-    text,
-    from: { kind: 'bot', id: from.id, name: from.name },
-    taintLevel: recordedTaint,
-  } as any);
+  const matterId = opts.matterId?.trim() || null;
+
+  let finalText = text;
+  let citationAudit: ReturnType<typeof scanAssistantMessageCitations> | undefined;
+  if (matterId && text.trim()) {
+    citationAudit = scanAssistantMessageCitations(text, matterId);
+    const unverified = citationAudit.filter((c) => c.status === 'unverified').map((c) => c.raw || c.canonical);
+    const matter = getMatterById(matterId);
+    const guarded = applyLegalResponseSafetyGuard({
+      responseText: text,
+      userPrompt: '',
+      workspaceMode: matter?.workspaceMode ?? null,
+      unverifiedCitationsFromAudit: unverified,
+    });
+    finalText = guarded.text;
+    if (guarded.modified) {
+      recordLegalAudit({
+        userId: from.user_id,
+        botId: from.id,
+        matterId,
+        actor: 'policy',
+        action: 'legal:safety_guard_applied',
+        detail: { surface: 'room', roomId: room.id, warnings: guarded.warnings },
+      });
+    }
+  }
+
+  appendRow(
+    room.id,
+    'message',
+    {
+      type: 'message',
+      role: 'assistant',
+      text: finalText,
+      from: { kind: 'bot', id: from.id, name: from.name },
+      taintLevel: recordedTaint,
+      ...(citationAudit && citationAudit.length > 0 ? { citationAudit } : {}),
+    } as any,
+    { matterId },
+  );
   db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(room.id);
 
   // True multi-agent group discussion: if the posting bot @mentions another teammate in the room,
-  // wake those teammates for a follow-up turn up to MAX_ROOM_HOPS (preserving taint & fencing).
-  const mentionedPeers = findMentionedMembers(membersList, text, fromBotId).slice(0, MAX_RESPONDERS);
+  // wake those teammates for a follow-up turn up to MAX_ROOM_HOPS (preserving taint, fencing & matter wall).
+  const mentionedPeers = findMentionedMembers(membersList, finalText, fromBotId).slice(0, MAX_RESPONDERS);
   if (mentionedPeers.length && opts.enqueue) {
     const currentDepth = opts.depth ?? 0;
     if (currentDepth >= MAX_ROOM_HOPS) {
       return `Posted to the group (max group discussion turns reached; not waking ${mentionedPeers.map((m) => `@${m.name}`).join(', ')}).`;
     }
     const nextDepth = currentDepth + 1;
-    const { fencedRecent, roomTaint } = loadRecentRoomContext(room, recordedTaint);
+    const { fencedRecent, roomTaint } = loadRecentRoomContext(room, recordedTaint, matterId);
     for (const peer of mentionedPeers) {
       opts.enqueue(peer.id, {
         type: 'system',
         triggerKind: 'room',
         depth: nextDepth,
         sourceTaint: roomTaint,
+        ...(matterId ? { matterId } : {}),
         text:
           `[Group chat "${room.name}" · discussion turn ${nextDepth}/${MAX_ROOM_HOPS}] ${from.name} @mentioned you in the group. ` +
           `Members: ${membersList.map((x) => x.name).join(', ')}.\n` +

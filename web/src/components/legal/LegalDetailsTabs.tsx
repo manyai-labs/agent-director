@@ -17,6 +17,7 @@ import { useStore } from '../../store';
 import { FilingBuilderModal } from '../modals/FilingBuilderModal';
 import { CaseCoachPanel } from './CaseCoachPanel';
 import { CitationsTab } from './CitationsTab';
+import { ClientPortalView } from './ClientPortalView';
 import { DeadlinesTab } from './DeadlinesTab';
 import { EvidenceTab } from './EvidenceTab';
 import { TimeLogTab } from './TimeLogTab';
@@ -54,11 +55,29 @@ export function LegalDetailsTabs({
   const [deadlinesError, setDeadlinesError] = useState<string | null>(null);
   const [timeEntries, setTimeEntries] = useState<MatterTimeEntry[] | null>(null);
   const [timeError, setTimeError] = useState<string | null>(null);
+  const [myRole, setMyRole] = useState<string | null>(null);
 
   const matterId = matter?.id ?? null;
   const activeMatterRef = useRef<string | null>(matterId);
   const loadSeqRef = useRef(0);
   activeMatterRef.current = matterId;
+
+  useEffect(() => {
+    setMyRole(null);
+    if (!matterId) return;
+    let alive = true;
+    legalApi
+      .getMatterDetail(matterId)
+      .then((res) => {
+        if (alive && activeMatterRef.current === matterId) {
+          setMyRole(res.myRole ?? null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [matterId]);
 
   useEffect(() => {
     if (workspaceMode === 'srl' && tab === 'time') {
@@ -206,6 +225,10 @@ export function LegalDetailsTabs({
     );
   }
 
+  if (myRole === 'client_viewer') {
+    return <ClientPortalView matter={matter} />;
+  }
+
   return (
     <div className="space-y-3">
       <div className="px-4 pt-1 flex items-center justify-between gap-2">
@@ -299,6 +322,7 @@ export function LegalDetailsTabs({
       {tab === 'time' && workspaceMode === 'lawyer' && (
         <TimeLogTab
           matterId={matter.id}
+          jurisdiction={matter.jurisdiction}
           timeEntries={timeEntries}
           timeError={timeError}
           onChanged={loadTimeEntries}

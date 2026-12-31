@@ -528,6 +528,49 @@ export async function dispatchLegalFilingAlert(
 }
 
 /**
+ * Send a strictly anonymized court-deadline / limitation-period alert to out-of-band channels.
+ * Never includes client/party names or privileged facts — only matter code, rule reference, due date, and threshold.
+ */
+export async function dispatchLegalDeadlineAlert(
+  opts: {
+    userId: string;
+    matterCode: string;
+    dueDate: string;
+    threshold: '14d' | '7d' | '48h' | '24h' | 'overdue';
+    ruleRef?: string;
+  },
+  urlOpts: NotificationUrlOpts = {},
+): Promise<{ sent: number }> {
+  const channels = db
+    .prepare('SELECT * FROM notification_channels WHERE user_id=? AND enabled=1')
+    .all(opts.userId) as any[];
+  if (!channels.length) return { sent: 0 };
+
+  const safeCode = opts.matterCode.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 32) || 'MATTER';
+  const safeRule = opts.ruleRef ? ` (${opts.ruleRef.replace(/[^A-Za-z0-9._ -]/g, '').slice(0, 40)})` : '';
+  const tag = opts.threshold === 'overdue' ? 'OVERDUE COURT DEADLINE' : `Court Deadline in ${opts.threshold.toUpperCase()}`;
+  const title = `${tag} [${safeCode}] — Due ${opts.dueDate}`;
+  const summary = `Matter ${safeCode}${safeRule} has an open court deadline due ${opts.dueDate} (${opts.threshold}). Open Chief of Staff to verify service/filing status.`;
+
+  const results = await Promise.allSettled(
+    channels.map((ch) =>
+      deliverToChannel(
+        opts.userId,
+        ch,
+        {
+          title,
+          summary,
+          url: env.appUrl,
+        },
+        urlOpts,
+      ),
+    ),
+  );
+  const sent = results.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+  return { sent };
+}
+
+/**
  * Strictly READ-ONLY interactive HTML page for `GET /approve/:token`.
  * NEVER mutates approval state on GET (immune to link prefetchers, email scanners, and CSRF GETs).
  */

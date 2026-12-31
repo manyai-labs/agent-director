@@ -1232,7 +1232,53 @@ routines:
     assert.equal((await invRespP).status(), 201, 'Legal invoice issuance must succeed');
     await trustSec.getByText(/INV-/).first().waitFor({ timeout: 3000 });
 
+    // Phase 6: By-Law 9 3-Way Trust Reconciliation & Deterministic Legal Calculators
+    const reconRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/trust-reconciliation') && r.request().method() === 'POST',
+    );
+    await trustSec.locator('[data-testid="trust-reconcile-btn"]').click();
+    assert.equal((await reconRespP).status(), 200, '3-Way Trust Reconciliation must return 200');
+    await trustSec.locator('[data-testid="trust-reconcile-result"]').getByText(/BALANCED/i).waitFor({ timeout: 3000 });
+
+    const calcSec = page.locator('[data-testid="legal-calculators-section"]');
+    await calcSec.waitFor({ timeout: 3000 });
+    const calcRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/calculators/interest') && r.request().method() === 'POST',
+    );
+    await calcSec.locator('[data-testid="calc-interest-btn"]').click();
+    assert.equal((await calcRespP).status(), 200, 'Statutory CJA interest calculator must return 200');
+    await calcSec.locator('[data-testid="calc-interest-result"]').getByText(/Interest: \$/).waitFor({ timeout: 3000 });
+
     await legalSections.getByRole('button', { name: /^Guide/i }).click();
+    // Phase 6: Live Legal MCP Health Strip & Draft Redline Diff Engine
+    await page.locator('[data-testid="mcp-health-strip"]').waitFor({ timeout: 5000 });
+    const redlineSec = page.locator('[data-testid="redline-diff-section"]');
+    await redlineSec.waitFor({ timeout: 3000 });
+    await redlineSec.locator('[data-testid="toggle-redline-btn"]').click();
+    await redlineSec.locator('[data-testid="redline-original-input"]').fill('Defendant shall pay $50,000 in 30 days.');
+    await redlineSec.locator('[data-testid="redline-revised-input"]').fill('Defendant shall pay $65,000 in 14 days.');
+    const redlineRespP = page.waitForResponse(
+      (r) => r.url().endsWith('/redline') && r.request().method() === 'POST',
+    );
+    await redlineSec.locator('[data-testid="run-redline-btn"]').click();
+    assert.equal((await redlineRespP).status(), 200, 'Redline diff endpoint must return 200');
+    await redlineSec.locator('[data-testid="redline-diff-result"]').getByText(/\+\d+ words/).waitFor({ timeout: 3000 });
+
+    // Mobile 390x844 Legal Workbench Responsive Check (zero horizontal overflow)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForSelector('main.chat', { timeout: 5000 });
+    const overflowPx = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    assert.ok(overflowPx <= 4, `Mobile 390x844 Legal Workbench must not overflow horizontally, got +${overflowPx}px`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('.details').waitFor({ state: 'visible', timeout: 5000 }).catch(async () => {
+      await page.getByRole('button', { name: 'Show details' }).click();
+      await page.locator('.details').waitFor({ state: 'visible', timeout: 5000 });
+    });
+    await page.locator('.details').getByRole('tab', { name: 'Legal' }).click();
+    await legalSections.getByRole('button', { name: /^Guide/i }).click();
+
     const accessSec = page.locator('[data-testid="matter-access-section"]');
     await accessSec.waitFor({ timeout: 5000 });
     await accessSec.locator('[data-testid="matter-member-email-input"]').fill('associate@firm.test');

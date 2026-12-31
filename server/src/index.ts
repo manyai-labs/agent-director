@@ -31,6 +31,7 @@ import { externalMcpApi } from './mcp/external.js';
 import { mcpServersApi } from './mcp/routes.js';
 import { closeStdioMcpServers } from './mcp/stdio-client.js';
 import { legalApi } from './legal/routes.js';
+import { sweepCourtDeadlineAlerts } from './legal/deadline-alerts.js';
 import { catalogApi } from './catalog/routes.js';
 import { initCatalogAutoSync, stopCatalogAutoSync } from './catalog/sync.js';
 import { initEngines } from './engine.js';
@@ -186,6 +187,8 @@ if (compatEnv('NO_SCHEDULER') !== '1') {
   initProactive(enqueue);
   initCatalogAutoSync();
   setInterval(() => sweepOverdueDelegations(), 60_000).unref();
+  setTimeout(() => void sweepCourtDeadlineAlerts().catch(() => {}), 30_000).unref();
+  setInterval(() => void sweepCourtDeadlineAlerts().catch(() => {}), 60 * 60_000).unref();
 } else console.log('[bothq] scheduler disabled (BOTHQ_NO_SCHEDULER=1)');
 const idleHandle = startIdleWatcher({
   isBotBusy,

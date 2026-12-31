@@ -7,7 +7,7 @@ Guide for coding agents working in `/mnt/data/projects/bot-hq` (remote: `manyai-
 ## 1. Architecture Overview
 
 - **Monorepo:** npm workspaces `server/` (Node 22, TypeScript, Hono, `better-sqlite3` FTS5, Vercel AI SDK, Composio, WebSocket, Web Push, MCP client/server) + `web/` (React 18, TypeScript, Vite 8, Tailwind CSS v4, Zustand, `@novnc/novnc`).
-- **Offline Legal Python Helpers (`server/src/legal/*.py`):** `render_court_doc.py` (OOXML `.docx` + Ghostscript PDF/A-2b), `bundle_court_record.py` (Motion Record PDF/A-2b merger + TOC/bookmarks/Poppler volume split), `fill_court_form.py` (AcroForm PDF & `.docx` inspector/filler + PDF/A flattening), `redact_pdf.py` (offline destructive raster blackout PDF redactor + zero-leak `pdftotext` verifier). All `*.py` helpers are copied into `server/dist/legal/` during `npm run build -w server`.
+- **Offline Legal Python Helpers (`server/src/legal/*.py`):** `render_court_doc.py` (OOXML `.docx` + Ghostscript PDF/A-2b), `bundle_court_record.py` (Motion Record PDF/A-2b merger + TOC/bookmarks/Poppler volume split), `fill_court_form.py` (AcroForm PDF & `.docx` inspector/filler + PDF/A flattening), `redact_pdf.py` (offline destructive raster blackout PDF redactor + zero-leak `pdftotext` verifier), `bates_stamp.py` (offline Ghostscript Bates stamper + CSV index + merged PDF/A). All `*.py` helpers are copied into `server/dist/legal/` during `npm run build -w server`.
 - **Jurisdiction Rulepacks (`catalog/legal/rulepacks/*.yaml`):** 10 zero-code-change YAML rulepacks (`ca-on-scj-civil`, `ca-on-scj-family`, `ca-bc-sc`, `ca-ab-kb`, `ca-fc`, `ca-qc-cs`, `ca-criminal`, `ca-on-small-claims`, `ca-on-tribunals`, `us-fed-frcp`) plus 5 legal bots (`catalog/legal/bots/*.md`) and 14 `SKILL.md` playbooks (`catalog/legal/skills/`).
 - **Live Services (local Linux host):** `bothq.service` (`127.0.0.1:8795`), `graphiti-mcp-legal.service` (`127.0.0.1:8000/mcp`), `bothq-backup.timer` (daily 04:00 encrypted/manifested backups), rootless Docker (`unix:///run/user/1000/docker.sock`).
 
@@ -27,7 +27,7 @@ Guide for coding agents working in `/mnt/data/projects/bot-hq` (remote: `manyai-
    - Original uploaded evidence in `data/matters/<id>/evidence/originals/` is written append-only (`0444`) with incremental streaming SHA-256 (`server/src/lib/stream-upload.ts`, max `500 MB` via `MAX_UPLOAD_MB` without `hono/body-limit` RAM buffering).
    - Never export court filings when `verdict === 'block'` or before human attestation (`attestedAt`).
    - Hard-block promoting `opposing_discovery_r30_1`, `crown_disclosure`, or active publication-banned materials into `legal_precedents`, and deterministically scrub PII first.
-   - Never trust any LLM for court deadlines, citation verification, or layout: delegate dates to `computeCourtDeadlines`, citations to `canlaw` MCP + `citation-gate.ts`, and layout to `assembler.ts` + `validator.ts`.
+   - Never trust any LLM for court deadlines, citation verification, statutory interest/support/equalization math, or layout: delegate dates to `computeCourtDeadlines`, citations to `canlaw` MCP + `citation-gate.ts`, financial math to `calculators.ts`, and layout to `assembler.ts` + `validator.ts`.
 5. **Tailscale Serve Port Rule:** Port 443 on this host serves another service (`127.0.0.1:8082`). Expose Chief of Staff only on dedicated port `:8795` (`sudo tailscale serve --bg --https=8795 http://127.0.0.1:8795`).
 
 ---
@@ -51,8 +51,12 @@ npm run preflight -- --mode local --check-live
 # Production dependency audit (expects 0 vulnerabilities)
 npm audit --omit=dev
 
-# Online SQLite + keys + data/matters/ backup with SHA-256 manifest
+# Online SQLite + keys + data/matters/ backup with SHA-256 manifest (+ restore verification)
 npm run backup
+npm run restore -- --backup <snapshot-dir> --dry-run
+
+# Opt-in Live CanLaw stdio + Graphiti loopback MCP smoke check (zero client data)
+npm run test:live-mcp
 
 # Synthetic Canadian Legal Model Eval Harness (defaults to Venice Private ZDR)
 node --env-file-if-exists=.env scripts/eval-legal-models.mjs --trials 3 --no-openai --no-ollama

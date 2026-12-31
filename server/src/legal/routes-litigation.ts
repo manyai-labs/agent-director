@@ -19,6 +19,7 @@ import {
   exportEncryptedMatterArchive,
   importEncryptedMatterArchive,
 } from './matter-archive.js';
+import { checkMatterAccess } from './matter-rbac.js';
 import {
   applySrlGuidedIntake,
   type SrlSituationCategory,
@@ -39,6 +40,8 @@ const batesStampSchema = z.object({
 
 litigationRoutes.post('/matters/:id/evidence/bates-stamp', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
   const rawBody = await c.req.json().catch(() => ({}));
   const body = batesStampSchema.parse(rawBody);
   try {
@@ -142,6 +145,8 @@ litigationRoutes.get('/matters/:id/costs-outline', (c) => {
 
 litigationRoutes.post('/matters/:id/costs-outline', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'manage_billing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const rawBody = await c.req.json().catch(() => ({}));
   const body = costsOutlineSchema.parse(rawBody);
   try {
@@ -159,6 +164,8 @@ litigationRoutes.post('/matters/:id/costs-outline', async (c) => {
 
 litigationRoutes.post('/matters/:id/costs-outline.docx', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'manage_billing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const rawBody = await c.req.json().catch(() => ({}));
   const body = costsOutlineSchema.parse(rawBody);
   try {
@@ -185,6 +192,8 @@ litigationRoutes.post('/matters/:id/costs-outline.docx', async (c) => {
 
 litigationRoutes.post('/matters/:id/costs-outline.pdf', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'manage_billing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const rawBody = await c.req.json().catch(() => ({}));
   const body = costsOutlineSchema.parse(rawBody);
   try {
@@ -249,6 +258,10 @@ litigationRoutes.post('/intake/guided', async (c) => {
   const user = c.get('user');
   const rawBody = await c.req.json().catch(() => ({}));
   const body = srlIntakeSchema.parse(rawBody);
+  if (body.matterId) {
+    const access = checkMatterAccess(user.id, body.matterId, 'write_evidence');
+    if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
+  }
   try {
     const res = await applySrlGuidedIntake({
       userId: user.id,
@@ -283,6 +296,8 @@ const exportArchiveSchema = z.object({
 
 litigationRoutes.post('/matters/:id/export-archive', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'attest_export');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
   const rawBody = await c.req.json().catch(() => ({}));
   const body = exportArchiveSchema.parse(rawBody);
   try {

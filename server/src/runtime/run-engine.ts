@@ -8,31 +8,25 @@ import { batchActions, MULTI_EXECUTE, toolkitInfo } from '../composio.js';
 import { memoryProviderFor } from '../memory/ali-memory.js';
 import {
   checkSpendBudget,
-  DRAFT_ALLOWLIST,
   escalateTaint,
   evaluatePolicy,
   fenceUntrustedData,
   formatFullArgsJson,
   inspectDraftCard,
   outputTaintForTool,
-  type QuarantinedSummary,
   recordAudit,
   TAINT_EXTERNAL_UNTRUSTED,
   TAINT_LOCAL_RATIFIED,
   TAINT_UNTAINTED,
-  upsertPolicy,
-  validateEditedDraftArgs,
 } from '../policy/broker.js';
 import { getUsageLimits } from '../providers/routes.js';
 import { resolveModelRoute } from '../providers/registry.js';
 import { instructionsFor } from '../agent/prompt.js';
-import { buildSkillPreviewDiff, findBotSkill } from '../agent/skills.js';
-import { activityFor, humanizeSlug, toolMap, type ToolCtx } from '../agent/tools.js';
+import { activityFor, toolMap, type ToolCtx } from '../agent/tools.js';
 import { noteCheckinOutcome } from '../proactive.js';
 import type { ActivityKind, MessageBody, ToolCallBody } from '../types.js';
 import { captureAutoKeyframe, reconstructForkState, saveRunSnapshot } from './dvr.js';
 import { writeRunSpool, type SpoolTurn } from './export-spool.js';
-import { PAUSE_SENTINEL_PREFIX } from './subscription-cli.js';
 import { configureRuntimes, runtimeFor } from './runtime-registry.js';
 import { formatQuarantinedSummary, runQuarantinedReaderPrePass } from './quarantined-reader.js';
 import { runRetentionSweepWith } from './retention.js';
@@ -42,17 +36,47 @@ import {
   recordRoutineReliabilityOutcome,
   shouldSimulateInDryRun,
   simulateDryRunToolCall,
-  type SimulatedAction,
 } from './dry-run.js';
 import { settleDelegation, sweepTimedOutDelegations } from './delegations.js';
 import {
   buildConversationMessages,
   buildUnifiedTools,
   clipOutput,
-  describeApprovalSummary,
   runConcreteTool,
 } from './run-tools.js';
-import { dispatchApprovalNotification } from '../notify/out-of-band.js';
+import {
+  activeRunIdForBot,
+  activeRuns,
+  activeRunsById,
+  cancelActiveRun,
+  cancelWaitingRunsForBot,
+  drainRunInbox,
+  emitRunUpdate,
+  enqueueRunInbox,
+  expireBlockingApproval,
+  expireOverdueApprovals,
+  hasBlockingApprovalWaiter,
+  isBotRunActive,
+  noteControlHandback,
+  noteControlTaken,
+  patchToolCallRow,
+  persistCheckpoint,
+  steerActiveRun,
+  triggerTextForRun,
+  withBotLock,
+  withRunCheckpointLock,
+  type ActiveRunState,
+  type McpToolCallResult,
+  type PendingCallRecord,
+  type ResolveApprovalResult,
+  type RunTrigger,
+} from './run-state.js';
+import {
+  createDurableApproval,
+  dispatchMcpToolCallWith,
+  pauseCliSegmentForApproval,
+  resolveApprovalCasWith,
+} from './run-approvals.js';
 import {
   assertPrivacyTierModelRoute,
   assertSrlDisclaimerAcknowledged,
@@ -76,594 +100,39 @@ import type {
   ToolDispatchOutcome,
 } from './types.js';
 
-export { configureRuntimes, formatQuarantinedSummary, recoverStaleRuns, runQuarantinedReaderPrePass, type RecoverIndeterminateResult };
+export {
+  activeRunIdForBot,
+  cancelActiveRun,
+  cancelWaitingRunsForBot,
+  configureRuntimes,
+  createDurableApproval,
+  enqueueRunInbox,
+  expireBlockingApproval,
+  expireOverdueApprovals,
+  formatQuarantinedSummary,
+  hasBlockingApprovalWaiter,
+  isBotRunActive,
+  noteControlHandback,
+  noteControlTaken,
+  pauseCliSegmentForApproval,
+  recoverStaleRuns,
+  runQuarantinedReaderPrePass,
+  steerActiveRun,
+  withBotLock,
+  withRunCheckpointLock,
+  type McpToolCallResult,
+  type RecoverIndeterminateResult,
+  type ResolveApprovalResult,
+  type RunTrigger,
+};
 
-/**
- * Durable RunEngine:
- * - Persists runs, run_steps, run_inbox, run_checkpoints, and isolated routine_runs in SQLite.
- * - Per-bot serial mutex prevents concurrent turns / routines / resumes from clashing.
- * - Executes auto-allowed tools immediately and persists pending approvals to disk across restarts.
- * - Recovers crashed runs fail-closed (`indeterminate_after_crash` for in-flight side effects).
- * - Automatically falls back from subscription CLI (or rate-limited primary) to configured API fallback.
- * - Emits `run_update` SSE events (replacing voice polling) and writes pre-redacted NDJSON run spools.
- */
+const approvalCallbacks = {
+  enqueueRun: (botId: string, trigger: RunTrigger) => enqueueRun(botId, trigger),
+  resumeCheckpointedRun: (runId: string, opts?: { draftEdited?: boolean; denied?: boolean }) =>
+    resumeCheckpointedRun(runId, opts),
+};
 
-export type RunTrigger =
-  | { type: 'user'; text: string; triggerKind?: 'user' | 'voice' | 'room'; quarantinedReader?: boolean; dryRun?: boolean; matterId?: string | null }
-  | {
-      type: 'routine';
-      routineId: string;
-      name: string;
-      prompt: string;
-      isEvent?: boolean;
-      triggerSlug?: string;
-      triggerPayload?: unknown;
-      quarantinedReader?: boolean;
-      quarantinedSummary?: QuarantinedSummary;
-      dryRun?: boolean;
-      matterId?: string | null;
-    }
-  | { type: 'bot'; fromBotId: string; fromName: string; text: string; depth: number; sourceTaint?: TaintLevel; quarantinedReader?: boolean; delegationId?: string; matterId?: string | null }
-  | { type: 'system'; text: string; sourceTaint?: TaintLevel; depth?: number; triggerKind?: 'room' | 'routine'; quarantinedReader?: boolean; matterId?: string | null };
-
-interface PendingCallRecord {
-  callId: string;
-  stepId: string;
-  toolName: string;
-  args: unknown;
-  approvalId: string;
-  rowSeq: number | null;
-  resolved?: boolean;
-  output?: string;
-  status?: 'done' | 'denied' | 'error';
-}
-
-interface ActiveRunState {
-  runId: string;
-  botId: string;
-  userId: string;
-  ctrl: AbortController;
-  startedAt: number;
-  runtimeId?: ResolvedModelRoute['runtimeId'];
-  depth: number;
-  silent: boolean;
-  taintLevel: TaintLevel;
-  stepCounter: number;
-  costUsd: number;
-  costEstimated: boolean;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  toolFailures: number;
-  retries: number;
-  takeControlInterventions: number;
-  draftCardEdits: number;
-  approvalDenials: number;
-  usedSkills: string[];
-  messages: RuntimeMessage[];
-  pendingCalls: PendingCallRecord[];
-  cliSessionId?: string;
-  cliCheckpointCommitted?: boolean;
-  routineRunId?: string | null;
-  routineId?: string | null;
-  routineName?: string | null;
-  isDryRun?: boolean;
-  simulatedActions?: SimulatedAction[];
-  delegationId?: string | null;
-  matterId: string | null;
-}
-
-const DEFAULT_APPROVAL_TTL_MS = 24 * 3600_000;
-const MCP_BLOCKING_APPROVAL_WAIT_MS = 25 * 60_000;
-
-const botLocks = new Map<string, Promise<void>>();
-const runCheckpointLocks = new Map<string, Promise<void>>();
-const activeRuns = new Map<string, ActiveRunState>(); // keyed by botId
-const activeRunsById = new Map<string, ActiveRunState>(); // keyed by runId
-const blockingApprovalWaiters = new Map<string, { botId: string; resolve: (d: 'allow' | 'always' | 'deny' | 'expired') => void }>();
-
-export function isBotRunActive(botId: string): boolean {
-  return botLocks.has(botId) || activeRuns.has(botId);
-}
-
-export function activeRunIdForBot(botId: string): string | null {
-  return activeRuns.get(botId)?.runId ?? null;
-}
-
-/** Per-bot serial execution mutex. */
-export function withBotLock<T>(botId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = botLocks.get(botId) ?? Promise.resolve();
-  const res = prev.then(fn);
-  const next = res.then(() => {}, () => {});
-  botLocks.set(botId, next);
-  next.finally(() => {
-    if (botLocks.get(botId) === next) botLocks.delete(botId);
-  });
-  return res;
-}
-
-/** Per-runId mutex serializing concurrent checkpoint reads/writes on multi-tool approval batches. */
-export function withRunCheckpointLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = runCheckpointLocks.get(runId) ?? Promise.resolve();
-  const res = prev.then(fn);
-  const next = res.then(() => {}, () => {});
-  runCheckpointLocks.set(runId, next);
-  next.finally(() => {
-    if (runCheckpointLocks.get(runId) === next) runCheckpointLocks.delete(runId);
-  });
-  return res;
-}
-
-// ---------- durable run_inbox ----------
-
-export function enqueueRunInbox(
-  runId: string,
-  kind: 'steer' | 'approval_resolved' | 'control_handback' | 'provider_switch' | 'cancel',
-  payload: Record<string, unknown> = {},
-): string {
-  const id = newId('inb');
-  db.prepare('INSERT INTO run_inbox(id,run_id,kind,payload_json,created_at) VALUES (?,?,?,?,?)')
-    .run(id, runId, kind, JSON.stringify(payload), now());
-
-  const active = activeRunsById.get(runId);
-  if (kind === 'cancel' && active) {
-    active.ctrl.abort();
-  }
-  if (kind === 'control_handback' && active) {
-    active.takeControlInterventions++;
-  }
-  return id;
-}
-
-export function steerActiveRun(botId: string, text: string): { steered: boolean; runId?: string } {
-  const active = activeRuns.get(botId);
-  if (!active) return { steered: false };
-  enqueueRunInbox(active.runId, 'steer', { text });
-  appendRow(botId, 'notice', { type: 'notice', text: `Live steer queued: "${text.slice(0, 120)}"`, tone: 'info' });
-  return { steered: true, runId: active.runId };
-}
-
-export function cancelWaitingRunsForBot(botId: string, reason = 'Cancelled by user.') {
-  const ts = now();
-  const pending = db
-    .prepare("SELECT id, row_seq, run_id FROM approvals WHERE bot_id=? AND status='pending'")
-    .all(botId) as { id: string; row_seq: number | null; run_id: string | null }[];
-  const waitingRuns = db
-    .prepare("SELECT id FROM runs WHERE bot_id=? AND status='waiting_approval'")
-    .all(botId) as { id: string }[];
-
-  if (!pending.length && !waitingRuns.length) return;
-
-  db.transaction(() => {
-    for (const ap of pending) {
-      db.prepare("UPDATE approvals SET status='expired', resolved_at=? WHERE id=? AND status='pending'").run(ts, ap.id);
-    }
-    for (const r of waitingRuns) {
-      db.prepare("UPDATE runs SET status='cancelled', error=?, finished_at=? WHERE id=? AND status='waiting_approval'")
-        .run(reason, ts, r.id);
-      db.prepare("UPDATE run_steps SET dispatch_state='denied', result_summary='Cancelled' WHERE run_id=? AND dispatch_state='awaiting_approval'")
-        .run(r.id);
-      db.prepare('DELETE FROM run_checkpoints WHERE run_id=?').run(r.id);
-    }
-  })();
-
-  for (const ap of pending) {
-    setCardStatus(botId, ap.row_seq || null, ap.id, 'expired');
-    expireBlockingApproval(ap.id);
-  }
-  const bot = getBotRow(botId);
-  if (!activeRuns.has(botId)) {
-    setLive(botId, { isRunning: false, activity: null, awaiting: null, startedAt: null });
-  }
-  if (bot?.user_id) {
-    hub.emit(bot.user_id, { type: 'tasks', botId });
-    for (const r of waitingRuns) {
-      hub.emit(bot.user_id, { type: 'run_update', botId, runId: r.id, status: 'cancelled' });
-    }
-  }
-  emitBot(botId);
-}
-
-export function expireOverdueApprovals(): number {
-  const ts = now();
-  const overdue = db
-    .prepare("SELECT id, bot_id, row_seq, run_id FROM approvals WHERE status='pending' AND expires_at IS NOT NULL AND expires_at <= ?")
-    .all(ts) as { id: string; bot_id: string; row_seq: number | null; run_id: string | null }[];
-  if (!overdue.length) return 0;
-
-  const affectedRuns = new Set<string>();
-  const affectedBots = new Set<string>();
-  db.transaction(() => {
-    for (const ap of overdue) {
-      db.prepare("UPDATE approvals SET status='expired', resolved_at=? WHERE id=? AND status='pending'").run(ts, ap.id);
-      if (ap.run_id) affectedRuns.add(ap.run_id);
-      affectedBots.add(ap.bot_id);
-    }
-    for (const runId of affectedRuns) {
-      const stillPending = db
-        .prepare("SELECT COUNT(*) AS n FROM approvals WHERE run_id=? AND status='pending'")
-        .get(runId) as { n: number };
-      if ((stillPending?.n ?? 0) === 0) {
-        db.prepare("UPDATE runs SET status='failed', error='Approval expired.', finished_at=? WHERE id=? AND status='waiting_approval'")
-          .run(ts, runId);
-        db.prepare("UPDATE run_steps SET dispatch_state='denied', result_summary='Expired' WHERE run_id=? AND dispatch_state='awaiting_approval'")
-          .run(runId);
-        db.prepare('DELETE FROM run_checkpoints WHERE run_id=?').run(runId);
-      }
-    }
-  })();
-
-  for (const ap of overdue) {
-    setCardStatus(ap.bot_id, ap.row_seq || null, ap.id, 'expired');
-    expireBlockingApproval(ap.id);
-  }
-  for (const botId of affectedBots) {
-    const stillWaiting = db
-      .prepare("SELECT COUNT(*) AS n FROM approvals WHERE bot_id=? AND status='pending'")
-      .get(botId) as { n: number };
-    if ((stillWaiting?.n ?? 0) === 0 && !activeRuns.has(botId)) {
-      setLive(botId, { isRunning: false, activity: null, awaiting: null, startedAt: null });
-    }
-    const bot = getBotRow(botId);
-    if (bot?.user_id) hub.emit(bot.user_id, { type: 'tasks', botId });
-    emitBot(botId);
-  }
-  return overdue.length;
-}
-
-export function cancelActiveRun(botId: string) {
-  const active = activeRuns.get(botId);
-  if (active) {
-    enqueueRunInbox(active.runId, 'cancel', {});
-    active.ctrl.abort();
-  }
-  cancelWaitingRunsForBot(botId);
-}
-
-export function noteControlTaken(botId: string) {
-  const active = activeRuns.get(botId);
-  if (active) {
-    active.takeControlInterventions++;
-    enqueueRunInbox(active.runId, 'steer', {
-      text: '[System: The user just took manual control of your screen. Pause browser/computer interactions until they hand control back.]',
-    });
-  }
-}
-
-export function noteControlHandback(botId: string, note?: string) {
-  const active = activeRuns.get(botId);
-  if (active) {
-    enqueueRunInbox(active.runId, 'control_handback', {
-      text: note || '[System: The user handed control of your screen back to you. Inspect the current screen state before acting.]',
-    });
-  }
-}
-
-function drainRunInbox(runId: string, step: number): RuntimeMessage[] {
-  const rows = db
-    .prepare('SELECT id, kind, payload_json FROM run_inbox WHERE run_id=? AND consumed_at_step IS NULL ORDER BY created_at ASC')
-    .all(runId) as { id: string; kind: string; payload_json: string }[];
-  if (!rows.length) return [];
-
-  const mark = db.prepare('UPDATE run_inbox SET consumed_at_step=? WHERE id=?');
-  const msgs: RuntimeMessage[] = [];
-  db.transaction(() => {
-    for (const r of rows) {
-      mark.run(step, r.id);
-      let payload: any = {};
-      try { payload = JSON.parse(r.payload_json); } catch { /* ignore */ }
-      if (r.kind === 'steer' && typeof payload.text === 'string' && payload.text.trim()) {
-        msgs.push({ role: 'user', content: `[Live steering note from user while running]\n${payload.text.trim()}` });
-      } else if (r.kind === 'control_handback') {
-        msgs.push({
-          role: 'user',
-          content: String(payload.text ?? '[The user handed control of your screen back to you. Check the current state before acting.]'),
-        });
-      } else if (r.kind === 'cancel') {
-        activeRunsById.get(runId)?.ctrl.abort();
-      }
-    }
-  })();
-  return msgs;
-}
-
-// ---------- helpers ----------
-
-function emitRunUpdate(userId: string, botId: string, runId: string, status: string, summary?: string) {
-  hub.emit(userId, { type: 'run_update', botId, runId, status, ...(summary ? { summary } : {}) } as any);
-}
-
-function setCardStatus(botId: string, rowSeq: number | null, approvalId: string, status: string) {
-  if (rowSeq === null) return;
-  const row = getRow(botId, rowSeq);
-  if (!row || row.body.type !== 'card') return;
-  if (row.body.card === 'approval' && row.body.approvalId === approvalId) {
-    updateRow(botId, rowSeq, { ...row.body, status: status as any });
-  } else if (row.body.card === 'draft' && row.body.approvalId === approvalId) {
-    const draftStatus = status === 'denied' || status === 'expired' ? 'discarded' : 'sent';
-    updateRow(botId, rowSeq, { ...row.body, status: draftStatus });
-  }
-}
-
-function patchToolCallRow(botId: string, rowSeq: number | null, patch: Partial<ToolCallBody>) {
-  if (rowSeq === null) return;
-  const row = getRow(botId, rowSeq);
-  if (row && row.body.type === 'tool-call') updateRow(botId, rowSeq, { ...row.body, ...patch });
-}
-
-function persistCheckpoint(state: ActiveRunState, runtimeId: string) {
-  db.prepare(
-    `INSERT INTO run_checkpoints(run_id,schema_version,runtime_id,cli_session_id,messages_json,pending_calls_json,taint_level,step_count,cost_usd,updated_at)
-     VALUES (?,1,?,?,?,?,?,?,?,?)
-     ON CONFLICT(run_id) DO UPDATE SET
-       runtime_id=excluded.runtime_id,
-       cli_session_id=COALESCE(excluded.cli_session_id, run_checkpoints.cli_session_id),
-       messages_json=excluded.messages_json,
-       pending_calls_json=excluded.pending_calls_json,
-       taint_level=excluded.taint_level,
-       step_count=excluded.step_count,
-       cost_usd=excluded.cost_usd,
-       updated_at=excluded.updated_at`,
-  ).run(
-    state.runId,
-    runtimeId,
-    state.cliSessionId ?? null,
-    JSON.stringify(state.messages),
-    JSON.stringify(state.pendingCalls),
-    state.taintLevel,
-    state.stepCounter,
-    state.costUsd,
-    now(),
-  );
-}
-
-// ---------- tool execution (exact call_id + PolicyBroker + durable run_steps) ----------
-
-/**
- * Create an approval row + chat card (ApprovalCard or safe DraftCard) without blocking.
- * Used by BOTH DirectApiRuntime (parallel batch pause) and SubscriptionCliRuntime (`/mcp/<botId>` pause sentinel).
- */
-export async function createDurableApproval(opts: {
-  userId: string;
-  botId: string;
-  runId: string | null;
-  stepId: string | null;
-  callId: string;
-  toolName: string;
-  args: unknown;
-  rowSeq: number | null;
-  taintLevel: TaintLevel;
-  postCard?: boolean;
-  matterId?: string | null;
-}): Promise<{ approvalId: string; cardSeq: number | null; decision: ReturnType<typeof evaluatePolicy> }> {
-  const decision = evaluatePolicy({
-    userId: opts.userId,
-    botId: opts.botId,
-    toolName: opts.toolName,
-    args: opts.args,
-    taintLevel: opts.taintLevel,
-  });
-
-  const approvalId = newId('apr');
-  const fullArgsJson = formatFullArgsJson(opts.args);
-  const tk = decision.toolkit ? await toolkitInfo(decision.toolkit).catch(() => undefined) : undefined;
-  let diffText: string | null = null;
-  if (decision.key === 'create_skill' || decision.key === 'update_skill') {
-    const a = (opts.args && typeof opts.args === 'object' ? opts.args : {}) as Record<string, unknown>;
-    const callerBot = getBotRow(opts.botId);
-    const targetNameInput = typeof a.target_bot_name === 'string' && a.target_bot_name.trim() ? a.target_bot_name.trim() : null;
-    const canTargetOther = Boolean(callerBot?.is_primary);
-    const targetBot =
-      targetNameInput && canTargetOther
-        ? (db.prepare("SELECT * FROM bots WHERE user_id=? AND lower(name)=lower(?) AND COALESCE(kind,'agent')<>'room'").get(opts.userId, targetNameInput) as any) ?? callerBot
-        : callerBot;
-    const lookupKey = String(a.skill_id ?? a.name ?? '');
-    const existing = decision.key === 'update_skill' && targetBot && lookupKey ? findBotSkill(targetBot.id, lookupKey) : null;
-    const nextBody = String(a.body ?? '');
-    if (nextBody.trim()) {
-      diffText = buildSkillPreviewDiff({
-        action: decision.key === 'create_skill' ? 'create' : 'update',
-        targetBotName: targetBot?.name ?? 'Bot',
-        skillName: String(a.new_name ?? a.name ?? existing?.name ?? 'skill'),
-        previousBody: existing?.body,
-        nextBody,
-        changeNote: typeof a.change_note === 'string' ? a.change_note : undefined,
-      });
-    }
-  }
-
-  let cardSeq: number | null = null;
-
-  if (opts.postCard !== false) {
-    const botName = getBotRow(opts.botId)?.name ?? 'Bot';
-    if (decision.draft) {
-      const card = appendRow(opts.botId, 'card', {
-        type: 'card',
-        card: 'draft',
-        channel: decision.draft.channel,
-        to: decision.draft.to,
-        subject: decision.draft.subject,
-        text: decision.draft.text,
-        approvalId,
-        tool: decision.draft.tool,
-        fullArgsJson,
-        hiddenFields: decision.draft.hasHiddenFields ? decision.draft.hiddenFields : undefined,
-        taintEscalated: decision.taintEscalated,
-        status: 'pending',
-      } as any, { matterId: opts.matterId ?? null });
-      cardSeq = card.seq;
-    } else {
-      const card = appendRow(opts.botId, 'card', {
-        type: 'card',
-        card: 'approval',
-        approvalId,
-        title: `Allow ${botName} to ${decision.title.split(': ')[1] ?? decision.title}?`,
-        detail: describeApprovalSummary(opts.args, decision.asks),
-        tool: decision.key,
-        tools: decision.asks,
-        toolkit: decision.toolkit,
-        toolkitName: tk?.name,
-        logo: tk?.logo,
-        args: opts.args,
-        fullArgsJson,
-        ...(diffText ? { diffText } : {}),
-        category: decision.category,
-        taintEscalated: decision.taintEscalated,
-        reason: decision.reason,
-        status: 'pending',
-      } as any, { matterId: opts.matterId ?? null });
-      cardSeq = card.seq;
-    }
-    db.prepare('UPDATE bots SET unread = unread + 1 WHERE id=?').run(opts.botId);
-  }
-
-  db.prepare(
-    `INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,tools,status,created_at,run_id,step_id,category,full_args_json,diff_text,expires_at,taint_level,matter_id)
-     VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`,
-  ).run(
-    approvalId,
-    opts.botId,
-    cardSeq ?? 0,
-    opts.callId,
-    decision.key,
-    JSON.stringify(decision.asks),
-    now(),
-    opts.runId,
-    opts.stepId,
-    decision.category,
-    fullArgsJson,
-    diffText,
-    now() + DEFAULT_APPROVAL_TTL_MS,
-    opts.taintLevel ?? 0,
-    opts.matterId ?? null,
-  );
-
-  if (opts.rowSeq !== null) patchToolCallRow(opts.botId, opts.rowSeq, { status: 'awaiting-approval' });
-  setLive(opts.botId, {
-    isRunning: false,
-    activity: { kind: 'waiting_for_you', since: now() },
-    awaiting: { reason: decision.asks.length > 1 ? decision.title : humanizeSlug(decision.key), since: now() },
-  });
-  hub.emit(opts.userId, { type: 'tasks', botId: opts.botId });
-  emitBot(opts.botId);
-
-  // Best-effort out-of-band notification dispatch with single-use signed-POST link
-  const botNameForNotify = getBotRow(opts.botId)?.name ?? 'Bot';
-  void dispatchApprovalNotification({
-    userId: opts.userId,
-    botName: botNameForNotify,
-    approvalId,
-    tool: decision.key,
-    detail: describeApprovalSummary(opts.args, decision.asks),
-  }).catch(() => {});
-
-  return { approvalId, cardSeq, decision };
-}
-
-const MCP_DECLINED = 'The user declined this action. Do not retry it. Find another way, or tell the user what you could not do.';
-const MCP_SKIPPED = 'Skipped: the user did not approve this (they sent a new message or did not answer in time). Do not retry unless they ask.';
-
-export function hasBlockingApprovalWaiter(approvalId: string): boolean {
-  return blockingApprovalWaiters.has(approvalId);
-}
-
-export function expireBlockingApproval(approvalId: string): void {
-  const waiter = blockingApprovalWaiters.get(approvalId);
-  if (waiter) {
-    blockingApprovalWaiters.delete(approvalId);
-    waiter.resolve('expired');
-  }
-}
-
-export interface McpToolCallResult {
-  content: { type: 'text'; text: string }[];
-  isError?: boolean;
-}
-
-/** Called by `/mcp/<botId>` when an ephemeral SubscriptionCliRuntime segment hits an `'ask'` policy. */
-export async function pauseCliSegmentForApproval(opts: {
-  runId: string;
-  userId: string;
-  botId: string;
-  toolName: string;
-  args: unknown;
-  callId?: string;
-  runtimeId?: string | null;
-}): Promise<string> {
-  const active = activeRunsById.get(opts.runId);
-  const taintLevel: TaintLevel = active?.taintLevel ?? TAINT_UNTAINTED;
-  const maxRow = db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM run_steps WHERE run_id=?').get(opts.runId) as any;
-  const dbNext = Number(maxRow?.m ?? 0) + 1;
-  const seq = active ? Math.max(active.stepCounter + 1, dbNext) : dbNext;
-  if (active) active.stepCounter = seq;
-  const stepId = newId('stp');
-  const callId = opts.callId || `cli_${seq}`;
-
-  db.prepare(
-    `INSERT INTO run_steps(id,run_id,seq,call_id,tool_name,args_json,dispatch_state,taint_level,created_at)
-     VALUES (?,?,?,?,?,?,'awaiting_approval',?,?)`,
-  ).run(stepId, opts.runId, seq, callId, opts.toolName, formatFullArgsJson(opts.args), taintLevel, now());
-
-  const { approvalId } = await createDurableApproval({
-    userId: opts.userId,
-    botId: opts.botId,
-    runId: opts.runId,
-    stepId,
-    callId,
-    toolName: opts.toolName,
-    args: opts.args,
-    rowSeq: null,
-    taintLevel,
-    matterId: active?.matterId ?? null,
-  });
-
-  if (active) {
-    const rtId: 'claude-sub' | 'codex-sub' =
-      opts.runtimeId === 'codex-sub'
-        ? 'codex-sub'
-        : opts.runtimeId === 'claude-sub'
-          ? 'claude-sub'
-          : active.runtimeId === 'codex-sub'
-            ? 'codex-sub'
-            : 'claude-sub';
-    await withRunCheckpointLock(opts.runId, async () => {
-      const existingCp = db.prepare('SELECT * FROM run_checkpoints WHERE run_id=?').get(opts.runId) as any;
-      if (existingCp) {
-        let existingPending: PendingCallRecord[] = [];
-        let existingMessages: RuntimeMessage[] = [];
-        try { existingPending = JSON.parse(existingCp.pending_calls_json ?? '[]'); } catch { /* empty */ }
-        try { existingMessages = JSON.parse(existingCp.messages_json ?? '[]'); } catch { /* empty */ }
-        const mergedByApproval = new Map(existingPending.map((p) => [p.approvalId, p]));
-        for (const p of active.pendingCalls) {
-          if (!mergedByApproval.has(p.approvalId)) mergedByApproval.set(p.approvalId, p);
-        }
-        mergedByApproval.set(approvalId, { callId, stepId, toolName: opts.toolName, args: opts.args, approvalId, rowSeq: null });
-        active.pendingCalls = [...mergedByApproval.values()];
-        if (existingMessages.length > active.messages.length) {
-          active.messages = existingMessages;
-        }
-      } else {
-        active.pendingCalls.push({ callId, stepId, toolName: opts.toolName, args: opts.args, approvalId, rowSeq: null });
-      }
-      persistCheckpoint(active, rtId);
-      active.cliCheckpointCommitted = true;
-    });
-  }
-  return `${PAUSE_SENTINEL_PREFIX}${approvalId}`;
-}
-
-/**
- * Unified `/mcp/<botId>` tool dispatch routed through RunEngine:
- * - Passes `taintLevel` to PolicyBroker (`evaluatePolicy`)
- * - Checks spend budget (`checkSpendBudget`)
- * - Records `run_steps` ledger entries when linked to an active/known run
- * - Preserves blocking approval waits when called directly without `x-bothq-cli-segment: 1`,
- *   and returns `PAUSE_SENTINEL_PREFIX` immediately when `x-bothq-cli-segment: 1`
- * - Wraps external untrusted outputs with `fenceUntrustedData`
- * - Records outbound signatures (`recordOutboundSignaturesForTool`, including `COMPOSIO_MULTI_EXECUTE_TOOL` and nested payloads)
- */
-export async function dispatchMcpToolCall(
+export function dispatchMcpToolCall(
   botId: string | null,
   rawName: string,
   args: Record<string, unknown>,
@@ -674,261 +143,10 @@ export async function dispatchMcpToolCall(
     callId?: string | null;
   },
 ): Promise<McpToolCallResult> {
-  const mcpText = (t: string, isError = false): McpToolCallResult => ({
-    content: [{ type: 'text', text: t }],
-    ...(isError ? { isError: true } : {}),
-  });
-
-  const bot = botId ? getBotRow(botId) : null;
-  if (!botId || !bot) {
-    return mcpText('The team app has no bot for this agent yet. Ask the user to open the app once, then try again.', true);
-  }
-  if (cliMeta?.runId && cliMeta.runId.startsWith('qr_')) {
-    recordAudit({
-      userId: bot.user_id,
-      botId,
-      runId: cliMeta.runId,
-      actor: 'policy',
-      action: 'quarantined_reader:tool_blocked',
-      detail: { tool: rawName },
-    });
-    return mcpText('Tool execution is strictly forbidden during Quarantined Reader pre-pass.', true);
-  }
-  const userId: string = bot.user_id;
-  const name = [...toolMap.keys()].find((k) => k.toLowerCase() === rawName.toLowerCase()) ?? rawName.toUpperCase();
-
-  const candidateActive = cliMeta?.runId ? activeRunsById.get(cliMeta.runId) : activeRuns.get(botId);
-  const active = candidateActive && candidateActive.botId === botId ? candidateActive : undefined;
-  const runRow = !active && cliMeta?.runId
-    ? (db.prepare('SELECT id, taint_level, steps, cost_usd, input_tokens, output_tokens, cost_estimated, matter_id FROM runs WHERE id=? AND bot_id=?').get(cliMeta.runId, botId) as any)
-    : null;
-  const runIdForLedger = active?.runId ?? (runRow ? String(runRow.id) : null);
-  const matterIdForMcp: string | null = active?.matterId ?? (runRow?.matter_id ? String(runRow.matter_id) : null);
-
-  const taintLevel: TaintLevel = active
-    ? active.taintLevel
-    : runRow
-      ? (Math.max(0, Math.min(3, Number(runRow.taint_level ?? 0))) as TaintLevel)
-      : TAINT_UNTAINTED;
-
-  if (active || runRow) {
-    const budget = checkSpendBudget({
-      userId,
-      botId,
-      runId: runIdForLedger ?? undefined,
-      step: active ? active.stepCounter : Number(runRow?.steps ?? 0),
-      runCostUsd: active ? active.costUsd : Number(runRow?.cost_usd ?? 0),
-      runTokens: active
-        ? active.inputTokens + active.outputTokens
-        : Number(runRow?.input_tokens ?? 0) + Number(runRow?.output_tokens ?? 0),
-      costEstimated: active ? active.costEstimated : Boolean(runRow?.cost_estimated),
-    });
-    if (!budget.allowed) {
-      return mcpText(budget.reason || 'Run budget exceeded.', true);
-    }
-  }
-
-  const pol = evaluatePolicy({ userId, botId, toolName: name, args, taintLevel });
-  const nextSeq = () => {
-    if (active) return ++active.stepCounter;
-    if (!runIdForLedger) return 1;
-    const maxSeq = (db.prepare('SELECT COALESCE(MAX(seq),0) AS m FROM run_steps WHERE run_id=?').get(runIdForLedger) as any)?.m ?? 0;
-    return Number(maxSeq) + 1;
-  };
-
-  if (pol.decision === 'block') {
-    if (runIdForLedger) {
-      const seq = nextSeq();
-      db.prepare(
-        `INSERT INTO run_steps(id,run_id,seq,call_id,tool_name,args_json,result_summary,result_output,dispatch_state,taint_level,duration_ms,created_at)
-         VALUES (?,?,?,?,?,?,'Blocked by policy','Action blocked by policy.','denied',?,0,?)`,
-      ).run(newId('stp'), runIdForLedger, seq, cliMeta?.callId || `mcp_${seq}`, name, formatFullArgsJson(args), taintLevel, now());
-    }
-    if (active) active.approvalDenials++;
-    recordAudit({
-      userId,
-      botId,
-      runId: runIdForLedger,
-      actor: 'policy',
-      action: 'mcp_tool:blocked',
-      detail: { tool: name, taintLevel },
-    });
-    return mcpText(MCP_DECLINED);
-  }
-
-  let execArgs: any = args;
-  let ledgerStepId: string | null = null;
-  let ledgerSeq: number | null = null;
-  let ledgerCallId = cliMeta?.callId || '';
-
-  if (pol.decision === 'ask') {
-    if (cliMeta?.isCliSegment && cliMeta.runId) {
-      const sentinel = await pauseCliSegmentForApproval({
-        runId: cliMeta.runId,
-        userId,
-        botId,
-        toolName: name,
-        args,
-        callId: cliMeta.callId ?? undefined,
-        runtimeId: cliMeta.runtimeId ?? undefined,
-      });
-      return mcpText(sentinel);
-    }
-
-    // Direct `/mcp/<botId>` call without `x-bothq-cli-segment: 1`: keep blocking approval wait!
-    if (runIdForLedger) {
-      ledgerSeq = nextSeq();
-      ledgerStepId = newId('stp');
-      ledgerCallId = ledgerCallId || `mcp_${ledgerSeq}`;
-      db.prepare(
-        `INSERT INTO run_steps(id,run_id,seq,call_id,tool_name,args_json,dispatch_state,taint_level,created_at)
-         VALUES (?,?,?,?,?,?,'awaiting_approval',?,?)`,
-      ).run(ledgerStepId, runIdForLedger, ledgerSeq, ledgerCallId, name, formatFullArgsJson(args), taintLevel, now());
-    } else {
-      ledgerCallId = ledgerCallId || newId('call');
-    }
-
-    const { approvalId } = await createDurableApproval({
-      userId,
-      botId,
-      runId: null,
-      stepId: null,
-      callId: ledgerCallId,
-      toolName: name,
-      args,
-      rowSeq: null,
-      taintLevel,
-      matterId: matterIdForMcp,
-    });
-
-    const decision = await new Promise<'allow' | 'always' | 'deny' | 'expired'>((resolve) => {
-      let timer: NodeJS.Timeout | undefined;
-      const done = (d: 'allow' | 'always' | 'deny' | 'expired') => {
-        if (timer) clearTimeout(timer);
-        blockingApprovalWaiters.delete(approvalId);
-        resolve(d);
-      };
-      blockingApprovalWaiters.set(approvalId, { botId, resolve: done });
-      timer = setTimeout(() => {
-        const ap = db.prepare('SELECT * FROM approvals WHERE id=?').get(approvalId) as any;
-        if (ap?.status === 'pending') {
-          db.prepare("UPDATE approvals SET status='expired', resolved_at=? WHERE id=?").run(now(), approvalId);
-          setCardStatus(botId, ap.row_seq || null, approvalId, 'expired');
-        }
-        done('expired');
-      }, MCP_BLOCKING_APPROVAL_WAIT_MS);
-    });
-
-    if (decision !== 'allow' && decision !== 'always') {
-      if (ledgerStepId) {
-        db.prepare("UPDATE run_steps SET dispatch_state='denied', result_summary=?, result_output=? WHERE id=?")
-          .run(decision === 'deny' ? 'Not allowed' : 'Expired', decision === 'deny' ? MCP_DECLINED : MCP_SKIPPED, ledgerStepId);
-      }
-      if (active && decision === 'deny') active.approvalDenials++;
-      const remPending = db.prepare("SELECT COUNT(*) AS n FROM approvals WHERE bot_id=? AND status='pending'").get(botId) as { n: number };
-      if ((remPending?.n ?? 0) === 0) {
-        setLive(botId, { awaiting: null, ...(active ? { isRunning: true } : { isRunning: false, activity: null }) });
-      }
-      return mcpText(decision === 'deny' ? MCP_DECLINED : MCP_SKIPPED);
-    }
-
-    const remPending = db.prepare("SELECT COUNT(*) AS n FROM approvals WHERE bot_id=? AND status='pending'").get(botId) as { n: number };
-    if ((remPending?.n ?? 0) === 0) {
-      setLive(botId, { awaiting: null });
-    }
-
-    const approvedRow = db.prepare('SELECT edited_args_json FROM approvals WHERE id=?').get(approvalId) as any;
-    if (approvedRow?.edited_args_json) {
-      try { execArgs = JSON.parse(approvedRow.edited_args_json); } catch { /* keep original args */ }
-    }
-  }
-
-  if (runIdForLedger) {
-    if (ledgerStepId) {
-      db.prepare("UPDATE run_steps SET dispatch_state='dispatched', args_json=? WHERE id=?")
-        .run(formatFullArgsJson(execArgs), ledgerStepId);
-    } else {
-      ledgerSeq = nextSeq();
-      ledgerStepId = newId('stp');
-      ledgerCallId = ledgerCallId || `mcp_${ledgerSeq}`;
-      db.prepare(
-        `INSERT INTO run_steps(id,run_id,seq,call_id,tool_name,args_json,dispatch_state,taint_level,created_at)
-         VALUES (?,?,?,?,?,?,'dispatched',?,?)`,
-      ).run(ledgerStepId, runIdForLedger, ledgerSeq, ledgerCallId, name, formatFullArgsJson(execArgs), taintLevel, now());
-    }
-  }
-
-  const ctx: ToolCtx = {
-    userId,
-    botId,
-    runId: runIdForLedger ?? undefined,
-    delegationBatchId: `delb_${runIdForLedger ?? newId('mcp')}_${active?.stepCounter ?? 0}`,
-    enqueueBotMessage: (fromId, toId, txt, d) => {
-      const from = getBotRow(fromId);
-      appendRow(toId, 'message', { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } });
-      void enqueueRun(toId, { type: 'bot', fromBotId: fromId, fromName: from.name, text: txt, depth: d, sourceTaint: taintLevel });
-    },
-    enqueueRoomTrigger: (toId, trig) => {
-      void enqueueRun(toId, trig);
-    },
-    enqueueDelegation: (toId, trig) => {
-      void enqueueRun(toId, trig);
-    },
-    depth: active?.depth ?? 0,
-    taintLevel,
-  };
-
-  const t0 = Date.now();
-  try {
-    const r = await runConcreteTool(ctx, name, execArgs, { matterId: matterIdForMcp });
-    const durationMs = Date.now() - t0;
-    const outTaint = outputTaintForTool(name);
-    if (matterIdForMcp && r.ok && isCanlawOrCanliiTool(name)) {
-      try {
-        captureCanliiToolOutput({
-          matterId: matterIdForMcp,
-          runId: runIdForLedger,
-          stepId: ledgerStepId,
-          toolName: name,
-          args: execArgs,
-          rawOutput: r.output,
-        });
-      } catch { /* non-fatal capture */ }
-    }
-    if (active) {
-      active.taintLevel = escalateTaint(active.taintLevel, outTaint);
-      if (!r.ok) active.toolFailures++;
-      if (r.endTurn) active.silent = true;
-    } else if (runIdForLedger && outTaint > taintLevel) {
-      db.prepare('UPDATE runs SET taint_level = MAX(taint_level, ?) WHERE id=?').run(outTaint, runIdForLedger);
-    }
-
-    const cumulativeTaint = active ? active.taintLevel : escalateTaint(taintLevel, outTaint);
-    if (ledgerStepId) {
-      db.prepare("UPDATE run_steps SET dispatch_state=?, result_summary=?, result_output=?, taint_level=?, duration_ms=? WHERE id=?")
-        .run(r.ok ? 'completed' : 'error', r.summary ?? null, clipOutput(r.output), cumulativeTaint, durationMs, ledgerStepId);
-    }
-    const safeOutput = outTaint >= TAINT_EXTERNAL_UNTRUSTED ? fenceUntrustedData(name, r.output) : r.output;
-    return mcpText(safeOutput);
-  } catch (e: any) {
-    const durationMs = Date.now() - t0;
-    const msg = String(e?.message ?? e);
-    if (active) active.toolFailures++;
-    if (ledgerStepId) {
-      db.prepare("UPDATE run_steps SET dispatch_state='error', result_summary=?, result_output=?, duration_ms=? WHERE id=?")
-        .run(msg.slice(0, 200), clipOutput(msg), durationMs, ledgerStepId);
-    }
-    return mcpText(`Tool error: ${msg}`, true);
-  }
+  return dispatchMcpToolCallWith(approvalCallbacks, botId, rawName, args, cliMeta);
 }
 
-// ---------- atomic CAS approval resolution ----------
-
-export type ResolveApprovalResult =
-  | { ok: true; status: string; resumed: boolean }
-  | { ok: false; status: number; error: string };
-
-export async function resolveApprovalCas(
+export function resolveApprovalCas(
   userId: string,
   approvalId: string,
   decision: 'allow' | 'always' | 'deny',
@@ -937,228 +155,7 @@ export async function resolveApprovalCas(
     editedDraft?: { to?: string; subject?: string; text?: string; stripHiddenFields?: boolean };
   } = {},
 ): Promise<ResolveApprovalResult> {
-  const ap = db
-    .prepare('SELECT a.*, b.user_id FROM approvals a JOIN bots b ON b.id=a.bot_id WHERE a.id=?')
-    .get(approvalId) as any;
-  if (!ap || ap.user_id !== userId) return { ok: false, status: 404, error: 'Approval not found.' };
-
-  let listed: string[] = [];
-  try {
-    listed = (JSON.parse(ap.tools ?? '[]') as unknown[]).filter((t): t is string => typeof t === 'string');
-  } catch { /* empty */ }
-
-  let editedArgsJson: string | null = null;
-  let finalArgs: any = undefined;
-  let wasDraftEdited = false;
-
-  if (ap.full_args_json) {
-    try { finalArgs = JSON.parse(ap.full_args_json); } catch { /* ignore */ }
-  }
-
-  const upperTool = String(ap.tool ?? '').trim().toUpperCase();
-  const shouldValidateDraft =
-    decision !== 'deny' &&
-    (Boolean(opts.editedDraft) || (DRAFT_ALLOWLIST.has(upperTool) && finalArgs !== undefined));
-  if (shouldValidateDraft) {
-    const check = validateEditedDraftArgs(ap.tool, finalArgs, opts.editedDraft ?? {});
-    if (!check.ok) return { ok: false, status: 400, error: check.error };
-    finalArgs = check.args;
-    wasDraftEdited = check.wasEdited;
-    if (opts.editedDraft || wasDraftEdited) {
-      editedArgsJson = JSON.stringify(finalArgs);
-    }
-  }
-
-  const nextStatus = decision === 'deny' ? 'denied' : decision === 'always' && listed.length ? 'always' : 'allowed';
-
-  // Atomic Compare-And-Swap: duplicate clicks, concurrent requests, or expired approvals get 409 Conflict!
-  const tsNow = now();
-  const updated = db
-    .prepare("UPDATE approvals SET status=?, edited_args_json=COALESCE(?, edited_args_json), resolved_at=? WHERE id=? AND status='pending' AND (expires_at IS NULL OR expires_at > ?) RETURNING *")
-    .get(nextStatus, editedArgsJson, tsNow, approvalId, tsNow) as any;
-
-  if (!updated) {
-    if (ap.status === 'pending' && ap.expires_at && ap.expires_at <= tsNow) {
-      expireOverdueApprovals();
-    }
-    return { ok: false, status: 409, error: 'Approval already resolved or expired.' };
-  }
-
-  if (nextStatus === 'always') {
-    for (const tool of listed) {
-      upsertPolicy(userId, tool, 'allow', { botId: opts.botScoped ? ap.bot_id : null });
-    }
-  }
-
-  setCardStatus(ap.bot_id, ap.row_seq || null, approvalId, nextStatus);
-  recordAudit({
-    userId,
-    botId: ap.bot_id,
-    runId: ap.run_id ?? null,
-    actor: 'user',
-    action: `approval:${nextStatus}`,
-    detail: { approvalId, tool: ap.tool, edited: wasDraftEdited },
-  });
-  hub.emit(userId, { type: 'tasks', botId: ap.bot_id });
-  emitBot(ap.bot_id);
-
-  // Wake blocking direct `/mcp/<botId>` waiter when not bound to a checkpointed run
-  if (!ap.run_id) {
-    const waiter = blockingApprovalWaiters.get(approvalId);
-    if (waiter) {
-      blockingApprovalWaiters.delete(approvalId);
-      waiter.resolve(decision);
-    }
-    return { ok: true, status: nextStatus, resumed: false };
-  }
-
-  // If linked to a durable Phase 2 checkpointed run, serialize checkpoint reads/writes per-runId
-  // and invoke `resumeCheckpointedRun` outside both `withRunCheckpointLock` and `withBotLock`!
-  const prep = await withRunCheckpointLock(ap.run_id, async () => {
-    const cp = db.prepare('SELECT * FROM run_checkpoints WHERE run_id=?').get(ap.run_id) as any;
-    if (!cp) return null;
-    let pendingCalls: PendingCallRecord[] = [];
-    try { pendingCalls = JSON.parse(cp.pending_calls_json ?? '[]'); } catch { /* empty */ }
-    const target = pendingCalls.find((p) => p.approvalId === approvalId);
-    if (!target) return null;
-
-    const execArgs = finalArgs !== undefined ? finalArgs : target.args;
-    if (decision !== 'deny' && target.stepId) {
-      // Commit 'dispatched' BEFORE invoking external side-effecting tool!
-      db.prepare("UPDATE run_steps SET dispatch_state='dispatched', args_json=? WHERE id=?")
-        .run(formatFullArgsJson(execArgs), target.stepId);
-    }
-    return { target, execArgs };
-  });
-
-  if (!prep) {
-    return { ok: true, status: nextStatus, resumed: false };
-  }
-
-  let resolvedStatus: 'done' | 'denied' | 'error' = 'done';
-  let resolvedOutput = '';
-
-  if (decision === 'deny') {
-    resolvedStatus = 'denied';
-    resolvedOutput = 'The user declined this action. Do not retry it.';
-    if (prep.target.stepId) {
-      db.prepare("UPDATE run_steps SET dispatch_state='denied', result_summary='Not allowed', result_output=? WHERE id=?")
-        .run(resolvedOutput, prep.target.stepId);
-    }
-    patchToolCallRow(ap.bot_id, prep.target.rowSeq, { status: 'denied', summary: 'Not allowed' });
-  } else {
-    patchToolCallRow(ap.bot_id, prep.target.rowSeq, { status: 'running' });
-    const t0 = Date.now();
-    try {
-      const apTaint = (Number(ap.taint_level ?? 0) as TaintLevel) || TAINT_UNTAINTED;
-      const apMatterId: string | null = ap.matter_id ? String(ap.matter_id) : null;
-      const ctx: ToolCtx = {
-        userId,
-        botId: ap.bot_id,
-        enqueueBotMessage: (fromId, toId, txt, d) => {
-          const from = getBotRow(fromId);
-          appendRow(
-            toId,
-            'message',
-            { type: 'message', role: 'user', text: txt, from: { kind: 'bot', id: fromId, name: from.name } },
-            { matterId: apMatterId },
-          );
-          void enqueueRun(toId, {
-            type: 'bot',
-            fromBotId: fromId,
-            fromName: from.name,
-            text: txt,
-            depth: d,
-            sourceTaint: apTaint,
-            ...(apMatterId ? { matterId: apMatterId } : {}),
-          });
-        },
-        enqueueRoomTrigger: (toId, trig) => {
-          void enqueueRun(toId, apMatterId ? { ...trig, matterId: apMatterId } : trig);
-        },
-        enqueueDelegation: (toId, trig) => {
-          void enqueueRun(toId, apMatterId ? { ...trig, matterId: apMatterId } : trig);
-        },
-        runId: ap.run_id ?? undefined,
-        delegationBatchId: `delb_${ap.run_id ?? ap.id}`,
-        depth: 0,
-        taintLevel: apTaint,
-      };
-      const res = await runConcreteTool(ctx, prep.target.toolName, prep.execArgs, { matterId: apMatterId });
-      const durationMs = Date.now() - t0;
-      if (apMatterId && res.ok && isCanlawOrCanliiTool(prep.target.toolName)) {
-        try {
-          captureCanliiToolOutput({
-            matterId: apMatterId,
-            runId: ap.run_id ?? null,
-            stepId: prep.target.stepId ?? null,
-            toolName: prep.target.toolName,
-            args: prep.execArgs,
-            rawOutput: res.output,
-          });
-        } catch { /* non-fatal capture */ }
-      }
-      resolvedStatus = res.ok ? 'done' : 'error';
-      resolvedOutput = res.output;
-      if (prep.target.stepId) {
-        db.prepare("UPDATE run_steps SET dispatch_state=?, result_summary=?, result_output=?, duration_ms=? WHERE id=?")
-          .run(res.ok ? 'completed' : 'error', res.summary ?? null, clipOutput(res.output), durationMs, prep.target.stepId);
-      }
-      patchToolCallRow(ap.bot_id, prep.target.rowSeq, { status: res.ok ? 'done' : 'error', summary: res.summary });
-    } catch (e: any) {
-      const msg = String(e?.message ?? e);
-      resolvedStatus = 'error';
-      resolvedOutput = `Tool error: ${msg}`;
-      if (prep.target.stepId) {
-        db.prepare("UPDATE run_steps SET dispatch_state='error', result_summary=?, result_output=?, duration_ms=? WHERE id=?")
-          .run(msg.slice(0, 200), clipOutput(resolvedOutput), Date.now() - t0, prep.target.stepId);
-      }
-      patchToolCallRow(ap.bot_id, prep.target.rowSeq, { status: 'error', summary: msg.slice(0, 200) });
-    }
-  }
-
-  const commit = await withRunCheckpointLock(ap.run_id, async () => {
-    const cp = db.prepare('SELECT * FROM run_checkpoints WHERE run_id=?').get(ap.run_id) as any;
-    if (!cp) return { allDone: false, anyDenied: false };
-
-    let pendingCalls: PendingCallRecord[] = [];
-    let messages: RuntimeMessage[] = [];
-    try { pendingCalls = JSON.parse(cp.pending_calls_json ?? '[]'); } catch { /* empty */ }
-    try { messages = JSON.parse(cp.messages_json ?? '[]'); } catch { /* empty */ }
-
-    const target = pendingCalls.find((p) => p.approvalId === approvalId);
-    if (!target) return { allDone: false, anyDenied: false };
-
-    target.resolved = true;
-    target.status = resolvedStatus;
-    target.output = resolvedOutput;
-
-    const outTaint = outputTaintForTool(target.toolName);
-    const content = outTaint >= TAINT_EXTERNAL_UNTRUSTED
-      ? fenceUntrustedData(target.toolName, resolvedOutput)
-      : resolvedOutput;
-    messages.push({ role: 'tool', toolCallId: target.callId, toolName: target.toolName, content });
-
-    const allDone = pendingCalls.every((p) => p.resolved);
-    const nextTaint = escalateTaint((cp.taint_level ?? 0) as TaintLevel, decision === 'deny' ? 0 : outTaint);
-    if (target.stepId && decision !== 'deny') {
-      db.prepare('UPDATE run_steps SET taint_level=MAX(COALESCE(taint_level,0), ?) WHERE id=?')
-        .run(nextTaint, target.stepId);
-    }
-    db.prepare('UPDATE runs SET taint_level=MAX(COALESCE(taint_level,0), ?) WHERE id=?').run(nextTaint, ap.run_id);
-    db.prepare('UPDATE run_checkpoints SET messages_json=?, pending_calls_json=?, taint_level=?, updated_at=? WHERE run_id=?')
-      .run(JSON.stringify(messages), JSON.stringify(pendingCalls), nextTaint, now(), ap.run_id);
-
-    return { allDone, anyDenied: pendingCalls.some((p) => p.status === 'denied') };
-  });
-
-  if (commit.allDone) {
-    // Invoked outside `withRunCheckpointLock` and outside `withBotLock` (resumeCheckpointedRun acquires `withBotLock`)
-    void resumeCheckpointedRun(ap.run_id, { draftEdited: wasDraftEdited, denied: commit.anyDenied || decision === 'deny' });
-    return { ok: true, status: nextStatus, resumed: true };
-  }
-
-  return { ok: true, status: nextStatus, resumed: false };
+  return resolveApprovalCasWith(approvalCallbacks, userId, approvalId, decision, opts);
 }
 
 // ---------- startup crash recovery & retention ----------
@@ -1178,15 +175,6 @@ export function runRetentionSweep(retentionDays = getRuntimeSettings().retention
 }
 
 // ---------- core execution ----------
-
-function triggerTextForRun(t: RunTrigger): string {
-  switch (t.type) {
-    case 'user': return t.text;
-    case 'routine': return `[Routine "${t.name}" is running now. Do this:]\n${t.prompt}`;
-    case 'bot': return `[Message from ${t.fromName}, another Bot on the team. Reply to them with send_to_bot if they asked you something.]\n${t.text}`;
-    case 'system': return `[System notice] ${t.text}`;
-  }
-}
 
 export function enqueueRun(botId: string, trigger: RunTrigger): Promise<string | null> {
   return withBotLock(botId, () => executeNewRun(botId, trigger));

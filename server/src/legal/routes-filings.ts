@@ -15,6 +15,7 @@ import {
   recordLegalAudit,
   resolveMatterFilePath,
 } from './matters.js';
+import { checkMatterAccess } from './matter-rbac.js';
 import { assertSafePdfPath, getPdfInfo, renderPdfPagePng } from './pdf-preview.js';
 import { mapPdfErrorStatus } from './routes-evidence.js';
 import {
@@ -56,15 +57,11 @@ const bundleRecordSchema = z.object({
 
 function lookupOwnedFilingCheck(userId: string, checkId: string, expectedMatterId?: string) {
   const row = db
-    .prepare(
-      `SELECT fc.id, fc.matter_id
-       FROM matter_filing_checks fc
-       JOIN matters m ON m.id = fc.matter_id
-       WHERE fc.id=? AND m.user_id=?`,
-    )
-    .get(checkId, userId) as { id: string; matter_id: string } | undefined;
+    .prepare('SELECT id, matter_id FROM matter_filing_checks WHERE id=?')
+    .get(checkId) as { id: string; matter_id: string } | undefined;
   if (!row) return null;
   if (expectedMatterId && row.matter_id !== expectedMatterId) return null;
+  if (!getMatter(userId, row.matter_id)) return null;
   return getMatterFilingCheck(row.matter_id, row.id);
 }
 
@@ -117,6 +114,8 @@ const handleAttestFilingCheck = async (c: any, checkId: string, expectedMatterId
   const user = c.get('user');
   const check = lookupOwnedFilingCheck(user.id, checkId, expectedMatterId);
   if (!check) return c.json({ error: 'Filing check not found' }, 404);
+  const access = checkMatterAccess(user.id, check.matterId, 'attest_export');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const body = (await c.req.json().catch(() => ({}))) as { attested?: boolean };
   if (body?.attested === false) {
     return c.json({ error: 'Attestation cannot be revoked once confirmed; re-validate after edits.' }, 400);
@@ -236,6 +235,8 @@ filingsRoutes.get('/matters/:id/filings/checks', handleListFilingChecks);
 
 const handleAssemble = async (c: any) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = (await c.req.json()) as Record<string, any>;
@@ -284,6 +285,8 @@ filingsRoutes.post('/matters/:id/filings/assemble', handleAssemble);
 
 const handleValidate = async (c: any) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = (await c.req.json()) as Record<string, any>;
@@ -363,6 +366,8 @@ filingsRoutes.get('/matters/:id/filing-checks/:checkId/page/:page', async (c) =>
 
 filingsRoutes.post('/matters/:id/bundle-record', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
 

@@ -30,6 +30,7 @@ export interface ToolCtx {
   userId: string;
   botId: string;
   runId?: string;
+  matterId?: string | null;
   delegationBatchId?: string;
   enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void;
   enqueueRoomTrigger?: (botId: string, trigger: any) => void;
@@ -900,6 +901,7 @@ export const TOOLS: ToolDef[] = [
       const out = postToRoom(ctx.botId, String(a.group_name), String(a.text), ctx.taintLevel ?? 2, {
         depth: ctx.depth,
         enqueue: ctx.enqueueRoomTrigger,
+        matterId: ctx.matterId ?? null,
       });
       return { output: out, summary: `Posted to ${a.group_name}`, endTurn: out.startsWith('Posted to the group') };
     },

@@ -137,6 +137,11 @@ export function resolveMatterRole(userId: string, matterId: string): MatterMembe
   return null;
 }
 
+export function listPermissionsForRole(role: MatterMemberRole | null): MatterPermission[] {
+  if (!role) return [];
+  return [...ROLE_PERMISSIONS[role]];
+}
+
 export function hasMatterPermission(
   userId: string,
   matterId: string,
@@ -145,6 +150,37 @@ export function hasMatterPermission(
   const role = resolveMatterRole(userId, matterId);
   if (!role) return false;
   return ROLE_PERMISSIONS[role].has(permission);
+}
+
+/**
+ * Route-level RBAC gate.
+ * - Returns `404` when the user has no role or is `screened_out` (never leaks matter existence).
+ * - Returns `403` (and writes an audit log entry) when an assigned member lacks `permission`.
+ */
+export function checkMatterAccess(
+  userId: string,
+  matterId: string,
+  permission: MatterPermission,
+): { ok: true; role: MatterMemberRole } | { ok: false; status: 403 | 404; error: string } {
+  const role = resolveMatterRole(userId, matterId);
+  if (!role) {
+    return { ok: false, status: 404, error: 'Matter not found.' };
+  }
+  if (!ROLE_PERMISSIONS[role].has(permission)) {
+    recordLegalAudit({
+      userId,
+      matterId,
+      actor: 'policy',
+      action: 'legal:rbac_permission_denied',
+      detail: { role, requiredPermission: permission },
+    });
+    return {
+      ok: false,
+      status: 403,
+      error: `Access denied: matter role "${role}" does not permit "${permission}".`,
+    };
+  }
+  return { ok: true, role };
 }
 
 export function listAccessibleMatterIdsForUser(userId: string): string[] {

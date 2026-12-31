@@ -6,6 +6,7 @@ import {
   recordLegalAudit,
 } from './matters.js';
 import { getJurisdictionRulepack } from './rulepacks.js';
+import { pdfEscapeWinAnsi } from './pdf-winansi.js';
 
 /**
  * Deterministic Ontario Rule 57.01 / Form 57B Costs Outline & Bill of Costs Generator.
@@ -409,8 +410,8 @@ export function exportCostsOutlinePdf(pack: CostsOutlinePack): Buffer {
   const pageObjNums = pages.map((_, i) => 5 + i * 2);
   objs.push('<< /Type /Catalog /Pages 2 0 R >>');
   objs.push(`<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages.length} >>`);
-  objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+  objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
 
   for (let p = 0; p < pages.length; p++) {
     const contentObjNum = 6 + p * 2;
@@ -418,15 +419,15 @@ export function exportCostsOutlinePdf(pack: CostsOutlinePack): Buffer {
       'BT',
       '/F2 10 Tf',
       '54 756 Td',
-      `(${pdfEsc(`${pack.formCode} — ${pack.matterTitle.slice(0, 52)}  |  Page ${p + 1} of ${pages.length}`)}) Tj`,
+      `(${pdfEscapeWinAnsi(`${pack.formCode} — ${pack.matterTitle.slice(0, 52)}  |  Page ${p + 1} of ${pages.length}`)}) Tj`,
       '/F1 9.5 Tf',
       '0 -20 Td',
     ];
     for (const ln of pages[p]) {
       if (/^(PART\s+[IVX]+|FORM\s+57B|BILL\s+OF\s+COSTS)/i.test(ln)) {
-        cmds.push(`/F2 10 Tf (${pdfEsc(ln)}) Tj /F1 9.5 Tf 0 -14 Td`);
+        cmds.push(`/F2 10 Tf (${pdfEscapeWinAnsi(ln)}) Tj /F1 9.5 Tf 0 -14 Td`);
       } else {
-        cmds.push(`(${pdfEsc(ln)}) Tj 0 -14 Td`);
+        cmds.push(`(${pdfEscapeWinAnsi(ln)}) Tj 0 -14 Td`);
       }
     }
     cmds.push('ET');
@@ -434,7 +435,7 @@ export function exportCostsOutlinePdf(pack: CostsOutlinePack): Buffer {
     objs.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentObjNum} 0 R >>`,
     );
-    objs.push(`<< /Length ${Buffer.byteLength(body, 'ascii')} >>\nstream\n${body}\nendstream`);
+    objs.push(`<< /Length ${Buffer.byteLength(body, 'latin1')} >>\nstream\n${body}\nendstream`);
   }
 
   const chunks: Buffer[] = [Buffer.from('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n', 'binary')];

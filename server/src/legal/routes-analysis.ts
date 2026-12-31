@@ -13,6 +13,7 @@ import {
   exportHearingPrepDocx,
   exportHearingPrepPdf,
 } from './hearing-prep.js';
+import { checkMatterAccess } from './matter-rbac.js';
 import { getMatter } from './matters.js';
 import {
   buildMatterEvidenceTimeline,
@@ -61,6 +62,8 @@ analysisRoutes.get('/forms', (c) => {
 
 analysisRoutes.post('/matters/:id/forms/inspect', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = formInspectSchema.parse(await c.req.json());
@@ -74,6 +77,8 @@ analysisRoutes.post('/matters/:id/forms/inspect', async (c) => {
 
 analysisRoutes.post('/matters/:id/forms/fill', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = formFillSchema.parse(await c.req.json());
@@ -117,6 +122,10 @@ analysisRoutes.get('/precedents', (c) => {
 analysisRoutes.post('/precedents/promote', async (c) => {
   const user = c.get('user');
   const body = promotePrecedentSchema.parse(await c.req.json());
+  if (body.matterId) {
+    const access = checkMatterAccess(user.id, body.matterId, 'draft_filing');
+    if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
+  }
   try {
     const res = promoteToPrecedent({
       userId: user.id,

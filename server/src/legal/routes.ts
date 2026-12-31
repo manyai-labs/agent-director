@@ -30,12 +30,14 @@ import {
   updateMatterDeadline,
   upsertUserLegalProfile,
 } from './matters.js';
+import { checkMatterAccess, listPermissionsForRole, resolveMatterRole } from './matter-rbac.js';
 import { computeCourtDeadlines, listJurisdictionRulepacks } from './rulepacks.js';
 import { analysisRoutes } from './routes-analysis.js';
 import { enrichEvidenceForApi, evidenceRoutes } from './routes-evidence.js';
 import { filingsRoutes } from './routes-filings.js';
 import { firmRoutes } from './routes-firm.js';
 import { litigationRoutes } from './routes-litigation.js';
+import { phase6Routes } from './routes-phase6.js';
 import { deployLegalTeam } from './team-deploy.js';
 
 /**
@@ -166,7 +168,9 @@ const deployTeamSchema = z
   .object({
     includeOllama: z.boolean().optional(),
     includeCanlaw: z.boolean().optional(),
+    includeGraphiti: z.boolean().optional(),
     createWarRoom: z.boolean().optional(),
+    syncPrompts: z.boolean().optional(),
   })
   .optional();
 
@@ -377,6 +381,7 @@ legalApi.post('/deadlines/compute', (c) => handleComputeDeadlines(c));
 legalApi.route('/', filingsRoutes);
 legalApi.route('/', litigationRoutes);
 legalApi.route('/', firmRoutes);
+legalApi.route('/', phase6Routes);
 legalApi.route('/', evidenceRoutes);
 legalApi.route('/', analysisRoutes);
 
@@ -423,8 +428,11 @@ legalApi.get('/matters/:id', (c) => {
   const user = c.get('user');
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const myRole = resolveMatterRole(user.id, matter.id);
   return c.json({
     matter,
+    myRole,
+    myPermissions: listPermissionsForRole(myRole),
     parties: listMatterParties(user.id, matter.id),
     evidence: listMatterEvidence(user.id, matter.id).map((e) => enrichEvidenceForApi(matter.id, e)),
     citations: listMatterCitations(matter.id),
@@ -434,6 +442,8 @@ legalApi.get('/matters/:id', (c) => {
 
 legalApi.patch('/matters/:id', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const body = updateMatterSchema.parse(await c.req.json());
   const matter = updateMatter(user.id, c.req.param('id'), {
     title: body.title,
@@ -456,6 +466,8 @@ legalApi.patch('/matters/:id', async (c) => {
 
 legalApi.delete('/matters/:id', (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'delete_matter');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const res = deleteMatter(user.id, c.req.param('id'));
   if (!res.ok) {
     return c.json({ error: res.error }, res.error?.includes('Legal Hold') ? 409 : 404);
@@ -474,6 +486,8 @@ legalApi.get('/matters/:id/parties', (c) => {
 
 legalApi.post('/matters/:id/parties', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = partySchema.parse(await c.req.json());
@@ -536,6 +550,8 @@ legalApi.get('/matters/:id/deadlines', (c) => {
 
 legalApi.post('/matters/:id/deadlines', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = deadlineCreateSchema.parse(await c.req.json());
@@ -545,6 +561,8 @@ legalApi.post('/matters/:id/deadlines', async (c) => {
 
 legalApi.patch('/matters/:id/deadlines/:deadlineId', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const body = deadlinePatchSchema.parse(await c.req.json());
   const deadline = updateMatterDeadline(user.id, c.req.param('id'), c.req.param('deadlineId'), body);
   if (!deadline) return c.json({ error: 'Deadline not found' }, 404);
@@ -553,6 +571,8 @@ legalApi.patch('/matters/:id/deadlines/:deadlineId', async (c) => {
 
 legalApi.delete('/matters/:id/deadlines/:deadlineId', (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const ok = deleteMatterDeadline(user.id, c.req.param('id'), c.req.param('deadlineId'));
   if (!ok) return c.json({ error: 'Deadline not found' }, 404);
   return c.json({ ok: true });
@@ -601,6 +621,8 @@ legalApi.get('/matters/:id/time', (c) => {
 
 legalApi.post('/matters/:id/time', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const matter = getMatter(user.id, c.req.param('id'));
   if (!matter) return c.json({ error: 'Matter not found' }, 404);
   const body = timeEntrySchema.parse(await c.req.json());
@@ -640,6 +662,8 @@ legalApi.get('/matters/:id/guide', (c) => {
 
 legalApi.patch('/matters/:id/guide', async (c) => {
   const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
   const body = guidePatchSchema.parse(await c.req.json());
   const guide = updateMatterGuideProgress(user.id, c.req.param('id'), {
     proceedingTrack: body.proceedingTrack as ProceedingTrack | undefined,
