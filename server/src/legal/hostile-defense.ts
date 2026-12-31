@@ -4,7 +4,6 @@ import path from 'node:path';
 import { db, now } from '../db.js';
 import { fenceUntrustedData, type QuarantinedSummary } from '../policy/broker.js';
 import { resolveModelRoute } from '../providers/registry.js';
-import { runQuarantinedReaderPrePass } from '../runtime/quarantined-reader.js';
 import type { ResolvedModelRoute } from '../runtime/types.js';
 import { getBotRow } from '../store.js';
 import {
@@ -516,6 +515,7 @@ export async function screenHostileEvidence(opts: ScreenHostileEvidenceOptions):
     const compliantRoute = await resolvePrivacyCompliantQuarantineRoute(opts.userId, opts.matterId, opts.botId);
     if (compliantRoute) {
       try {
+        const { runQuarantinedReaderPrePass } = await import('../runtime/quarantined-reader.js');
         const pre = await runQuarantinedReaderPrePass({
           userId: opts.userId,
           botId: opts.botId || 'legal-quarantine',

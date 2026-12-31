@@ -1,0 +1,288 @@
+import { useEffect, useState } from 'react';
+import { Calendar, Download, Plus } from 'lucide-react';
+import {
+  formatJurisdictionLabel,
+  legalApi,
+  type ComputedDeadline,
+  type Matter,
+  type MatterDeadline,
+} from '../../lib/legalApi';
+import { shortDate } from '../config/ui';
+
+const DEADLINE_EVENT_TYPES = [
+  { value: 'motion_hearing', label: 'Motion / Application Hearing Date' },
+  { value: 'family_motion', label: 'Family Motion Hearing Date' },
+  { value: 'statement_of_claim', label: 'Originating Process / Claim Served' },
+  { value: 'summary_judgment', label: 'Summary Judgment Motion Date' },
+  { value: 'judicial_review', label: 'Decision Received (Judicial Review)' },
+];
+
+function formatDueRelative(dueAt: number): { label: string; pill: string } {
+  const diffDays = Math.ceil((dueAt - Date.now()) / 86_400_000);
+  if (diffDays < 0) return { label: `${Math.abs(diffDays)}d overdue`, pill: 'wb-pill--danger' };
+  if (diffDays === 0) return { label: 'Due today', pill: 'wb-pill--danger' };
+  if (diffDays <= 5) return { label: `In ${diffDays}d`, pill: 'wb-pill--warn' };
+  return { label: `In ${diffDays}d`, pill: '' };
+}
+
+export interface DeadlinesTabProps {
+  matter: Matter;
+  deadlines: MatterDeadline[] | null;
+  deadlinesError: string | null;
+  onChanged: () => Promise<void> | void;
+}
+
+export function DeadlinesTab({
+  matter,
+  deadlines,
+  deadlinesError,
+  onChanged,
+}: DeadlinesTabProps) {
+  const [calcEventType, setCalcEventType] = useState('motion_hearing');
+  const [calcTriggerDate, setCalcTriggerDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [calcBusy, setCalcBusy] = useState(false);
+  const [computedDeadlines, setComputedDeadlines] = useState<ComputedDeadline[]>([]);
+  const [customTitle, setCustomTitle] = useState('');
+  const [customDueDate, setCustomDueDate] = useState('');
+  const [customRuleRef, setCustomRuleRef] = useState('');
+  const [savingDeadline, setSavingDeadline] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setComputedDeadlines([]);
+    setCustomTitle('');
+    setCustomDueDate('');
+    setCustomRuleRef('');
+    setLocalError(null);
+  }, [matter.id]);
+
+  const handleComputeDeadlines = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!calcTriggerDate || calcBusy) return;
+    setCalcBusy(true);
+    setLocalError(null);
+    try {
+      const res = await legalApi.computeDeadlines({
+        jurisdiction: matter.jurisdiction,
+        eventType: calcEventType,
+        triggerDate: calcTriggerDate,
+        matterId: matter.id,
+        save: false,
+      });
+      setComputedDeadlines(res.deadlines);
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not calculate court deadlines.');
+    } finally {
+      setCalcBusy(false);
+    }
+  };
+
+  const handleSaveComputedDeadline = async (d: ComputedDeadline) => {
+    setLocalError(null);
+    try {
+      await legalApi.createDeadline(matter.id, {
+        title: d.title,
+        dueAt: d.dueAt,
+        ruleRef: d.ruleRef,
+        notes: d.notes,
+      });
+      setComputedDeadlines((prev) => prev.filter((item) => item.title !== d.title || item.dueAt !== d.dueAt));
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not save deadline.');
+    }
+  };
+
+  const handleCreateCustomDeadline = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customTitle.trim() || !customDueDate || savingDeadline) return;
+    setSavingDeadline(true);
+    setLocalError(null);
+    try {
+      const dueAt = new Date(`${customDueDate}T14:00:00`).getTime();
+      await legalApi.createDeadline(matter.id, {
+        title: customTitle.trim(),
+        dueAt,
+        ruleRef: customRuleRef.trim() || undefined,
+      });
+      setCustomTitle('');
+      setCustomDueDate('');
+      setCustomRuleRef('');
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not add deadline.');
+    } finally {
+      setSavingDeadline(false);
+    }
+  };
+
+  const errMsg = localError || deadlinesError;
+
+  return (
+    <div className="details__sections space-y-3">
+      <section className="space-y-2">
+        <div className="section-label section-label--row">
+          <span>Court Deadlines</span>
+          <a
+            href={legalApi.deadlinesIcsUrl(matter.id)}
+            download
+            className="link-btn link-btn--small inline-flex items-center gap-1 no-underline"
+            title="Export anonymized matter-code-only calendar (.ics) — zero client names included"
+          >
+            <Download size={12} />
+            <span>Export .ics</span>
+          </a>
+        </div>
+
+        <form onSubmit={handleComputeDeadlines} className="panel-card p-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--wb-ink)] inline-flex items-center gap-1.5">
+              <Calendar size={13} />
+              <span>Deterministic Deadline Calculator</span>
+            </span>
+            <span className="wb-pill">{formatJurisdictionLabel(matter.jurisdiction)}</span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2">
+            <select
+              aria-label="Court event type"
+              className="text-input"
+              value={calcEventType}
+              onChange={(e) => setCalcEventType(e.target.value)}
+            >
+              {DEADLINE_EVENT_TYPES.map((ev) => (
+                <option key={ev.value} value={ev.value}>
+                  {ev.label}
+                </option>
+              ))}
+            </select>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                aria-label="Trigger or hearing date"
+                className="text-input flex-1"
+                value={calcTriggerDate}
+                onChange={(e) => setCalcTriggerDate(e.target.value)}
+                required
+              />
+              <button
+                type="submit"
+                className="btn btn--secondary btn--sm text-xs shrink-0"
+                disabled={calcBusy}
+              >
+                {calcBusy ? 'Computing…' : 'Calculate'}
+              </button>
+            </div>
+          </div>
+
+          {computedDeadlines.length > 0 && (
+            <div className="border-t border-[var(--wb-border)] pt-2 space-y-1.5">
+              <div className="text-[11px] font-medium text-[var(--wb-ink-subtle)]">
+                Computed Statutory / Rule Deadlines
+              </div>
+              {computedDeadlines.map((cd, i) => (
+                <div
+                  key={`${cd.title}-${cd.dueAt}-${i}`}
+                  className="flex items-start justify-between gap-2 rounded-lg bg-[var(--wb-panel-muted)] px-2.5 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--wb-ink)]">{cd.title}</div>
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)]">
+                      {shortDate(cd.dueAt)} · <span className="font-mono">{cd.ruleRef}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] shrink-0"
+                    onClick={() => void handleSaveComputedDeadline(cd)}
+                  >
+                    <Plus size={10} />
+                    <span>Add</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </form>
+
+        <form onSubmit={handleCreateCustomDeadline} className="panel-card p-3 space-y-2 text-xs">
+          <div className="font-medium text-[var(--wb-ink-muted)]">Add Custom Deadline</div>
+          <input
+            className="text-input"
+            placeholder="Deadline title (e.g., Serve Responding Motion Record)"
+            value={customTitle}
+            onChange={(e) => setCustomTitle(e.target.value)}
+            required
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="date"
+              aria-label="Custom deadline date"
+              className="text-input"
+              value={customDueDate}
+              onChange={(e) => setCustomDueDate(e.target.value)}
+              required
+            />
+            <input
+              className="text-input font-mono"
+              placeholder="Rule ref (e.g., R. 37.07)"
+              value={customRuleRef}
+              onChange={(e) => setCustomRuleRef(e.target.value)}
+            />
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="btn btn--primary btn--sm text-xs"
+              disabled={savingDeadline || !customTitle.trim() || !customDueDate}
+            >
+              {savingDeadline ? 'Saving…' : 'Add Deadline'}
+            </button>
+          </div>
+        </form>
+
+        {errMsg && <div className="cfg-error text-xs">{errMsg}</div>}
+
+        <div className="panel-card divide-y divide-[var(--wb-border)]">
+          {deadlines === null ? (
+            <div className="panel-empty">Loading deadlines…</div>
+          ) : deadlines.length === 0 ? (
+            <div className="panel-empty panel-empty--center">
+              No court deadlines tracked yet. Use the calculator above or add a filing date.
+            </div>
+          ) : (
+            [...deadlines]
+              .sort((a, b) => a.dueAt - b.dueAt)
+              .map((d) => {
+                const rel = formatDueRelative(d.dueAt);
+                return (
+                  <div key={d.id} className="p-2.5 text-xs space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-medium text-[var(--wb-ink)]">{d.title}</span>
+                      <span className={`wb-pill shrink-0 ${d.status === 'completed' ? 'wb-pill--ok' : rel.pill}`}>
+                        {d.status === 'completed' ? 'Done' : rel.label}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--wb-ink-subtle)] flex items-center gap-1.5 flex-wrap">
+                      <span>{shortDate(d.dueAt)}</span>
+                      {d.ruleRef && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono">{d.ruleRef}</span>
+                        </>
+                      )}
+                    </div>
+                    {d.notes && <div className="text-[11px] text-[var(--wb-ink-muted)]">{d.notes}</div>}
+                  </div>
+                );
+              })
+          )}
+        </div>
+        <div className="px-1 text-[11px] text-[var(--wb-ink-subtle)]">
+          Exported <code>.ics</code> files contain matter codes and court rules only — zero client
+          names are leaked to external calendars.
+        </div>
+      </section>
+    </div>
+  );
+}

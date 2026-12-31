@@ -1559,4 +1559,284 @@ export const legalApi = {
       fileCount: Number(res.headers.get('X-Portal-Package-Files') || '0'),
     };
   },
+
+  // ---------------- Bates Stamping & Production Index ----------------
+
+  batesStampExhibits: (
+    matterId: string,
+    body: {
+      evidenceIds?: string[];
+      prefix?: string;
+      startNumber?: number;
+      padWidth?: number;
+      position?: BatesPosition;
+      includeMergedPdf?: boolean;
+    } = {},
+  ) =>
+    apiJson<BatesBatchResult>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/evidence/bates-stamp`,
+      body,
+    ),
+
+  batesDownloadUrl: (matterId: string, batchId: string, kind: 'zip' | 'pdf' | 'csv' = 'zip'): string =>
+    `/api/legal/matters/${encodeURIComponent(matterId)}/bates/${encodeURIComponent(batchId)}/download?kind=${kind}`,
+
+  // ---------------- Ontario Form 57B Costs Outline & Bill of Costs ----------------
+
+  computeCostsOutline: (
+    matterId: string,
+    body: {
+      hourlyRateCad?: number;
+      scale?: CostsScale;
+      hstRate?: number;
+      partySeeking?: string;
+      counselName?: string;
+      yearOfCall?: string;
+      offerToSettleNote?: string;
+      disbursements?: CostsDisbursementInput[];
+    } = {},
+  ) =>
+    apiJson<{ ok: true; outline: CostsOutlinePack }>(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/costs-outline`,
+      body,
+    ),
+
+  downloadCostsOutline: async (
+    matterId: string,
+    format: 'docx' | 'pdf',
+    body: {
+      hourlyRateCad?: number;
+      scale?: CostsScale;
+      hstRate?: number;
+      partySeeking?: string;
+      counselName?: string;
+      yearOfCall?: string;
+      offerToSettleNote?: string;
+      disbursements?: CostsDisbursementInput[];
+    } = {},
+  ): Promise<{ filename: string; blob: Blob }> => {
+    const res = await fetch(
+      `/api/legal/matters/${encodeURIComponent(matterId)}/costs-outline.${format}`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error || `Costs Outline export failed (HTTP ${res.status})`);
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = /filename="([^"]+)"/i.exec(disp);
+    const filename = m?.[1] || `${matterId}-form-57b-costs-outline.${format}`;
+    return { filename, blob: await res.blob() };
+  },
+
+  // ---------------- Guided SRL Intake Wizard & Encrypted Matter Archive ----------------
+
+  applySrlIntake: (body: {
+    matterId?: string;
+    situationCategory: SrlSituationCategory;
+    jurisdictionId?: string;
+    matterTitle?: string;
+    courtFileNumber?: string;
+    privacyTier?: PrivacyTier;
+    myFullName: string;
+    myRole?: string;
+    opposingNames: string[];
+    minorNames?: string[];
+    summaryPlainEnglish: string;
+    reliefSought: string;
+    keyEvents?: { date: string; description: string }[];
+    hearingDate?: string;
+    serviceDate?: string;
+  }) => apiJson<SrlIntakeResult>('POST', '/legal/intake/guided', body),
+
+  exportEncryptedMatterArchive: async (
+    matterId: string,
+    passphrase: string,
+  ): Promise<{ filename: string; blob: Blob; sha256: string | null }> => {
+    const res = await fetch(
+      `/api/legal/matters/${encodeURIComponent(matterId)}/export-archive`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passphrase }),
+      },
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error || `Encrypted archive export failed (HTTP ${res.status})`);
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = /filename="([^"]+)"/i.exec(disp);
+    return {
+      filename: m?.[1] || `${matterId}.matter.enc`,
+      blob: await res.blob(),
+      sha256: res.headers.get('X-Archive-Sha256'),
+    };
+  },
+
+  importEncryptedMatterArchive: async (
+    file: File,
+    passphrase: string,
+    titleOverride?: string,
+  ): Promise<ImportMatterArchiveResult> => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('passphrase', passphrase);
+    if (titleOverride?.trim()) form.append('titleOverride', titleOverride.trim());
+    const res = await fetch('/api/legal/matters/import-archive', {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Archive import failed (HTTP ${res.status})`);
+    }
+    return data as ImportMatterArchiveResult;
+  },
 };
+
+export type SrlSituationCategory =
+  | 'small_claims'
+  | 'landlord_tenant'
+  | 'human_rights'
+  | 'civil_motion'
+  | 'family'
+  | 'federal_jr'
+  | 'criminal_charter';
+
+export interface SrlIntakeResult {
+  ok: true;
+  matter: Matter;
+  createdNewMatter: boolean;
+  recommendedJurisdiction: string;
+  recommendedFormId: string;
+  recommendedTrack: ProceedingTrack;
+  partiesAdded: number;
+  deadlinesAdded: number;
+  conflictMatches: number;
+  starterDraftRelPath: string;
+  nextSteps: string[];
+}
+
+export interface ImportMatterArchiveResult {
+  ok: true;
+  matter: Matter;
+  partiesImported: number;
+  deadlinesImported: number;
+  citationsImported: number;
+  timeEntriesImported: number;
+  evidenceImported: number;
+  restrictedOriginWarning: string | null;
+  verifiedManifestCount: number;
+}
+
+export type BatesPosition = 'bottom-right' | 'bottom-center' | 'top-right';
+
+export interface BatesEntryReceipt {
+  order: number;
+  evidenceId: string;
+  exhibitLabel: string;
+  filename: string;
+  stampedFilename: string;
+  sourceOrigin: string;
+  originalSha256: string;
+  pageCount: number;
+  startBates: string;
+  endBates: string;
+  outputBytes: number;
+}
+
+export interface BatesBatchResult {
+  ok: true;
+  batchId: string;
+  matterId: string;
+  prefix: string;
+  position: BatesPosition;
+  startBates: string;
+  endBates: string;
+  totalPages: number;
+  exhibitCount: number;
+  originalsIntact: boolean;
+  indexCsvRelPath: string;
+  mergedPdfRelPath: string | null;
+  zipRelPath: string;
+  zipSha256: string;
+  zipBytes: number;
+  entries: BatesEntryReceipt[];
+  createdAt: string;
+}
+
+export type CostsScale = 'partial' | 'substantial' | 'full';
+
+export interface CostsDisbursementInput {
+  description: string;
+  amountCad: number;
+  taxable?: boolean;
+}
+
+export interface CostsScaleTotals {
+  scale: CostsScale;
+  multiplier: number;
+  feesCad: number;
+  feesHstCad: number;
+  taxableDisbursementsCad: number;
+  disbursementsHstCad: number;
+  nonTaxableDisbursementsCad: number;
+  totalHstCad: number;
+  grandTotalCad: number;
+}
+
+export interface CostsOutlinePack {
+  matterId: string;
+  matterTitle: string;
+  courtFileNumber: string | null;
+  jurisdictionId: string;
+  courtName: string;
+  formCode: string;
+  generatedAt: string;
+  partySeeking: string;
+  counselName: string;
+  yearOfCall: string;
+  hourlyRateCad: number;
+  selectedScale: CostsScale;
+  hstRate: number;
+  offerToSettleNote: string | null;
+  totalMinutes: number;
+  billableMinutes: number;
+  billableHours: number;
+  nonBillableHours: number;
+  lineItems: {
+    id: string;
+    date: string;
+    description: string;
+    durationMinutes: number;
+    hours: number;
+    billable: boolean;
+    fullFeeCad: number;
+    substantialFeeCad: number;
+    partialFeeCad: number;
+  }[];
+  disbursements: {
+    description: string;
+    amountCad: number;
+    taxable: boolean;
+    hstCad: number;
+    totalCad: number;
+  }[];
+  scales: {
+    partial: CostsScaleTotals;
+    substantial: CostsScaleTotals;
+    full: CostsScaleTotals;
+  };
+  rule57Factors: string[];
+  disclaimer: string;
+}

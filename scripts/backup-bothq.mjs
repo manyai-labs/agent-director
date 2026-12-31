@@ -5,13 +5,14 @@
  * with a `0600` SHA-256 integrity manifest and optional scrypt + AES-256-GCM encryption.
  *
  * When `--encrypt` (or `BACKUP_ENCRYPT=1`) is enabled:
- * - Requires an external `BACKUP_PASSPHRASE` (never encrypts with and writes `.vault.key` beside it).
+ * - Requires an external `BACKUP_PASSPHRASE` or `--passphrase-file` / `BACKUP_PASSPHRASE_FILE`
+ *   (stored outside the backup directory; never writes `.vault.key` alongside encrypted data).
  * - Encrypts `bothq.db`, `.vault.key`, `.vapid.json`, AND every file under `data/matters/` with
  *   per-file random 16-byte salt + `scryptSync` + 12-byte random IV + AES-256-GCM (`BOTHQE2\n`).
  * - Leaves zero plaintext keys or privileged client files inside the encrypted snapshot.
  *
  * Usage:
- *   node --env-file-if-exists=.env scripts/backup-bothq.mjs [--out-dir ./data/backups] [--keep 14] [--encrypt] [--skip-matters]
+ *   node --env-file-if-exists=.env scripts/backup-bothq.mjs [--out-dir ./data/backups] [--keep 14] [--encrypt] [--passphrase-file ~/.config/bothq/backup.passphrase] [--skip-matters]
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -153,10 +154,29 @@ const backupRoot = path.resolve(rootDir, expandHome(argVal('--out-dir') || proce
 const keep = Math.max(1, Number(argVal('--keep') || process.env.BACKUP_KEEP || 14) || 14);
 const encryptEnabled = args.includes('--encrypt') || process.env.BACKUP_ENCRYPT === '1';
 const skipMatters = args.includes('--skip-matters');
-const passphrase = process.env.BACKUP_PASSPHRASE?.trim() || '';
+const passphraseFileArg = argVal('--passphrase-file') || process.env.BACKUP_PASSPHRASE_FILE || '';
+let passphrase = process.env.BACKUP_PASSPHRASE?.trim() || '';
+
+if (encryptEnabled && !passphrase && passphraseFileArg) {
+  const resolvedKeyFile = path.resolve(rootDir, expandHome(passphraseFileArg));
+  const resolvedBackupRoot = path.resolve(backupRoot);
+  if (
+    resolvedKeyFile === resolvedBackupRoot ||
+    resolvedKeyFile.startsWith(`${resolvedBackupRoot}${path.sep}`)
+  ) {
+    console.error('[backup] Refusing to read passphrase file stored inside the backup directory.');
+    process.exit(1);
+  }
+  const st = fs.lstatSync(resolvedKeyFile);
+  if (!st.isFile()) {
+    console.error(`[backup] Passphrase file is not a regular file: ${resolvedKeyFile}`);
+    process.exit(1);
+  }
+  passphrase = fs.readFileSync(resolvedKeyFile, 'utf8').trim();
+}
 
 if (encryptEnabled && passphrase.length < 12) {
-  console.error('[backup] --encrypt requires an external BACKUP_PASSPHRASE (>= 12 chars); refusing to store decryption keys alongside encrypted data.');
+  console.error('[backup] --encrypt requires an external BACKUP_PASSPHRASE or --passphrase-file (>= 12 chars); refusing to store decryption keys alongside encrypted data.');
   process.exit(1);
 }
 

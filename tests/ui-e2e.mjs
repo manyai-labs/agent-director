@@ -1126,10 +1126,13 @@ routines:
     await builderModal.getByRole('button', { name: 'Done', exact: true }).click();
     await builderModal.waitFor({ state: 'detached', timeout: 5000 });
 
-    // 2b. Legal sub-tabs: Evidence, Citations + Preview Rule 4.06.1 Schedules A & B, Deadlines, Time Log
+    // 2b. Legal sub-tabs: Evidence (incl. Bates Drawer), Citations + Schedules A & B, Deadlines, Timeline, Time Log (incl. Form 57B Costs Outline)
     const legalSections = page.locator('.details [aria-label="Matter legal sections"]');
     await legalSections.getByRole('button', { name: /^Evidence/i }).click();
     await page.locator('[data-testid="evidence-portal-zip-btn"]').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="evidence-bates-btn"]').click();
+    await page.locator('[data-testid="bates-stamp-drawer"]').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="evidence-bates-btn"]').click();
     await legalSections.getByRole('button', { name: /^Citations/i }).click();
     await page.locator('.details').getByText('Verified Authorities').waitFor({ timeout: 3000 });
 
@@ -1154,6 +1157,7 @@ routines:
     await page.locator('.details').getByText(/Firm Precedent Library/i).waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Time Log/i }).click();
     await page.locator('.details').getByText('Log Time Entry').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="costs-outline-section"]').waitFor({ timeout: 3000 });
 
     // 3. Switch to Self-Rep (SRL) Mode -> SrlOnboardingModal clickwrap -> persistent non-privilege banner
     await page.locator('main.chat').getByRole('radio', { name: /Self-Rep Mode/i }).click();
@@ -1176,6 +1180,12 @@ routines:
     await page.locator('[data-testid="case-coach-panel"]').waitFor({ timeout: 5000 });
     await page.locator('[data-testid="case-coach-panel"]').getByText('Step-by-Step Case Coach').waitFor({ timeout: 3000 });
     await page.locator('[data-testid="case-coach-panel"]').getByText(/Plain-English Court Terms Glossary/i).waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="matter-archive-section"]').waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="open-srl-intake-wizard-btn"]').click();
+    const srlWizard = page.locator('[data-testid="srl-intake-wizard-modal"]');
+    await srlWizard.waitFor({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await srlWizard.waitFor({ state: 'detached', timeout: 5000 });
 
     // Switch back to Lawyer Mode cleanly
     await page.locator('main.chat').getByRole('radio', { name: /Lawyer Mode/i }).click();

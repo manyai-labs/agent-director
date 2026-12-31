@@ -168,9 +168,10 @@ export async function redactMatterExhibitPdf(opts: RedactExhibitInput): Promise<
     }
   }
 
-  const autoDetect = opts.autoDetect?.length
-    ? Array.from(new Set(opts.autoDetect))
-    : [...DEFAULT_REDACT_CATEGORIES];
+  const autoDetect =
+    opts.autoDetect !== undefined
+      ? Array.from(new Set(opts.autoDetect))
+      : [...DEFAULT_REDACT_CATEGORIES];
 
   const manualBoxes = (opts.manualBoxes ?? []).filter(
     (b) =>

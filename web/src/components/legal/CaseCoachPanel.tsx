@@ -14,6 +14,9 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
+import { useLegalStore } from '../../legalStore';
+import { SrlIntakeWizardModal } from '../modals/SrlIntakeWizardModal';
+import { MatterArchiveSection } from './MatterArchiveSection';
 import {
   isSafeExternalUrl,
   legalApi,
@@ -67,6 +70,7 @@ export function CaseCoachPanel({
   const [coachingStepId, setCoachingStepId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showGlossary, setShowGlossary] = useState(workspaceMode === 'srl');
+  const [intakeOpen, setIntakeOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const activeMatterRef = useRef(matter.id);
@@ -191,6 +195,16 @@ export function CaseCoachPanel({
             <span>Step-by-Step Case Coach</span>
           </span>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+              onClick={() => setIntakeOpen(true)}
+              data-testid="open-srl-intake-wizard-btn"
+              title="Run plain-English 4-step Guided Case Setup Wizard"
+            >
+              <Sparkles size={10} />
+              <span>Guided Intake</span>
+            </button>
             <span className="wb-pill wb-pill--ok">
               {guide.completedCount}/{guide.totalCount} ({guide.percentComplete}%)
             </span>
@@ -476,6 +490,15 @@ export function CaseCoachPanel({
         )}
       </section>
 
+      {/* Portable Encrypted Single-Matter Transfer (.matter.enc) */}
+      <MatterArchiveSection
+        matterId={matter.id}
+        matterTitle={matter.title}
+        onImportedMatter={(res) => {
+          useLegalStore.getState().addMatter(res.matter, true);
+        }}
+      />
+
       <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-[11px] text-[var(--wb-ink-muted)] flex items-start gap-2">
         <Gavel size={14} className="shrink-0 mt-0.5" />
         <span>
@@ -484,6 +507,17 @@ export function CaseCoachPanel({
             : 'Procedural workflow tracker synced to live matter records. Final authority verification, privilege review, and court filing remain counsel’s responsibility.'}
         </span>
       </div>
+
+      {intakeOpen && (
+        <SrlIntakeWizardModal
+          matter={matter}
+          onClose={() => setIntakeOpen(false)}
+          onCompleted={(res) => {
+            useLegalStore.getState().addMatter(res.matter, true);
+            void loadGuide();
+          }}
+        />
+      )}
     </div>
   );
 }

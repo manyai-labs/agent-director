@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -6,7 +6,19 @@ import {
   Download,
   FileText,
   RefreshCw,
+  Square,
+  Trash2,
+  Undo2,
+  X,
 } from 'lucide-react';
+
+export interface PdfRedactionBox {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface PdfPageViewerProps {
   title: string;
@@ -15,6 +27,10 @@ export interface PdfPageViewerProps {
   downloadUrl?: string;
   className?: string;
   maxHeightClass?: string;
+  /** Enable click-and-drag visual redaction blackout box drawing on rendered PDF pages. */
+  redactionEnabled?: boolean;
+  redactionBoxes?: PdfRedactionBox[];
+  onRedactionBoxesChange?: (boxes: PdfRedactionBox[]) => void;
 }
 
 type ZoomLevel = 'fit' | '125' | '150';
@@ -37,6 +53,9 @@ export function PdfPageViewer({
   downloadUrl,
   className = '',
   maxHeightClass = 'max-h-[54vh]',
+  redactionEnabled = false,
+  redactionBoxes = [],
+  onRedactionBoxesChange,
 }: PdfPageViewerProps) {
   const [pageCount, setPageCount] = useState<number | null>(null);
   const [pdfVersion, setPdfVersion] = useState<string | null>(null);
@@ -47,6 +66,95 @@ export function PdfPageViewer({
   const [imgLoading, setImgLoading] = useState(true);
   const [imgError, setImgError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [draftBox, setDraftBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+
+  const canDrawBoxes = Boolean(redactionEnabled && onRedactionBoxesChange);
+  const pageBoxes = redactionBoxes
+    .map((box, index) => ({ box, index }))
+    .filter((entry) => entry.box.page === page);
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+  const getNormalizedPoint = (clientX: number, clientY: number) => {
+    const el = imgRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: clamp01((clientX - rect.left) / rect.width),
+      y: clamp01((clientY - rect.top) / rect.height),
+    };
+  };
+
+  const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canDrawBoxes || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const pt = getNormalizedPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStartRef.current = pt;
+    setDraftBox({ x: pt.x, y: pt.y, width: 0, height: 0 });
+  };
+
+  const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start || !canDrawBoxes) return;
+    const pt = getNormalizedPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    const x = Math.min(start.x, pt.x);
+    const y = Math.min(start.y, pt.y);
+    const width = Math.abs(pt.x - start.x);
+    const height = Math.abs(pt.y - start.y);
+    setDraftBox({ x, y, width, height });
+  };
+
+  const finishDraftBox = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start) return;
+    dragStartRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const pt = getNormalizedPoint(e.clientX, e.clientY);
+    setDraftBox(null);
+    if (!pt || !onRedactionBoxesChange) return;
+    const x = Math.min(start.x, pt.x);
+    const y = Math.min(start.y, pt.y);
+    const width = Math.abs(pt.x - start.x);
+    const height = Math.abs(pt.y - start.y);
+    if (width < 0.012 || height < 0.012) return;
+    const next: PdfRedactionBox = {
+      page,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      width: Number(width.toFixed(4)),
+      height: Number(height.toFixed(4)),
+    };
+    onRedactionBoxesChange([...redactionBoxes, next]);
+  };
+
+  const handleRemoveBox = (idx: number) => {
+    if (!onRedactionBoxesChange) return;
+    onRedactionBoxesChange(redactionBoxes.filter((_, i) => i !== idx));
+  };
+
+  const handleUndoBox = () => {
+    if (!onRedactionBoxesChange || redactionBoxes.length === 0) return;
+    onRedactionBoxesChange(redactionBoxes.slice(0, -1));
+  };
+
+  const handleClearPageBoxes = () => {
+    if (!onRedactionBoxesChange) return;
+    onRedactionBoxesChange(redactionBoxes.filter((b) => b.page !== page));
+  };
+
+  const handleClearAllBoxes = () => {
+    if (!onRedactionBoxesChange) return;
+    onRedactionBoxesChange([]);
+  };
 
   const loadInfo = useCallback(() => {
     setReloadNonce((n) => n + 1);
@@ -214,6 +322,55 @@ export function PdfPageViewer({
         </div>
       </div>
 
+      {/* Visual Redaction Box Picker Strip */}
+      {canDrawBoxes && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--wb-border)] bg-[var(--wb-warn-bg)]/60 text-[11px] text-[var(--wb-ink)]"
+          data-testid="pdf-redaction-toolbar"
+        >
+          <div className="inline-flex items-center gap-1.5">
+            <Square size={12} className="shrink-0 fill-black text-black" />
+            <span>
+              Drag on page to draw permanent blackout boxes ·{' '}
+              <strong>{pageBoxes.length}</strong> on page {page} (<strong>{redactionBoxes.length}</strong> total)
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className="wb-pill cursor-pointer disabled:opacity-40"
+              disabled={redactionBoxes.length === 0}
+              onClick={handleUndoBox}
+              title="Undo last drawn redaction box"
+            >
+              <Undo2 size={10} />
+              <span>Undo</span>
+            </button>
+            {pageBoxes.length > 0 && (
+              <button
+                type="button"
+                className="wb-pill cursor-pointer"
+                onClick={handleClearPageBoxes}
+                title={`Remove all redaction boxes on page ${page}`}
+              >
+                <span>Clear p.{page}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="wb-pill cursor-pointer disabled:opacity-40"
+              disabled={redactionBoxes.length === 0}
+              onClick={handleClearAllBoxes}
+              data-testid="pdf-redaction-clear-btn"
+              title="Clear all drawn redaction boxes"
+            >
+              <Trash2 size={10} />
+              <span>Clear all</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Viewport */}
       <div className={`overflow-auto p-3 bg-[var(--wb-panel-muted)]/60 ${maxHeightClass}`}>
         {infoLoading ? (
@@ -278,22 +435,81 @@ export function PdfPageViewer({
             ) : (
               currentSrc && (
                 <div className={zoom === 'fit' ? 'w-full flex justify-center' : 'w-full overflow-x-auto'}>
-                  <img
-                    key={`${currentSrc}#${reloadNonce}`}
-                    src={currentSrc}
-                    alt={`${title} — Page ${page} of ${pageCount}`}
-                    onLoad={() => {
-                      setImgLoading(false);
-                      setImgError(null);
-                    }}
-                    onError={() => {
-                      setImgLoading(false);
-                      setImgError(`Could not render page ${page}. Check that the PDF artifact exists.`);
-                    }}
-                    className={`${activeZoom.imgClass} rounded border border-[var(--wb-border-strong)] bg-white shadow-sm ${
-                      imgLoading ? 'hidden' : 'block'
+                  <div
+                    className={`relative inline-block ${zoom === 'fit' ? 'w-full' : ''} ${
+                      canDrawBoxes && !imgLoading ? 'cursor-crosshair select-none touch-none' : ''
                     }`}
-                  />
+                    onPointerDown={handleOverlayPointerDown}
+                    onPointerMove={handleOverlayPointerMove}
+                    onPointerUp={finishDraftBox}
+                    onPointerCancel={() => {
+                      dragStartRef.current = null;
+                      setDraftBox(null);
+                    }}
+                    data-testid={canDrawBoxes ? 'pdf-redaction-canvas' : undefined}
+                  >
+                    <img
+                      ref={imgRef}
+                      key={`${currentSrc}#${reloadNonce}`}
+                      src={currentSrc}
+                      alt={`${title} — Page ${page} of ${pageCount}`}
+                      draggable={false}
+                      onLoad={() => {
+                        setImgLoading(false);
+                        setImgError(null);
+                      }}
+                      onError={() => {
+                        setImgLoading(false);
+                        setImgError(`Could not render page ${page}. Check that the PDF artifact exists.`);
+                      }}
+                      className={`${activeZoom.imgClass} rounded border border-[var(--wb-border-strong)] bg-white shadow-sm ${
+                        imgLoading ? 'hidden' : 'block'
+                      }`}
+                    />
+
+                    {canDrawBoxes && !imgLoading && (
+                      <>
+                        {pageBoxes.map(({ box, index }, localIdx) => (
+                          <div
+                            key={`${box.page}-${index}`}
+                            data-testid="pdf-redaction-box"
+                            style={{
+                              left: `${box.x * 100}%`,
+                              top: `${box.y * 100}%`,
+                              width: `${box.width * 100}%`,
+                              height: `${box.height * 100}%`,
+                            }}
+                            className="absolute bg-black/85 border border-red-500 shadow-sm group"
+                          >
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                handleRemoveBox(index);
+                              }}
+                              aria-label={`Remove redaction box ${localIdx + 1} on page ${page}`}
+                              title="Remove redaction box"
+                              className="absolute -top-2 -right-2 h-4 w-4 rounded-full bg-red-600 text-white flex items-center justify-center shadow cursor-pointer opacity-90 hover:opacity-100"
+                            >
+                              <X size={10} />
+                            </button>
+                          </div>
+                        ))}
+                        {draftBox && draftBox.width > 0 && draftBox.height > 0 && (
+                          <div
+                            data-testid="pdf-redaction-draft-box"
+                            style={{
+                              left: `${draftBox.x * 100}%`,
+                              top: `${draftBox.y * 100}%`,
+                              width: `${draftBox.width * 100}%`,
+                              height: `${draftBox.height * 100}%`,
+                            }}
+                            className="absolute bg-black/50 border-2 border-dashed border-red-500 pointer-events-none"
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               )
             )}
