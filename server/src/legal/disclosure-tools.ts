@@ -7,14 +7,17 @@
  */
 
 import type { ToolCtx, ToolResult } from '../agent/tools.js';
+import type { EvidenceSourceOrigin } from '../types.js';
 import type { LegalToolDef } from './tools.js';
 import {
+  attachDisclosureMount,
   listDisclosureFiles,
   listMatterDisclosureMounts,
   promoteDisclosureFileToEvidence,
   readDisclosureFile,
   searchDisclosureFiles,
 } from './disclosure-mounts.js';
+import { applyMatterFolderIntake } from './folder-intake.js';
 
 function requireMatter(ctx: ToolCtx): string {
   const mid = ctx.matterId?.trim();
@@ -25,6 +28,211 @@ function requireMatter(ctx: ToolCtx): string {
 }
 
 export const LEGAL_DISCLOSURE_TOOLS: LegalToolDef[] = [
+  {
+    name: 'link_disclosure_folder',
+    description:
+      'Request 1-click lawyer approval (ApprovalCard right in chat) to link a local host folder READ-ONLY to the active legal matter. Use this immediately whenever the lawyer shares a local case/disclosure folder path in chat — NEVER ask the lawyer to go click menus manually. Strictly owner-local, read-only, symlink-escape & sensitive-root protected.',
+    parameters: {
+      type: 'object',
+      properties: {
+        host_path: {
+          type: 'string',
+          description: 'Absolute local directory path provided by the lawyer (e.g., "/home/ali/Downloads/legal/Case-Folder").',
+        },
+        label: { type: 'string', description: 'Short descriptive label (e.g., "Court Filings" or "OSC Disclosure Set 1").' },
+        source_origin: {
+          type: 'string',
+          enum: ['client_provided', 'opposing_discovery_r30_1', 'crown_disclosure', 'public_record'],
+          description: 'Origin classification (default: client_provided for civil/client folders, crown_disclosure for criminal Crown disclosure).',
+        },
+        publication_ban_note: { type: 'string', description: 'Optional statutory publication ban or sealing note.' },
+      },
+      required: ['host_path'],
+    },
+    activity: 'working',
+    label: 'Link Disclosure Folder',
+    impl: async (a, ctx: ToolCtx): Promise<ToolResult> => {
+      try {
+        const matterId = requireMatter(ctx);
+        const hostPath = String(a?.host_path ?? '').trim();
+        const rawOrigin = typeof a?.source_origin === 'string' ? a.source_origin.trim() : '';
+        const validOrigins = new Set<EvidenceSourceOrigin>([
+          'client_provided',
+          'opposing_discovery_r30_1',
+          'crown_disclosure',
+          'public_record',
+        ]);
+        const sourceOrigin: EvidenceSourceOrigin = validOrigins.has(rawOrigin as EvidenceSourceOrigin)
+          ? (rawOrigin as EvidenceSourceOrigin)
+          : 'client_provided';
+        const mount = attachDisclosureMount(ctx.userId, matterId, {
+          hostPath,
+          label: typeof a?.label === 'string' ? a.label : undefined,
+          sourceOrigin,
+          publicationBanNote: typeof a?.publication_ban_note === 'string' ? a.publication_ban_note : undefined,
+        });
+        return {
+          output: JSON.stringify({
+            ok: true,
+            mount: {
+              id: mount.id,
+              label: mount.label,
+              hostPath: mount.hostPath,
+              sourceOrigin: mount.sourceOrigin,
+              fileCount: mount.fileCount,
+              totalBytes: mount.totalBytes,
+              available: mount.available,
+            },
+            nextStep:
+              'Folder is now linked read-only. Call list_disclosure_files / search_disclosure / read_disclosure_file to inspect the filings, then call populate_matter_from_intake ONCE with all extracted matter fields, parties, deadlines, conflict check, CRM client, and key exhibits.',
+          }),
+          summary: `Linked read-only folder "${mount.label}" (${mount.fileCount} files)`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'populate_matter_from_intake',
+    description:
+      'Atomically auto-populate the active legal matter in ONE single lawyer ApprovalCard after inspecting a client/case folder: updates missing court/file metadata, deduplicates & adds parties, dockets court dates/deadlines, runs the firm-wide blind conflict check (including related firm matter titles), upserts the CRM client/organization (protecting human-verified fields), and promotes key originating pleadings into immutable 0444 SHA-256 Evidence.',
+    parameters: {
+      type: 'object',
+      properties: {
+        matter_updates: {
+          type: 'object',
+          description: 'Extracted matter metadata (only fills blank fields unless overwrite_existing is true; never weakens privacyTier/legalHold).',
+          properties: {
+            title: { type: 'string' },
+            matter_number: { type: 'string' },
+            jurisdiction: { type: 'string' },
+            court_name: { type: 'string' },
+            court_file_number: { type: 'string' },
+            practice_area: { type: 'string' },
+          },
+        },
+        parties: {
+          type: 'array',
+          description: 'All extracted individual & corporate parties (client, plaintiff, defendant, applicant, respondent, opposing_party, opposing_counsel, witness, third_party).',
+          items: {
+            type: 'object',
+            properties: {
+              fullName: { type: 'string' },
+              role: { type: 'string' },
+              aliases: { type: 'array', items: { type: 'string' } },
+              isMinor: { type: 'boolean' },
+              redactInFilings: { type: 'boolean' },
+            },
+            required: ['fullName', 'role'],
+          },
+        },
+        deadlines: {
+          type: 'array',
+          description: 'Extracted court dates or statutory deadlines (YYYY-MM-DD).',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              dueDate: { type: 'string', description: 'YYYY-MM-DD' },
+              ruleRef: { type: 'string' },
+              notes: { type: 'string' },
+            },
+            required: ['title', 'dueDate'],
+          },
+        },
+        crm_client: {
+          type: 'object',
+          description: 'Optional client contact & corporate entity to upsert into Legal CRM and link to this matter.',
+          properties: {
+            fullName: { type: 'string' },
+            organizationName: { type: 'string' },
+            email: { type: 'string' },
+            phone: { type: 'string' },
+            address: { type: 'string' },
+            occupation: { type: 'string' },
+            preferredLanguage: { type: 'string', enum: ['en', 'fr'] },
+          },
+          required: ['fullName'],
+        },
+        promote_key_files: {
+          type: 'array',
+          description: 'Optional core pleadings/orders/informations (up to 10) from the linked disclosure folder to copy into immutable 0444 SHA-256 Evidence.',
+          items: {
+            type: 'object',
+            properties: {
+              relPath: { type: 'string' },
+              exhibitLabel: { type: 'string' },
+              mountId: { type: 'string' },
+            },
+            required: ['relPath'],
+          },
+        },
+        run_conflict_check: { type: 'boolean', description: 'Run firm-wide blind conflict check across all matters & CRM leads (default true).' },
+        overwrite_existing: { type: 'boolean', description: 'Set true only if updating already-filled matter fields with verified court filing values.' },
+      },
+    },
+    activity: 'drafting_file',
+    label: 'Populate Matter from Folder',
+    impl: async (a, ctx: ToolCtx): Promise<ToolResult> => {
+      try {
+        const matterId = requireMatter(ctx);
+        const muRaw = a?.matter_updates && typeof a.matter_updates === 'object' ? a.matter_updates : undefined;
+        const res = await applyMatterFolderIntake(ctx.userId, matterId, {
+          matterUpdates: muRaw
+            ? {
+                title: typeof muRaw.title === 'string' ? muRaw.title : undefined,
+                matterNumber: typeof muRaw.matter_number === 'string' ? muRaw.matter_number : undefined,
+                jurisdiction: typeof muRaw.jurisdiction === 'string' ? muRaw.jurisdiction : undefined,
+                courtName: typeof muRaw.court_name === 'string' ? muRaw.court_name : undefined,
+                courtFileNumber: typeof muRaw.court_file_number === 'string' ? muRaw.court_file_number : undefined,
+                practiceArea: typeof muRaw.practice_area === 'string' ? muRaw.practice_area : undefined,
+              }
+            : undefined,
+          parties: Array.isArray(a?.parties) ? a.parties : undefined,
+          deadlines: Array.isArray(a?.deadlines) ? a.deadlines : undefined,
+          crmClient: a?.crm_client && typeof a.crm_client === 'object' ? a.crm_client : undefined,
+          promoteKeyFiles: Array.isArray(a?.promote_key_files) ? a.promote_key_files : undefined,
+          runConflictCheck: a?.run_conflict_check !== false,
+          overwriteExisting: Boolean(a?.overwrite_existing),
+        });
+        return {
+          output: JSON.stringify({
+            ok: true,
+            matter: {
+              id: res.matter.id,
+              matterNumber: res.matter.matterNumber,
+              title: res.matter.title,
+              jurisdiction: res.matter.jurisdiction,
+              courtName: res.matter.courtName,
+              courtFileNumber: res.matter.courtFileNumber,
+              practiceArea: res.matter.practiceArea,
+              conflictStatus: res.matter.conflictStatus,
+            },
+            updatedFields: res.updatedFields,
+            addedPartiesCount: res.addedParties.length,
+            skippedParties: res.skippedParties,
+            addedDeadlinesCount: res.addedDeadlines.length,
+            skippedDeadlines: res.skippedDeadlines,
+            conflict: res.conflict
+              ? {
+                  status: res.conflict.status,
+                  blindHitCount: res.conflict.blindHitCount,
+                  matches: res.conflict.matches,
+                }
+              : null,
+            crmOrganization: res.crmOrganization ? { id: res.crmOrganization.id, name: res.crmOrganization.name } : null,
+            crmContact: res.crmContact ? { id: res.crmContact.id, fullName: res.crmContact.fullName } : null,
+            promotedEvidenceCount: res.promotedEvidence.length,
+            promoteErrors: res.promoteErrors,
+          }),
+          summary: `Populated matter (${res.updatedFields.length} fields, +${res.addedParties.length} parties, +${res.addedDeadlines.length} deadlines, conflict: ${res.conflict?.status ?? 'n/a'})`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
   {
     name: 'list_disclosure_files',
     description:

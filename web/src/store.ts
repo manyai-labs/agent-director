@@ -276,6 +276,16 @@ export const useStore = create<State>((set, get) => ({
         return;
       case 'rows':
         s.upsertRows(ev.botId, ev.generation, ev.rows);
+        if (
+          ev.rows.some(
+            (r) =>
+              r.body.type === 'tool-call' &&
+              r.body.status === 'done' &&
+              (r.body.name === 'populate_matter_from_intake' || r.body.name === 'link_disclosure_folder'),
+          )
+        ) {
+          useLegalStore.getState().loadLegalContext().catch(() => {});
+        }
         return;
       case 'cleared': {
         const activeMatterId = useLegalStore.getState().activeMatterId ?? null;

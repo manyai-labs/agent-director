@@ -112,6 +112,7 @@ const legalRoutesMod = await import('../server/dist/legal/routes.js');
 const mainRoutesMod = await import('../server/dist/routes.js');
 const disclosureMounts = await import('../server/dist/legal/disclosure-mounts.js');
 const promptMod = await import('../server/dist/agent/prompt.js');
+const agentToolsMod = await import('../server/dist/agent/tools.js');
 
 const legalApi = legalRoutesMod.legalApi ?? legalRoutesMod.default;
 const mcpApi = mcpRoutesMod.mcpServersApi;
@@ -4813,6 +4814,182 @@ with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
     } finally {
       fs.rmSync(discTmp, { recursive: true, force: true });
       fs.rmSync(outsideSecretPath, { force: true });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 44. IN-CHAT FOLDER LINK + 1-CLICK ATOMIC CASE AUTO-FILL + BLIND TITLE CONFLICT SCAN
+  // ---------------------------------------------------------------------------
+  await test('44. In-chat link_disclosure_folder & populate_matter_from_intake require ApprovalCard, atomically fill matter/parties/deadlines/CRM/evidence idempotently & detect title-only conflicts', async () => {
+    const discIntakeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bothq-intake-'));
+    try {
+      // PolicyBroker MUST require explicit ApprovalCard ('ask') for both tools
+      assert.equal(agentToolsMod.GATED_OWN_TOOLS.has('link_disclosure_folder'), true);
+      assert.equal(agentToolsMod.GATED_OWN_TOOLS.has('populate_matter_from_intake'), true);
+      assert.equal(
+        broker.evaluatePolicy({
+          userId,
+          botId: director.id,
+          toolName: 'link_disclosure_folder',
+          args: { host_path: discIntakeTmp },
+        }).decision,
+        'ask',
+      );
+      assert.equal(
+        broker.evaluatePolicy({
+          userId,
+          botId: director.id,
+          toolName: 'populate_matter_from_intake',
+          args: { matter_updates: { court_file_number: 'CV-26-009876' } },
+        }).decision,
+        'ask',
+      );
+
+      // Synthetic PDF inside the case folder
+      const claimBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8');
+      fs.writeFileSync(path.join(discIntakeTmp, 'Statement_of_Claim.pdf'), claimBytes);
+
+      // Related firm matter created with TITLE ONLY (zero party rows!)
+      const relatedCrim = matters.createMatter(userId, {
+        title: 'Jordan Solberg Criminal Matter',
+        jurisdiction: 'ca-criminal',
+        privacyTier: 'zero_retention_cloud',
+      });
+
+      // Another lawyer's title-only matter (caller has ZERO access -> must be blind-redacted!)
+      const peerId = 'usr_title_conflict_peer';
+      db.prepare('INSERT OR IGNORE INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(
+        peerId,
+        'peer-title@firm.test',
+        'Peer Partner',
+        now(),
+      );
+      matters.createMatter(peerId, {
+        title: 'Valmont Holdings Regulatory Matter',
+        jurisdiction: 'ca-on-scj-civil',
+        privacyTier: 'strict_local',
+      });
+
+      // Verify blind title-match redaction across ethical wall
+      const blindRes = matters.checkMatterConflicts(userId, {
+        candidateParties: [{ fullName: 'Alex Valmont', role: 'client' }],
+      });
+      assert.equal(blindRes.status, 'blind_escalated');
+      assert.ok(
+        blindRes.matches.some(
+          (m) => m.matchSource === 'matter_title' && m.blindRedacted === true && m.matchedMatterId === 'REDACTED',
+        ),
+        'Unauthorized title-only firm matter MUST trigger a blind-redacted collision without leaking its title',
+      );
+
+      // Fresh civil shell matter (no courtFileNumber, no parties, no deadlines, no folder yet)
+      const civilShell = matters.createMatter(userId, {
+        title: 'Solberg Civil File',
+        jurisdiction: 'ca-on-scj-civil',
+        privacyTier: 'zero_retention_cloud',
+      });
+
+      // System prompt instructs AI to call link_disclosure_folder + populate_matter_from_intake even with 0 folders linked
+      const emptyPrompt = await promptMod.instructionsFor(userId, director.id, civilShell.id);
+      assert.match(emptyPrompt, /link_disclosure_folder/);
+      assert.match(emptyPrompt, /populate_matter_from_intake/);
+
+      // Tool ctx for direct tool invocation
+      const toolCtx = {
+        userId,
+        botId: director.id,
+        matterId: civilShell.id,
+        depth: 0,
+        enqueueBotMessage: () => {},
+      };
+      const linkTool = agentToolsMod.toolMap.get('link_disclosure_folder');
+      const popTool = agentToolsMod.toolMap.get('populate_matter_from_intake');
+      assert.ok(linkTool && popTool);
+
+      // Sensitive root rejected via in-chat link_disclosure_folder tool
+      const badLinkOut = JSON.parse((await linkTool.impl({ host_path: '/etc' }, toolCtx)).output);
+      assert.equal(badLinkOut.ok, false);
+
+      // Link synthetic case folder read-only via in-chat tool
+      const goodLinkOut = JSON.parse(
+        (
+          await linkTool.impl(
+            { host_path: discIntakeTmp, label: 'Court Filings', source_origin: 'client_provided' },
+            toolCtx,
+          )
+        ).output,
+      );
+      assert.equal(goodLinkOut.ok, true);
+      assert.equal(goodLinkOut.mount.fileCount, 1);
+
+      // Pre-seed a human-verified CRM contact email -> agent auto-fill MUST preserve it
+      crmStore.upsertCrmContact(userId, {
+        fullName: 'Seyed Jordan Solberg',
+        email: 'verified-human@solberg.test',
+        evidenceSource: 'human_verified',
+        isAgentWrite: false,
+      });
+
+      // Run 1-click atomic populate_matter_from_intake
+      const intakeArgs = {
+        matter_updates: {
+          court_name: 'Ontario Superior Court of Justice',
+          court_file_number: 'CV-26-009876',
+          practice_area: 'Commercial / Corporate',
+        },
+        parties: [
+          { fullName: 'Seyed Jordan Solberg', role: 'defendant' },
+          { fullName: 'Northstar Prime Group Ltd.', role: 'defendant' },
+          { fullName: 'Synthetic Plaintiff Corp.', role: 'plaintiff' },
+        ],
+        deadlines: [{ title: 'Return of Motion Hearing', dueDate: '2027-04-15', ruleRef: 'R. 37.06' }],
+        crm_client: {
+          fullName: 'Seyed Jordan Solberg',
+          organizationName: 'Northstar Prime Group Ltd.',
+          email: 'extracted-pdf-noise@example.test',
+        },
+        promote_key_files: [{ relPath: 'Statement_of_Claim.pdf', exhibitLabel: 'Originating Pleading' }],
+      };
+
+      const pop1 = JSON.parse((await popTool.impl(intakeArgs, toolCtx)).output);
+      assert.equal(pop1.ok, true);
+      assert.equal(pop1.matter.courtFileNumber, 'CV-26-009876');
+      assert.equal(pop1.addedPartiesCount, 3);
+      assert.equal(pop1.addedDeadlinesCount, 1);
+      assert.equal(pop1.promotedEvidenceCount, 1);
+      assert.equal(pop1.crmOrganization?.name, 'Northstar Prime Group Ltd.');
+      // Title-only related firm matter detected visibly for authorized owner!
+      assert.ok(
+        pop1.conflict?.matches?.some(
+          (m) => m.matchedMatterId === relatedCrim.id && m.matchSource === 'matter_title' && m.blindRedacted === false,
+        ),
+        'Firm-wide conflict check must catch related title-only firm matter for authorized counsel',
+      );
+      // Human-verified CRM email MUST NOT be overwritten by agent intake parse
+      const savedContact = crmStore.listCrmContacts(userId, 'Solberg')[0];
+      assert.equal(savedContact.email, 'verified-human@solberg.test');
+      // Promoted pleading stored as immutable 0444 SHA-256 evidence
+      const evList = matters.listMatterEvidence(userId, civilShell.id);
+      assert.equal(evList.length, 1);
+      assert.equal(matters.verifyEvidenceIntegrity(civilShell.id, evList[0].id).ok, true);
+      assert.equal(fs.statSync(matters.resolveMatterFilePath(civilShell.id, evList[0].relPath)).mode & 0o777, 0o444);
+
+      // Re-running exact same intake payload MUST be 100% idempotent (0 duplicates!)
+      const pop2 = JSON.parse((await popTool.impl(intakeArgs, toolCtx)).output);
+      assert.equal(pop2.ok, true);
+      assert.equal(pop2.addedPartiesCount, 0);
+      assert.equal(pop2.skippedParties, 3);
+      assert.equal(pop2.addedDeadlinesCount, 0);
+      assert.equal(pop2.skippedDeadlines, 1);
+      assert.equal(pop2.promotedEvidenceCount, 0);
+
+      // Audit trail recorded
+      const intakeAudit = db
+        .prepare("SELECT * FROM audit_log WHERE user_id=? AND action='legal:folder_intake_applied' ORDER BY created_at DESC LIMIT 1")
+        .get(userId);
+      assert.ok(intakeAudit, 'legal:folder_intake_applied audit entry must exist');
+    } finally {
+      fs.rmSync(discIntakeTmp, { recursive: true, force: true });
     }
   });
 } finally {

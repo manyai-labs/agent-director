@@ -48,7 +48,7 @@ const RESTRICTED_MARKER_RE =
 
 export function assignEvidenceBand(source: string): EvidenceBand {
   const s = (source || 'human_entry').toLowerCase();
-  if (/^(human_entry|official_id|signed_letter|court_record|lawyer_verified)$/.test(s)) return 'verified';
+  if (/^(human_entry|human_verified|official_id|signed_letter|court_record|lawyer_verified)$/.test(s)) return 'verified';
   if (/^(email_header|intake_parse|relaticle_bd|twenty_bd|portal_submit)$/.test(s)) return 'probable';
   return 'possible';
 }

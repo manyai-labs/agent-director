@@ -362,8 +362,18 @@ export function upsertCrmContact(
   let existing: any = null;
   if (input.id) {
     existing = db.prepare('SELECT * FROM crm_contacts WHERE id=? AND user_id=?').get(input.id, userId);
-  } else if (lowerEmail) {
-    existing = db.prepare('SELECT * FROM crm_contacts WHERE lower_email=? AND user_id=?').get(lowerEmail, userId);
+  } else {
+    if (lowerEmail) {
+      existing = db.prepare('SELECT * FROM crm_contacts WHERE lower_email=? AND user_id=?').get(lowerEmail, userId);
+    }
+    if (!existing) {
+      const normName = normalizePartyName(fullName);
+      if (normName.length >= 2) {
+        existing = db
+          .prepare('SELECT * FROM crm_contacts WHERE normalized_name=? AND user_id=? ORDER BY updated_at DESC LIMIT 1')
+          .get(normName, userId);
+      }
+    }
   }
 
   if (existing) {

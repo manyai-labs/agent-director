@@ -1400,6 +1400,8 @@ export const GATED_OWN_TOOLS: ReadonlySet<string> = new Set([
   'update_skill',
   'create_routine',
   'create_event_routine',
+  'link_disclosure_folder',
+  'populate_matter_from_intake',
 ]);
 
 export function policyFor(userId: string, toolName: string, args: any, botId?: string | null): Policy {

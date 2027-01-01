@@ -589,7 +589,7 @@ export interface ConflictMatch {
   matchedMatterTitle: string;
   matchedPartyName: string;
   matchedPartyRole: string;
-  matchSource?: 'matter_party' | 'crm_lead' | 'crm_declined_lead' | 'crm_org_affiliate';
+  matchSource?: 'matter_party' | 'matter_title' | 'crm_lead' | 'crm_declined_lead' | 'crm_org_affiliate';
   blindRedacted?: boolean;
   severity: 'conflict_detected' | 'potential_match';
   reason: string;
@@ -600,6 +600,35 @@ export interface ConflictCheckResult {
   checkedAt: number;
   blindHitCount: number;
   matches: ConflictMatch[];
+}
+
+const CONFLICT_TITLE_STOPWORDS = new Set([
+  'matter', 'criminal', 'civil', 'family', 'court', 'motion', 'claim', 'claims', 'action', 'appeal',
+  'estate', 'trust', 'group', 'limited', 'company', 'canada', 'ontario', 'toronto', 'quebec', 'alberta',
+  'british', 'columbia', 'federal', 'superior', 'supreme', 'justice', 'crown', 'client', 'vendor',
+  'counsel', 'partner', 'partners', 'associates', 'holdings', 'capital', 'ventures', 'services',
+  'solutions', 'systems', 'industries', 'enterprises', 'properties', 'management', 'international',
+  'foundation', 'synthetic', 'sample', 'example', 'default', 'record', 'dispute', 'defence', 'defense',
+  'hearing', 'trial', 'breach', 'contract', 'intake', 'conflict', 'screening', 'ethical', 'portal',
+  'retainer', 'invoice', 'billing', 'archive', 'precedent', 'timeline', 'deadline', 'disclosure',
+  'litigation', 'commercial', 'corporate', 'employment', 'tribunal', 'application', 'proceeding',
+  'plaintiff', 'defendant', 'applicant', 'respondent', 'opposing', 'witness', 'general', 'private',
+  'strict', 'local', 'cloud', 'isolated', 'guardrail', 'workbench', 'director', 'precision',
+]);
+
+function titleMatchesCandidate(candForms: string[], normalizedTitle: string): boolean {
+  if (!normalizedTitle || normalizedTitle.length < 3) return false;
+  if (formsCollide(candForms, [normalizedTitle])) return true;
+  const titleWords = new Set(normalizedTitle.split(' ').filter(Boolean));
+  for (const cf of candForms) {
+    const tokens = cf.split(' ').filter(Boolean);
+    if (tokens.length < 2) continue;
+    const surname = tokens[tokens.length - 1];
+    if (surname.length >= 6 && !CONFLICT_TITLE_STOPWORDS.has(surname) && titleWords.has(surname)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function formsCollide(candForms: string[], existingForms: string[]): boolean {
@@ -698,6 +727,14 @@ export function checkMatterConflicts(
     )
     .all(input.matterId ?? null, input.matterId ?? null) as any[];
 
+  const allOtherMatters = db
+    .prepare(
+      `SELECT id, user_id, matter_number, title, status
+       FROM matters
+       WHERE (? IS NULL OR id <> ?)`,
+    )
+    .all(input.matterId ?? null, input.matterId ?? null) as any[];
+
   const leadRows = (() => {
     try {
       return db
@@ -725,6 +762,7 @@ export function checkMatterConflicts(
 
     const { extraForms, orgMap } = collectCorporateAffiliateForms(baseForms);
     const allCandForms = [...baseForms, ...extraForms];
+    const matchedMatterIdsForCand = new Set<string>();
 
     // 1. Check ALL firm matters (with blind ethical-wall redaction when caller lacks access / is screened_out)
     for (const row of existingRows) {
@@ -742,6 +780,7 @@ export function checkMatterConflicts(
       if (!formsCollide(allCandForms, existingForms)) continue;
 
       const matchedMatterId = String(row.matter_id);
+      matchedMatterIdsForCand.add(matchedMatterId);
       const callerRole = resolveMatterRole(userId, matchedMatterId);
       const canSeeMatter = callerRole !== null;
       const viaAffiliate = !formsCollide(baseForms, existingForms);
@@ -794,6 +833,58 @@ export function checkMatterConflicts(
         reason: adverse
           ? `Adverse party collision${affiliateLabel ? ` via corporate affiliate (${affiliateLabel})` : ''} with existing matter ${row.matter_number || matchedMatterId} (${row.role}). Review ethical wall / MacDonald Estate obligations before proceeding.`
           : `Same party${affiliateLabel ? ` (via corporate affiliate ${affiliateLabel})` : ''} appears in existing matter ${row.matter_number || matchedMatterId} (${row.role}).`,
+      });
+    }
+
+    // 1b. Also check firm matters by title (catches newly opened matters before party rows are populated,
+    //     while preserving strict blind ethical-wall redaction when caller lacks access / is screened_out).
+    for (const om of allOtherMatters) {
+      const omId = String(om.id);
+      if (matchedMatterIdsForCand.has(omId)) continue;
+      const normTitle = normalizePartyName(String(om.title ?? ''));
+      if (!titleMatchesCandidate(allCandForms, normTitle)) continue;
+
+      const callerRole = resolveMatterRole(userId, omId);
+      const canSeeMatter = callerRole !== null;
+      if (!canSeeMatter) {
+        blindHitCount++;
+        matches.push({
+          candidateName: cand.fullName,
+          candidateRole: cand.role,
+          matchedMatterId: 'REDACTED',
+          matchedMatterNumber: 'RESTRICTED',
+          matchedMatterTitle: 'Restricted Firm Matter (Ethical Wall)',
+          matchedPartyName: 'REDACTED',
+          matchedPartyRole: 'restricted',
+          matchSource: 'matter_title',
+          blindRedacted: true,
+          severity: 'conflict_detected',
+          reason:
+            'Blind firm-wide conflict hit on a restricted/screened firm matter title. Do NOT gather further confidential facts; escalate immediately to the firm Conflict Officer under MacDonald Estate v. Martin.',
+        });
+        recordLegalAudit({
+          userId,
+          matterId: input.matterId ?? null,
+          actor: 'policy',
+          action: 'legal:blind_conflict_hit',
+          detail: { candidateRole: cand.role, collidingMatterId: omId, viaTitle: true },
+        });
+        continue;
+      }
+
+      const adverse = ADVERSE_ROLE_RE.test(cand.role);
+      matches.push({
+        candidateName: cand.fullName,
+        candidateRole: cand.role,
+        matchedMatterId: omId,
+        matchedMatterNumber: String(om.matter_number ?? ''),
+        matchedMatterTitle: String(om.title ?? ''),
+        matchedPartyName: String(om.title ?? ''),
+        matchedPartyRole: 'matter_title',
+        matchSource: 'matter_title',
+        blindRedacted: false,
+        severity: adverse ? 'conflict_detected' : 'potential_match',
+        reason: `Candidate "${cand.fullName}" matches existing firm matter "${om.title}" (${om.matter_number || omId}). Verify whether this is a related client file or an adverse conflict.`,
       });
     }
 

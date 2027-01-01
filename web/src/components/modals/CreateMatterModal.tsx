@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Briefcase,
   CheckCircle2,
+  FolderLock,
   Lock,
   Plus,
   Search,
@@ -13,23 +14,30 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_JURISDICTIONS,
+  SOURCE_ORIGIN_META,
   legalApi,
   type ConflictCheckResult,
   type CreateMatterPartyInput,
   type JurisdictionSummary,
   type Matter,
+  type MatterDisclosureMount,
   type PartyRole,
   type PrivacyTier,
+  type SourceOrigin,
   type WorkspaceMode,
 } from '../../lib/legalApi';
 import { Icon } from '../Icon';
 import { Modal } from './Modal';
 
+export interface CreateMatterResultMeta {
+  autoIntakeMount?: MatterDisclosureMount | null;
+}
+
 export interface CreateMatterModalProps {
   workspaceMode: WorkspaceMode;
   defaultJurisdiction?: string;
   jurisdictions?: JurisdictionSummary[];
-  onCreated: (matter: Matter) => void;
+  onCreated: (matter: Matter, meta?: CreateMatterResultMeta) => void;
   onClose: () => void;
 }
 
@@ -104,6 +112,13 @@ export function CreateMatterModal({
   const [privacyTier, setPrivacyTier] = useState<PrivacyTier>('strict_local');
   const [qcLaw25PiaAttested, setQcLaw25PiaAttested] = useState(false);
 
+  // Optional Read-Only Case / Disclosure Folder for instant 1-step AI auto-fill
+  const [folderPath, setFolderPath] = useState('');
+  const [folderOrigin, setFolderOrigin] = useState<SourceOrigin>(
+    initialJurisdiction === 'ca-criminal' ? 'crown_disclosure' : 'client_provided',
+  );
+  const [autoFillFromFolder, setAutoFillFromFolder] = useState(true);
+
   const [parties, setParties] = useState<PartyDraft[]>(() => [
     { key: nextPartyKey(), role: isLawyer ? 'client' : 'applicant', fullName: '', isMinor: false, redactInFilings: false },
     { key: nextPartyKey(), role: 'opposing_party', fullName: '', isMinor: false, redactInFilings: false },
@@ -153,6 +168,9 @@ export function CreateMatterModal({
     if (nextId === 'ca-on-scj-family') {
       setPracticeArea('Family Law');
       setPrivacyTier('strict_local');
+    } else if (nextId === 'ca-criminal') {
+      setPracticeArea('Criminal / Regulatory');
+      setFolderOrigin('crown_disclosure');
     } else if (nextId === 'ca-fc') {
       setPracticeArea('Federal / Judicial Review');
     } else if (nextId === 'ca-qc-cs') {
@@ -273,7 +291,26 @@ export function CreateMatterModal({
         }
       }
 
-      onCreated(res.matter);
+      let attachedMount: MatterDisclosureMount | null = null;
+      if (folderPath.trim()) {
+        try {
+          const mRes = await legalApi.attachDisclosureMount(res.matter.id, {
+            hostPath: folderPath.trim(),
+            sourceOrigin: folderOrigin,
+          });
+          attachedMount = mRes.mount;
+        } catch (mountErr) {
+          setError(
+            `Matter created, but could not link folder: ${(mountErr as Error).message || 'check path'}`,
+          );
+          onCreated(res.matter);
+          return;
+        }
+      }
+
+      onCreated(res.matter, {
+        autoIntakeMount: attachedMount && autoFillFromFolder ? attachedMount : null,
+      });
     } catch (err) {
       setError((err as Error).message || 'Could not create matter.');
       setBusy(false);
@@ -568,6 +605,57 @@ export function CreateMatterModal({
                   </div>
                 </div>
               ))}
+            </div>
+          </section>
+
+          {/* Section 1b: Optional Local Case / Disclosure Folder for AI Auto-Fill */}
+          <section className="space-y-2.5">
+            <div className="cfg-section__label inline-flex items-center gap-1.5">
+              <FolderLock size={12} />
+              <span>Client / Case Folder (Optional — Read-Only AI Auto-Fill)</span>
+            </div>
+            <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-panel)] p-3 space-y-2.5">
+              <div className="text-[11px] text-[var(--wb-ink-muted)] leading-snug">
+                Point to a local folder of filings or disclosure. Chief of Staff links it{' '}
+                <strong>read-only</strong> (zero duplication) and can automatically extract the
+                court file #, parties, deadlines, conflicts, and CRM client for your 1-click approval.
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  className="text-input font-mono sm:col-span-2"
+                  placeholder="/home/user/Downloads/legal/Client-Case-Folder"
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  data-testid="create-matter-folder-input"
+                />
+                <select
+                  className="text-input"
+                  value={folderOrigin}
+                  onChange={(e) => setFolderOrigin(e.target.value as SourceOrigin)}
+                  aria-label="Folder source origin"
+                >
+                  {(Object.keys(SOURCE_ORIGIN_META) as SourceOrigin[]).map((key) => (
+                    <option key={key} value={key}>
+                      {SOURCE_ORIGIN_META[key].shortLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {folderPath.trim().length > 0 && (
+                <label className="flex items-center gap-2 text-[11.5px] text-[var(--wb-ink)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoFillFromFolder}
+                    onChange={(e) => setAutoFillFromFolder(e.target.checked)}
+                    className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--wb-accent)]"
+                  />
+                  <span>
+                    Auto-fill court details, parties, deadlines, conflict check &amp; CRM from this
+                    folder right after creation
+                  </span>
+                </label>
+              )}
             </div>
           </section>
 

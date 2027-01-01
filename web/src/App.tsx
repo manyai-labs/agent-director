@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, type CSSProperties, type ReactNode } from 'react';
 import { startEvents } from './lib/events';
-import { isConnectedMessage, onConnectedChannel } from './lib/api';
+import { api, isConnectedMessage, onConnectedChannel } from './lib/api';
 import { useStore } from './store';
 import { ChatView } from './components/ChatView';
 import { DetailsPanel } from './components/DetailsPanel';
@@ -208,10 +208,27 @@ function Shell() {
             workspaceMode={legalProfile?.workspaceMode ?? 'lawyer'}
             defaultJurisdiction={legalProfile?.defaultJurisdiction ?? 'ca-on-scj-civil'}
             jurisdictions={legalJurisdictions}
-            onCreated={(matter) => {
+            onCreated={(matter, meta) => {
               const ls = useLegalStore.getState();
               ls.addMatter(matter, true);
               ls.setCreateMatterOpen(false);
+              if (meta?.autoIntakeMount) {
+                const mount = meta.autoIntakeMount;
+                useConfigUI.getState().setView('chat');
+                const st = useStore.getState();
+                const currentBot = st.bots.find((b) => b.id === st.selectedBotId && b.kind !== 'room');
+                const targetBot =
+                  currentBot ??
+                  st.bots.find((b) => b.isPrimary && b.kind !== 'room') ??
+                  st.bots.find((b) => b.kind !== 'room');
+                if (targetBot) {
+                  if (st.selectedBotId !== targetBot.id) {
+                    st.selectBot(targetBot.id);
+                  }
+                  const kickoff = `I linked the read-only case folder "${mount.label}" (${mount.fileCount} files, origin: ${mount.sourceOrigin}) to this matter. Please inspect the filings inside it, run the firm-wide blind conflict check across all firm matters and CRM records, and propose auto-populating this matter (court name, court file #, practice area, parties, deadlines, CRM client/entity, and key originating pleadings) in a single populate_matter_from_intake approval card.`;
+                  void api.send(targetBot.id, kickoff, { matterId: matter.id }).catch(() => {});
+                }
+              }
             }}
             onClose={() => useLegalStore.getState().setCreateMatterOpen(false)}
           />
