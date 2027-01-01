@@ -917,15 +917,28 @@ class CourtPdfBuilder:
 
         # Caption parties
         self.draw_text_block("BETWEEN:", align="left", bold=True, single_spaced=True, space_before_pt=6.0, space_after_pt=4.0)
-        applicants = caption.get("applicantsOrPlaintiffs") or ["[APPLICANT / PLAINTIFF]"]
+        is_fr_qc = str(spec.get("jurisdictionId") or "").lower().startswith("ca-qc")
+        applicants = caption.get("applicantsOrPlaintiffs") or (["[DEMANDEUR]"] if is_fr_qc else ["[APPLICANT / PLAINTIFF]"])
         for p_name in applicants:
             self.draw_text_block(format_party_name(p_name, bold_caps), align="center", bold=bold_caps, single_spaced=True, space_after_pt=2.0)
-        self.draw_text_block(caption.get("applicantRoleLabel") or "Plaintiff / Applicant", align="right", italic=True, single_spaced=True, space_after_pt=6.0)
-        self.draw_text_block("- and -", align="center", single_spaced=True, space_after_pt=6.0)
-        respondents = caption.get("respondentsOrDefendants") or ["[RESPONDENT / DEFENDANT]"]
+        self.draw_text_block(
+            caption.get("applicantRoleLabel") or ("Demandeur" if is_fr_qc else "Plaintiff / Applicant"),
+            align="right",
+            italic=True,
+            single_spaced=True,
+            space_after_pt=6.0,
+        )
+        self.draw_text_block("- c. -" if is_fr_qc else "- and -", align="center", single_spaced=True, space_after_pt=6.0)
+        respondents = caption.get("respondentsOrDefendants") or (["[DÉFENDEUR]"] if is_fr_qc else ["[RESPONDENT / DEFENDANT]"])
         for r_name in respondents:
             self.draw_text_block(format_party_name(r_name, bold_caps), align="center", bold=bold_caps, single_spaced=True, space_after_pt=2.0)
-        self.draw_text_block(caption.get("respondentRoleLabel") or "Defendant / Respondent", align="right", italic=True, single_spaced=True, space_after_pt=12.0)
+        self.draw_text_block(
+            caption.get("respondentRoleLabel") or ("Défendeur" if is_fr_qc else "Defendant / Respondent"),
+            align="right",
+            italic=True,
+            single_spaced=True,
+            space_after_pt=12.0,
+        )
 
         # Document Title
         self.draw_text_block(model["formTitle"].upper(), align="center", bold=True, single_spaced=True, space_before_pt=8.0, space_after_pt=12.0)
@@ -947,16 +960,23 @@ class CourtPdfBuilder:
         # Affidavit Opening
         if model["isAffidavit"]:
             dep = spec.get("deponent") or {}
-            dep_name = dep.get("fullName") or "[FULL LEGAL NAME]"
-            muni = dep.get("municipality") or "[City/Town of ________]"
-            prov = dep.get("province") or "Ontario"
-            occ = dep.get("occupation") or "[Occupation]"
-            verb = "SOLEMNLY AFFIRM AND SAY" if dep.get("isAffirmed") else "MAKE OATH AND SAY"
-            self.draw_text_block(
-                f"I, {dep_name}, of the {muni}, in the Province of {prov}, {occ}, {verb}:",
-                space_after_pt=8.0,
-                count_as_body=True,
-            )
+            dep_name = dep.get("fullName") or ("[NOM LÉGAL COMPLET]" if is_fr_qc else "[FULL LEGAL NAME]")
+            muni = dep.get("municipality") or ("[Ville de ________]" if is_fr_qc else "[City/Town of ________]")
+            prov = dep.get("province") or ("Québec" if is_fr_qc else "Ontario")
+            occ = dep.get("occupation") or ("[Profession]" if is_fr_qc else "[Occupation]")
+            if is_fr_qc:
+                self.draw_text_block(
+                    f"Je, soussigné(e), {dep_name}, domicilié(e) à {muni}, province de {prov}, {occ}, DÉCLARE SOLENNELLEMENT CE QUI SUIT :",
+                    space_after_pt=8.0,
+                    count_as_body=True,
+                )
+            else:
+                verb = "SOLEMNLY AFFIRM AND SAY" if dep.get("isAffirmed") else "MAKE OATH AND SAY"
+                self.draw_text_block(
+                    f"I, {dep_name}, of the {muni}, in the Province of {prov}, {occ}, {verb}:",
+                    space_after_pt=8.0,
+                    count_as_body=True,
+                )
 
         citations = spec.get("citations") or []
 
@@ -1261,7 +1281,7 @@ def try_upgrade_pdfa2b(raw_pdf_path: str, final_pdf_path: str, title: str) -> st
     icc_path = icc_candidates[-1]
     icc_dir = os.path.dirname(icc_path)
 
-    with tempfile.TemporaryDirectory(prefix="court-pdfa-") as td:
+    with tempfile.TemporaryDirectory(prefix="court-pdfa-", dir=os.path.dirname(os.path.abspath(final_pdf_path))) as td:
         pdfa_def = os.path.join(td, "PDFA_def.ps")
         safe_title = pdf_escape_bytes(to_winansi_bytes(str(title or "")[:120])).decode("ascii")
         pdfa_ps = f"""%!

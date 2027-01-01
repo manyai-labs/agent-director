@@ -473,12 +473,19 @@ export function SingleDocTab({
                                 ? 'FULL TEXT'
                                 : c.verificationDepth.toUpperCase()}
                             </span>
-                            {c.treatmentStatus !== 'good_law' &&
-                              c.treatmentStatus !== 'not_checked' && (
-                                <span className="wb-pill wb-pill--danger">
-                                  {c.treatmentStatus.toUpperCase()}
-                                </span>
-                              )}
+                            {['overturned', 'caution', 'distinguished', 'repealed'].includes(
+                              String(c.treatmentStatus || '').toLowerCase(),
+                            ) && (
+                              <span
+                                className={`wb-pill ${
+                                  ['overturned', 'repealed'].includes(String(c.treatmentStatus).toLowerCase())
+                                    ? 'wb-pill--danger'
+                                    : 'wb-pill--warn'
+                                }`}
+                              >
+                                {c.treatmentStatus.toUpperCase()}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </label>

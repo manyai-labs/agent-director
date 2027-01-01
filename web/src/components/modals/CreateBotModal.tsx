@@ -251,7 +251,7 @@ export function CreateBotModal() {
                           Canadian &amp; U.S. Legal AI Team Bundle
                         </div>
                         <div className="text-[11px] text-[var(--wb-ink-subtle)]">
-                          Deploy all 5 legal specialist bots + skill packs + CanLaw MCP + Local Ollama + Legal War Room in 1 click.
+                          Deploy all 6 legal specialist bots + skill packs + CanLaw MCP + Local Ollama + Legal War Room in 1 click.
                         </div>
                       </div>
                       <button

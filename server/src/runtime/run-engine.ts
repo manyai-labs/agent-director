@@ -24,7 +24,7 @@ import { resolveModelRoute, resolvePrivacyCompliantRoute } from '../providers/re
 import { instructionsFor } from '../agent/prompt.js';
 import { activityFor, toolMap, type ToolCtx } from '../agent/tools.js';
 import { noteCheckinOutcome } from '../proactive.js';
-import type { ActivityKind, MessageBody, ToolCallBody } from '../types.js';
+import type { ActivityKind, Matter, MessageBody, ToolCallBody } from '../types.js';
 import { captureAutoKeyframe, reconstructForkState, saveRunSnapshot } from './dvr.js';
 import { writeRunSpool, type SpoolTurn } from './export-spool.js';
 import { configureRuntimes, runtimeFor } from './runtime-registry.js';
@@ -176,6 +176,79 @@ export function runRetentionSweep(retentionDays = getRuntimeSettings().retention
 
 // ---------- core execution ----------
 
+function buildMatterContextNote(activeMatter: Matter | null): string {
+  if (!activeMatter) return '';
+  return `[ACTIVE LEGAL MATTER ETHICAL WALL: id=${activeMatter.id} | number=${activeMatter.matterNumber} | title="${activeMatter.title}" | jurisdiction=${activeMatter.jurisdiction} | mode=${activeMatter.workspaceMode} | privacy_tier=${activeMatter.privacyTier}. Never reference facts, evidence, or parties from any other matter. Never fabricate citations or verbatim quotes.]`;
+}
+
+async function resolveMatterCompliantRoute(opts: {
+  userId: string;
+  botId: string;
+  activeMatter: Matter;
+  baseRoute: ResolvedModelRoute;
+  effort?: string | null;
+}): Promise<{ ok: true; route: ResolvedModelRoute } | { ok: false; reason: string }> {
+  const { userId, botId, activeMatter, baseRoute, effort } = opts;
+  let effectiveRoute: ResolvedModelRoute = baseRoute;
+  let privacyCheck = assertPrivacyTierModelRoute(userId, activeMatter, effectiveRoute);
+  if (!privacyCheck.allowed) {
+    const compliant = await resolvePrivacyCompliantRoute(userId, activeMatter.privacyTier, effort).catch(() => null);
+    if (compliant) {
+      const compliantCheck = assertPrivacyTierModelRoute(userId, activeMatter, compliant);
+      if (compliantCheck.allowed) {
+        recordLegalAudit({
+          userId,
+          botId,
+          matterId: activeMatter.id,
+          actor: 'policy',
+          action: 'legal:privacy_tier_auto_routed',
+          detail: {
+            privacyTier: activeMatter.privacyTier,
+            fromRuntime: baseRoute.runtimeId,
+            fromProvider: baseRoute.providerId,
+            toRuntime: compliant.runtimeId,
+            toProvider: compliant.providerId,
+            toModel: compliant.modelId,
+          },
+        });
+        effectiveRoute = compliant;
+        privacyCheck = compliantCheck;
+      }
+    }
+  }
+  if (!privacyCheck.allowed) {
+    recordLegalAudit({
+      userId,
+      botId,
+      matterId: activeMatter.id,
+      actor: 'policy',
+      action: 'legal:privacy_tier_blocked',
+      detail: {
+        privacyTier: activeMatter.privacyTier,
+        runtimeId: effectiveRoute.runtimeId,
+        providerId: effectiveRoute.providerId,
+        modelId: effectiveRoute.modelId,
+        reason: privacyCheck.reason,
+      },
+    });
+    return {
+      ok: false,
+      reason: privacyCheck.reason || `Model route blocked by matter privacy tier (${activeMatter.privacyTier}).`,
+    };
+  }
+  let allowedFallback = effectiveRoute.fallback;
+  if (allowedFallback) {
+    const fbCheck = assertPrivacyTierModelRoute(userId, activeMatter, allowedFallback);
+    if (!fbCheck.allowed) allowedFallback = undefined;
+  }
+  effectiveRoute = {
+    ...effectiveRoute,
+    fallback: allowedFallback,
+  };
+  (effectiveRoute as any).disablePromptCache = privacyCheck.disablePromptCache;
+  return { ok: true, route: effectiveRoute };
+}
+
 export function enqueueRun(botId: string, trigger: RunTrigger): Promise<string | null> {
   return withBotLock(botId, () => executeNewRun(botId, trigger));
 }
@@ -246,59 +319,20 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
 
   let effectiveRoute: ResolvedModelRoute = route;
   if (activeMatter) {
-    let privacyCheck = assertPrivacyTierModelRoute(user.id, activeMatter, effectiveRoute);
-    if (!privacyCheck.allowed) {
-      // Auto-switch to a verified ZDR (e.g. Venice Private ZDR DeepSeek V4.1 Flash Unrestricted)
-      // or loopback local provider when the bot's default route (e.g. codex-sub/claude-sub) violates the matter tier.
-      const compliant = await resolvePrivacyCompliantRoute(
-        user.id,
-        activeMatter.privacyTier,
-        routeBot.effort,
-      ).catch(() => null);
-      if (compliant) {
-        const compliantCheck = assertPrivacyTierModelRoute(user.id, activeMatter, compliant);
-        if (compliantCheck.allowed) {
-          recordLegalAudit({
-            userId: user.id,
-            botId,
-            matterId: activeMatter.id,
-            actor: 'policy',
-            action: 'legal:privacy_tier_auto_routed',
-            detail: {
-              privacyTier: activeMatter.privacyTier,
-              fromRuntime: route.runtimeId,
-              fromProvider: route.providerId,
-              toRuntime: compliant.runtimeId,
-              toProvider: compliant.providerId,
-              toModel: compliant.modelId,
-            },
-          });
-          effectiveRoute = compliant;
-          privacyCheck = compliantCheck;
-        }
-      }
-    }
-    if (!privacyCheck.allowed) {
-      recordLegalAudit({
-        userId: user.id,
-        botId,
-        matterId: activeMatter.id,
-        actor: 'policy',
-        action: 'legal:privacy_tier_blocked',
-        detail: {
-          privacyTier: activeMatter.privacyTier,
-          runtimeId: effectiveRoute.runtimeId,
-          providerId: effectiveRoute.providerId,
-          modelId: effectiveRoute.modelId,
-          reason: privacyCheck.reason,
-        },
-      });
+    const resolved = await resolveMatterCompliantRoute({
+      userId: user.id,
+      botId,
+      activeMatter,
+      baseRoute: effectiveRoute,
+      effort: routeBot.effort,
+    });
+    if (!resolved.ok) {
       appendRow(
         botId,
         'notice',
         {
           type: 'notice',
-          text: privacyCheck.reason || `Model route blocked by matter privacy tier (${activeMatter.privacyTier}).`,
+          text: resolved.reason,
           tone: 'error',
         },
         { matterId: activeMatter.id },
@@ -306,16 +340,7 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
       emitBot(botId);
       return null;
     }
-    let allowedFallback = effectiveRoute.fallback;
-    if (allowedFallback) {
-      const fbCheck = assertPrivacyTierModelRoute(user.id, activeMatter, allowedFallback);
-      if (!fbCheck.allowed) allowedFallback = undefined;
-    }
-    effectiveRoute = {
-      ...effectiveRoute,
-      ...(allowedFallback ? { fallback: allowedFallback } : { fallback: undefined }),
-    };
-    (effectiveRoute as any).disablePromptCache = privacyCheck.disablePromptCache;
+    effectiveRoute = resolved.route;
   }
 
   // Quarantined Reader zero-tool pre-pass for untrusted triggers (when not already pre-passed by triggers.ts)
@@ -435,9 +460,7 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
   const dryRunNote = isDryRun
     ? '[SUPERVISED DRY-RUN MODE: Read-only tools execute normally. All side-effecting writes (emails, Slack posts, shell/browser mutations, MCP writes) are automatically intercepted and simulated without executing. Complete your full workflow and clearly summarize the exact actions you would take.]'
     : '';
-  const matterContextNote = activeMatter
-    ? `[ACTIVE LEGAL MATTER ETHICAL WALL: id=${activeMatter.id} | number=${activeMatter.matterNumber} | title="${activeMatter.title}" | jurisdiction=${activeMatter.jurisdiction} | mode=${activeMatter.workspaceMode} | privacy_tier=${activeMatter.privacyTier}. Never reference facts, evidence, or parties from any other matter. Never fabricate citations or verbatim quotes.]`
-    : '';
+  const matterContextNote = buildMatterContextNote(activeMatter);
   const dynamicContext = [matterContextNote, routedMem.dynamic || '', evolutionHint, dryRunNote].filter(Boolean).join('\n\n');
   const messages = isRoutine
     ? [{ role: 'user' as const, content: triggerText }]
@@ -526,17 +549,24 @@ export async function enqueueForkedRun(
   const user = db.prepare('SELECT id, email, name FROM users WHERE id=?').get(userId) as any;
   if (!user) return null;
 
-  const route = await resolveModelRoute(user, bot);
-  if (!route) return null;
+  const baseRoute = await resolveModelRoute(user, bot);
+  if (!baseRoute) return null;
 
   const sourceRunRow = db.prepare('SELECT matter_id FROM runs WHERE id=?').get(sourceRunId) as { matter_id?: string | null } | undefined;
   const matterId = sourceRunRow?.matter_id ? String(sourceRunRow.matter_id) : null;
   const activeMatter = matterId ? getMatter(userId, matterId) : null;
   if (matterId && !activeMatter) return null;
+  let route: ResolvedModelRoute = baseRoute;
   if (activeMatter) {
-    const privacyCheck = assertPrivacyTierModelRoute(userId, activeMatter, route);
-    if (!privacyCheck.allowed) return null;
-    (route as any).disablePromptCache = privacyCheck.disablePromptCache;
+    const resolved = await resolveMatterCompliantRoute({
+      userId,
+      botId: bot.id,
+      activeMatter,
+      baseRoute,
+      effort: bot.effort,
+    });
+    if (!resolved.ok) return null;
+    route = resolved.route;
   }
 
   const memProvider = memoryProviderFor(user);
@@ -597,8 +627,9 @@ export async function enqueueForkedRun(
     matterId,
   };
 
+  const forkDynamicContext = [buildMatterContextNote(activeMatter), routedMem.dynamic || ''].filter(Boolean).join('\n\n');
   void withBotLock(bot.id, () =>
-    driveRunSegment(state, bot, route, systemPrefix, routedMem.dynamic || '', { isRoutine: false }),
+    driveRunSegment(state, bot, route, systemPrefix, forkDynamicContext, { isRoutine: false }),
   );
   return { runId, botId: bot.id };
 }
@@ -616,22 +647,38 @@ export function resumeCheckpointedRun(
     const user = bot ? (db.prepare('SELECT id, email, name FROM users WHERE id=?').get(bot.user_id) as any) : null;
     if (!freshRun || !cp || !bot || !user) return;
 
-    const route = await resolveModelRoute(user, bot);
-    if (!route) return;
+    const baseRoute = await resolveModelRoute(user, bot);
+    if (!baseRoute) return;
 
     const matterId: string | null = freshRun.matter_id ? String(freshRun.matter_id) : null;
     const activeMatter = matterId ? getMatter(user.id, matterId) : null;
+    let route: ResolvedModelRoute = baseRoute;
     if (activeMatter) {
-      const privacyCheck = assertPrivacyTierModelRoute(user.id, activeMatter, route);
-      if (!privacyCheck.allowed) {
+      const resolved = await resolveMatterCompliantRoute({
+        userId: user.id,
+        botId: bot.id,
+        activeMatter,
+        baseRoute,
+        effort: bot.effort,
+      });
+      if (!resolved.ok) {
         db.prepare("UPDATE runs SET status='failed', error=?, finished_at=? WHERE id=?").run(
-          privacyCheck.reason || 'Blocked by privacy tier on resume.',
+          resolved.reason,
           now(),
           runId,
         );
+        appendRow(
+          bot.id,
+          'notice',
+          { type: 'notice', text: resolved.reason, tone: 'error' },
+          { matterId: activeMatter.id },
+        );
+        setLive(bot.id, { isRunning: false, activity: null, awaiting: null });
+        emitRunUpdate(user.id, bot.id, runId, 'failed');
+        emitBot(bot.id);
         return;
       }
-      (route as any).disablePromptCache = privacyCheck.disablePromptCache;
+      route = resolved.route;
     }
 
     let messages: RuntimeMessage[] = [];
@@ -674,7 +721,9 @@ export function resumeCheckpointedRun(
       matterId,
     };
 
-    await driveRunSegment(state, bot, route, systemPrefix, '', { isRoutine: Boolean(freshRun.routine_run_id) });
+    await driveRunSegment(state, bot, route, systemPrefix, buildMatterContextNote(activeMatter), {
+      isRoutine: Boolean(freshRun.routine_run_id),
+    });
   });
 }
 

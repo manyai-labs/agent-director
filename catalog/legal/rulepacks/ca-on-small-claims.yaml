@@ -204,7 +204,7 @@ affidavit_rules:
   hearsay_rule_ref: "SCR Rule 15.01 & Rule 18.02 (state clearly what you personally know vs. what someone told you, naming the source)"
   forbid_legal_argument_rule_ref: "SCR Rule 15.01 (plain factual statements with attached supporting receipts, contracts, or emails)"
   prohibit_party_personal_service: false
-  service_rule_ref: "SCR Rule 8.01–8.09 (Form 8A Affidavit of Service; verify current monetary cap — $35,000 / updated Ontario regulation — and 2-year Limitations Act, 2002 limit)"
+  service_rule_ref: "SCR Rule 8.01–8.09 (Form 8A Affidavit of Service; verify current monetary cap — $50,000 under O. Reg. 626/00 s. 1 — and 2-year Limitations Act, 2002 limit)"
 
 commissioning:
   draft_watermark: "UNSWORN DRAFT — MUST BE SWORN/AFFIRMED BEFORE A COMMISSIONER OF OATHS (OR SMALL CLAIMS CLERK)"

@@ -20,7 +20,9 @@ function skillMatchesLegalContext(
   const skillJur = (skill.jurisdiction ?? '').trim().toLowerCase();
   if (matter && skillJur && skillJur !== 'all' && skillJur !== 'general') {
     const matterJur = matter.jurisdiction.trim().toLowerCase();
-    if (matterJur !== skillJur && !matterJur.startsWith(`${skillJur}-`) && !skillJur.startsWith(`${matterJur}-`)) {
+    if (skillJur === 'ca-all') {
+      if (!matterJur.startsWith('ca-')) return false;
+    } else if (matterJur !== skillJur && !matterJur.startsWith(`${skillJur}-`) && !skillJur.startsWith(`${matterJur}-`)) {
       return false;
     }
   }

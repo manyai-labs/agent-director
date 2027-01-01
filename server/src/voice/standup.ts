@@ -92,12 +92,16 @@ export async function buildMorningStandupBrief(userId: string, voiceConfigured: 
   const botNameMap = new Map(bots.map((b) => [b.id, b.name]));
   const chief = bots.find((b) => b.is_primary) ?? bots[0] ?? null;
 
-  // 1. Pending approvals across all bots
+  // 1. Pending approvals across all bots (strictly exclude privileged legal matter runs/rows from cloud voice standup)
   const approvalRows = db
     .prepare(
       `SELECT a.id, a.bot_id, a.tool, a.category, a.full_args_json, a.taint_level, a.created_at
-       FROM approvals a JOIN bots b ON b.id=a.bot_id
+       FROM approvals a
+       JOIN bots b ON b.id=a.bot_id
+       LEFT JOIN runs r ON r.id=a.run_id
+       LEFT JOIN rows rw ON rw.bot_id=a.bot_id AND rw.seq=a.row_seq
        WHERE b.user_id=? AND a.status='pending'
+         AND r.matter_id IS NULL AND rw.matter_id IS NULL
        ORDER BY a.created_at DESC LIMIT 20`,
     )
     .all(userId) as any[];
@@ -118,11 +122,11 @@ export async function buildMorningStandupBrief(userId: string, voiceConfigured: 
     };
   });
 
-  // 2. Indeterminate crash-recovery runs
+  // 2. Indeterminate crash-recovery runs (exclude legal matter runs from cloud voice standup)
   const indRows = db
     .prepare(
       `SELECT id, bot_id, error, started_at FROM runs
-       WHERE user_id=? AND status='indeterminate'
+       WHERE user_id=? AND status='indeterminate' AND matter_id IS NULL
        ORDER BY started_at DESC LIMIT 10`,
     )
     .all(userId) as any[];
@@ -362,12 +366,23 @@ export async function executeStandupVoiceTool(
     if (!approvalId || !decision) return JSON.stringify({ ok: false, error: 'approval_id and allow|deny required' });
     if (decision === 'allow') {
       const apMeta = db
-        .prepare('SELECT a.category, a.taint_level, a.tool FROM approvals a JOIN bots b ON b.id=a.bot_id WHERE a.id=? AND b.user_id=?')
-        .get(approvalId, userId) as { category?: string; taint_level?: number; tool?: string } | undefined;
-      if (apMeta && (apMeta.category === 'shell' || Number(apMeta.taint_level ?? 0) >= 3)) {
-        const reason = apMeta.category === 'shell'
-          ? 'Shell approvals require visual review in the UI and cannot be approved by voice.'
-          : 'Untrusted-context-escalated approvals require visual review in the UI and cannot be approved by voice.';
+        .prepare(
+          `SELECT a.category, a.taint_level, a.tool, r.matter_id AS run_matter_id, rw.matter_id AS row_matter_id
+           FROM approvals a
+           JOIN bots b ON b.id=a.bot_id
+           LEFT JOIN runs r ON r.id=a.run_id
+           LEFT JOIN rows rw ON rw.bot_id=a.bot_id AND rw.seq=a.row_seq
+           WHERE a.id=? AND b.user_id=?`,
+        )
+        .get(approvalId, userId) as
+        | { category?: string; taint_level?: number; tool?: string; run_matter_id?: string | null; row_matter_id?: string | null }
+        | undefined;
+      if (apMeta && (apMeta.run_matter_id || apMeta.row_matter_id || apMeta.category === 'shell' || Number(apMeta.taint_level ?? 0) >= 3)) {
+        const reason = apMeta.run_matter_id || apMeta.row_matter_id
+          ? 'Legal matter approvals require visual review in the UI and cannot be approved by cloud voice.'
+          : apMeta.category === 'shell'
+            ? 'Shell approvals require visual review in the UI and cannot be approved by voice.'
+            : 'Untrusted-context-escalated approvals require visual review in the UI and cannot be approved by voice.';
         recordAudit({
           userId,
           actor: 'user',

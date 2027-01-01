@@ -131,13 +131,13 @@ deadlines:
   seasonal_recess: null
   rules:
     - id: charter_application_record
-      label: "Serve and file Notice of Charter Application, Application Record & Factum (s. 24(2) / s. 11(b) / Garofoli)"
+      label: "Serve and file Form 5 Notice of Application and Constitutional Issue, Application Record & Factum (s. 24(2) / s. 11(b) / Garofoli)"
       trigger: hearing_date
       offset_days: 30
       direction: before
       day_type: calendar
       cutoff_time: null
-      rule_ref: "CPR Rule 27.04 & Rule 30.05 (30 days before hearing unless judge orders otherwise)"
+      rule_ref: "CPR Rule 6.05(1), Rule 27.04(1) & Rule 27.05(1) (30 days before hearing unless judge orders otherwise)"
       conferral_required: true
       notes: "Serve Crown Attorney (and Attorney General of Canada & Ontario under CJA s. 109 at least 15 days prior if challenging constitutional validity of legislation)."
     - id: constitutional_question_notice
@@ -157,7 +157,7 @@ deadlines:
       direction: before
       day_type: calendar
       cutoff_time: null
-      rule_ref: "CPR Rule 27.05(4)"
+      rule_ref: "CPR Rule 27.05(2)"
       conferral_required: false
       notes: "Crown responding materials due at least 10 days before the application hearing unless otherwise scheduled at judicial pre-trial."
 

@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import type { Row } from '@shared/types';
 import { onServerEvent, sortedRows, useStore } from '../store';
+import { useLegalStore } from '../legalStore';
 import { voiceApi, type VoiceSession } from './api';
 import { MicCapture, PcmPlayer, base64ToPcm, createAudioContext, micErrorMessage, openMic, pcmToBase64 } from './audio';
 
@@ -107,7 +108,7 @@ class VoiceCall {
     try {
       this.mic = new MicCapture(this.ctx, stream, (pcm) => this.sendAudio(pcm));
       await this.mic.start();
-      this.sess = await voiceApi.session(this.botId);
+      this.sess = await voiceApi.session(this.botId, useLegalStore.getState().activeMatterId);
       if (this.ended) { void voiceApi.end(this.botId, this.sess.callId, [], 'Cancelled'); return; }
       setV({ callId: this.sess.callId });
       this.connect(this.sess);

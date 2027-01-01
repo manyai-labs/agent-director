@@ -79,9 +79,20 @@ export interface PortalPackageZipResult {
   preview: PortalPackagePreview;
 }
 
-function sanitizeSegment(raw: string, maxLen = 48): string {
+function sanitizeSegment(raw: string, maxLen = 48, preserveFrench = false): string {
+  const base = String(raw || '');
+  if (preserveFrench) {
+    return (
+      base
+        .normalize('NFC')
+        .replace(/[^A-Za-z0-9\u00C0-\u017F -]+/g, '_')
+        .replace(/\s+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, maxLen) || 'Document'
+    );
+  }
   return (
-    String(raw || '')
+    base
       .normalize('NFKD')
       .replace(/[^\x20-\x7E]/g, '')
       .replace(/[^A-Za-z0-9]+/g, '_')
@@ -157,11 +168,13 @@ function collectCandidateFiles(
     const byteSize = fsSync.statSync(abs).size;
     const sha256 = sha256FileSync(abs);
     const prefix = String(seq++).padStart(2, '0');
-    const safeCode = sanitizeSegment(check.formCode, 24);
-    let archiveName = `${prefix}_${labelSlug}_${safeCode}${ext}`;
+    const preserveFr = matter.jurisdiction.toLowerCase().startsWith('ca-qc');
+    const safeCode = sanitizeSegment(check.formCode, 24, preserveFr);
+    const safeLabel = preserveFr ? sanitizeSegment(labelSlug, 48, true) : labelSlug;
+    let archiveName = `${prefix}_${safeLabel}_${safeCode}${ext}`;
     let dedupe = 2;
     while (usedNames.has(archiveName.toLowerCase())) {
-      archiveName = `${prefix}_${labelSlug}_${safeCode}_${dedupe++}${ext}`;
+      archiveName = `${prefix}_${safeLabel}_${safeCode}_${dedupe++}${ext}`;
     }
     usedNames.add(archiveName.toLowerCase());
     const exceeds = byteSize > maxBytes;

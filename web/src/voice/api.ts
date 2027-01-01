@@ -82,7 +82,8 @@ export const voiceApi = {
     optionsInflight = p;
     return p;
   },
-  session: (botId: string) => post<VoiceSession>('/session', { botId }),
+  session: (botId: string, matterId?: string | null) =>
+    post<VoiceSession>('/session', matterId ? { botId, matterId } : { botId }),
   tool: (botId: string, callId: string, name: string, args: unknown) => post<{ output: string; taskSeq?: number }>('/tool', { botId, callId, name, args }),
   standupSession: (voice?: string) => post<StandupSession>('/standup-session', voice ? { voice } : {}),
   standupTool: (name: string, args?: unknown) => post<{ ok: boolean; output: string }>('/standup-tool', { name, args }),
@@ -97,9 +98,10 @@ export const voiceApi = {
     const buf = await res.arrayBuffer();
     return new Int16Array(buf, 0, buf.byteLength >> 1);
   },
-  async transcribe(blob: Blob, language?: string): Promise<string> {
+  async transcribe(blob: Blob, language?: string, matterId?: string | null): Promise<string> {
     const fd = new FormData();
     if (language) fd.append('language', language);
+    if (matterId) fd.append('matterId', matterId);
     const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
     fd.append('file', blob, `dictation.${ext}`);
     const res = await fetch('/api/voice/stt', { method: 'POST', credentials: 'include', body: fd });

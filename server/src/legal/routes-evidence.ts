@@ -725,16 +725,28 @@ evidenceRoutes.post('/matters/:id/portal-package.zip', async (c) => {
       filingCheckIds: body.filingCheckIds,
     });
     const nodeStream = fsSync.createReadStream(res.zipAbsPath);
+    const cleanupZip = () => {
+      try {
+        if (fsSync.existsSync(res.zipAbsPath)) fsSync.unlinkSync(res.zipAbsPath);
+      } catch { /* ignore */ }
+    };
     const webStream = new ReadableStream<Uint8Array>({
       start(controller) {
         nodeStream.on('data', (chunk: string | Buffer) => {
           controller.enqueue(typeof chunk === 'string' ? Buffer.from(chunk) : new Uint8Array(chunk));
         });
-        nodeStream.on('end', () => controller.close());
-        nodeStream.on('error', (err) => controller.error(err));
+        nodeStream.on('end', () => {
+          controller.close();
+          cleanupZip();
+        });
+        nodeStream.on('error', (err) => {
+          controller.error(err);
+          cleanupZip();
+        });
       },
       cancel() {
         nodeStream.destroy();
+        cleanupZip();
       },
     });
     return new Response(webStream, {

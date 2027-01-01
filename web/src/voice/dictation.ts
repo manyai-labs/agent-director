@@ -2,6 +2,7 @@
 // transcribes through the server's STT proxy, and hands the text back to the composer.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { voiceApi } from './api';
+import { useLegalStore } from '../legalStore';
 import { micErrorMessage, openMic } from './audio';
 
 export type DictationState = 'idle' | 'recording' | 'transcribing';
@@ -62,7 +63,11 @@ export function useDictation(onText: (text: string) => void, onError: (msg: stri
         }
         setState('transcribing');
         try {
-          const text = await voiceApi.transcribe(new Blob(r.chunks, { type: mr.mimeType || mime || 'audio/webm' }), cb.current.language);
+          const text = await voiceApi.transcribe(
+            new Blob(r.chunks, { type: mr.mimeType || mime || 'audio/webm' }),
+            cb.current.language,
+            useLegalStore.getState().activeMatterId,
+          );
           if (mounted.current && text) cb.current.onText(text);
         } catch (e) {
           if (mounted.current) cb.current.onError((e as Error).message || 'Transcription failed');

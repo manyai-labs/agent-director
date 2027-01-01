@@ -1021,24 +1021,9 @@ def merge_volume_with_gs(
     with open(marks_path, "w", encoding="ascii") as f:
         f.write("\n".join(mark_lines) + "\n")
 
-    total_input_bytes = sum(os.path.getsize(p) for p in input_pdfs if os.path.isfile(p))
-    # For large court bundles (>5 MB), enable duplicate-image dedup + 150 DPI image downsampling
-    # so Ghostscript finishes rapidly and keeps multi-hundred-page records under JSO 30 MB limits.
-    opt_flags = (
-        [
-            "-dDetectDuplicateImages=true",
-            "-dDownsampleColorImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dColorImageResolution=150",
-            "-dDownsampleGrayImages=true",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dGrayImageResolution=150",
-            "-dDownsampleMonoImages=true",
-            "-dMonoImageResolution=300",
-        ]
-        if total_input_bytes > 5 * 1024 * 1024
-        else ["-dDetectDuplicateImages=true"]
-    )
+    # Preserve court-mandated 300 DPI scan clarity while deduplicating repeated embedded images;
+    # automatic volume splitting handles court portal single-file size caps without degrading legibility.
+    opt_flags = ["-dDetectDuplicateImages=true"]
 
     # Attempt 1: PDF/A-2b merge
     if icc_path:

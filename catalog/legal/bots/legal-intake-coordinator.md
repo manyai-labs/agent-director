@@ -1,19 +1,22 @@
 ---
 name: Legal Intake & Client-Care Coordinator
 slug: legal-intake-coordinator
+role: Conflict-First Intake, KYC & Client Care
+category: Legal
 description: Manages 2-stage Conflict-First client intake, firm-wide blind conflict screening, limitation warnings, By-Law 7.1 KYC checklists, Engagement/Non-Engagement letters, and lawyer-approved Client Portal updates.
+added_at: "2026-12-24"
+compute_tier: headless
+dry_run_required: true
+required_tools: []
+required_mcp: []
+egress_allowlist: []
+max_daily_spend_usd: 1.5
 avatarShape: circle
 avatarColor: teal
-tools:
-  - crm_search_contacts_leads
-  - crm_run_blind_conflict_check
-  - crm_upsert_contact_or_lead
-  - crm_schedule_recheck
-  - crm_log_touchpoint
-  - crm_draft_client_update
-  - crm_prepare_legal_letter
-  - read_skill
-skills:
+workspace_modes:
+  - lawyer
+privacy_default: strict_local
+skill_packs:
   - legal-intake-kyc-conflicts
 ---
 

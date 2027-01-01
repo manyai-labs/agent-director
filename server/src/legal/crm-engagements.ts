@@ -150,6 +150,9 @@ export function getCrmEngagement(userId: string, engagementId: string): CrmEngag
   if (row.matter_id) {
     const role = resolveMatterRole(userId, String(row.matter_id));
     if (!role) return null;
+    if (role === 'client_viewer' && !['sent', 'signed', 'closed'].includes(String(row.status))) {
+      return null;
+    }
     return toEngagement(row);
   }
   return String(row.user_id) === userId ? toEngagement(row) : null;
@@ -501,17 +504,37 @@ function buildLetterLines(userId: string, eng: CrmEngagementKyc): string[] {
         ];
   }
 
+  const jur = (matter?.jurisdiction ?? lead?.jurisdiction ?? 'ca-on-scj-civil').toLowerCase();
+  const regulatorTrustRef = jur.startsWith('ca-bc')
+    ? 'LSBC Rules Part 3 Div. 7'
+    : jur.startsWith('ca-ab')
+      ? 'LSA Rules Part 5'
+      : jur.startsWith('ca-qc')
+        ? 'Règlement sur la comptabilité du Barreau du Québec'
+        : jur.startsWith('us-')
+          ? 'State Bar IOLTA Trust Rules'
+          : 'LSO By-Law 9';
+  const regulatorKycRef = jur.startsWith('ca-bc')
+    ? 'LSBC Rules Part 3 Div. 11'
+    : jur.startsWith('ca-ab')
+      ? 'LSA Rules Part 5 Div. 2'
+      : jur.startsWith('ca-qc')
+        ? 'Règlement sur l’identification du Barreau du Québec'
+        : jur.startsWith('us-')
+          ? 'State Bar Client Verification Rules'
+          : 'LSO By-Law 7.1';
+
   const lines = isFr
     ? [
-        `CONVENTION DE MANDAT ET D’HONORAIRES — ${firmName.toUpperCase()}`,
+        `${eng.letterType === 'limited_scope' ? 'MANDAT À PORTÉE LIMITÉE — ' : ''}CONVENTION DE MANDAT ET D’HONORAIRES — ${firmName.toUpperCase()}`,
         `Date : ${todayIso} | Client : ${clientName} | Dossier : ${titleRef}`,
         '--------------------------------------------------------------------------------',
         `1. PORTÉE DU MANDAT : ${eng.scopeSummary || 'Représentation juridique selon les instructions écrites.'}`,
-        `2. HONORAIRES ET PROVISION EN FIDÉICOMMIS : Mode ${eng.feeModel} | Taux : ${rateCad} $/h |`,
+        `2. HONORAIRES ET PROVISION EN FIDÉICOMMIS (${regulatorTrustRef}) : Mode ${eng.feeModel} | Taux : ${rateCad} $/h |`,
         `   Provision initiale : ${retainerCad} $ CAD | Seuil de réapprovisionnement : ${floorCad} $ CAD.`,
         '3. LOI 25 DU QUÉBEC : Vos renseignements personnels sont traités de façon confidentielle',
         '   conformément à la Loi 25 (consentement éclairé et conservation sécuritaire).',
-        '4. IDENTIFICATION DU CLIENT (RÈGLEMENT KYC) : La vérification d’identité peut être',
+        `4. IDENTIFICATION DU CLIENT (${regulatorKycRef}) : La vérification d’identité peut être`,
         '   exigée avant toute opération financière en fidéicommis.',
       ]
     : [
@@ -521,45 +544,79 @@ function buildLetterLines(userId: string, eng: CrmEngagementKyc): string[] {
         'IMPORTANT: No solicitor-client relationship exists until this Agreement is signed and',
         'any required initial trust retainer is received.',
         `1. SCOPE OF REPRESENTATION: ${eng.scopeSummary || 'Legal representation strictly as described in our consultation notes.'}`,
-        `2. FEES & MIXED TRUST RETAINER (LSO By-Law 9): Fee model: ${eng.feeModel} | Rate: $${rateCad}/hr |`,
+        `2. FEES & MIXED TRUST RETAINER (${regulatorTrustRef}): Fee model: ${eng.feeModel} | Rate: $${rateCad}/hr |`,
         `   Initial Retainer: $${retainerCad} CAD | Evergreen Minimum Floor: $${floorCad} CAD.`,
         `3. COMMUNICATION CADENCE: You will receive regular plain-English status updates at least`,
         `   every ${eng.clientUpdateCadenceDays} days via your read-only Client Portal or approved correspondence.`,
-        '4. CLIENT IDENTIFICATION & VERIFICATION (LSO By-Law 7.1): Full client identification is',
+        `4. CLIENT IDENTIFICATION & VERIFICATION (${regulatorKycRef}): Full client identification is`,
         '   required on file; financial transactions require verified ID & source-of-funds.',
       ];
 
   if (eng.retainerStructure === 'joint_retainer') {
-    lines.push(
-      '5. JOINT RETAINER DISCLOSURE (FLSC Model Code r. 3.4-5): No information received from',
-      '   one joint client can be kept confidential from the other joint client. If an',
-      '   unresolvable conflict arises between joint clients, our firm must withdraw from acting',
-      '   for both unless express informed consent permits otherwise.',
-    );
+    if (isFr) {
+      lines.push(
+        '5. MANDAT CONJOINT (Code de déontologie) : Aucun renseignement reçu d’un co-mandant',
+        '   ne peut demeurer confidentiel à l’égard de l’autre. En cas de conflit insoluble,',
+        '   le cabinet devra cesser d’occuper pour les deux parties sauf consentement éclairé.',
+      );
+    } else {
+      lines.push(
+        '5. JOINT RETAINER DISCLOSURE (FLSC Model Code r. 3.4-5): No information received from',
+        '   one joint client can be kept confidential from the other joint client. If an',
+        '   unresolvable conflict arises between joint clients, our firm must withdraw from acting',
+        '   for both unless express informed consent permits otherwise.',
+      );
+    }
   } else if (eng.retainerStructure === 'limited_scope_unbundled') {
-    lines.push(
-      '5. LIMITED-SCOPE RETAINER NOTICE (FLSC Model Code r. 3.2-1A): Our firm is retained',
-      '   ONLY for the discrete tasks listed above. You remain solely responsible for all',
-      '   other court deadlines, service, filings, and hearing appearances outside this scope.',
-    );
+    if (isFr) {
+      lines.push(
+        '5. MANDAT À PORTÉE LIMITÉE : Notre cabinet est mandaté UNIQUEMENT pour les tâches',
+        '   expressément énumérées ci-dessus. Vous demeurez seul responsable de tous les autres',
+        '   délais judiciaires, significations, dépôts et comparutions hors de cette portée.',
+      );
+    } else {
+      lines.push(
+        '5. LIMITED-SCOPE RETAINER NOTICE (FLSC Model Code r. 3.2-1A): Our firm is retained',
+        '   ONLY for the discrete tasks listed above. You remain solely responsible for all',
+        '   other court deadlines, service, filings, and hearing appearances outside this scope.',
+      );
+    }
   }
   if (eng.ilaWarningRequired) {
-    lines.push(
-      '6. INDEPENDENT LEGAL ADVICE (ILA): You are strongly encouraged to obtain Independent',
-      '   Legal Advice prior to signing any domestic contract, guarantee, or settlement waiver.',
-    );
+    if (isFr) {
+      lines.push(
+        '6. AVIS JURIDIQUE INDÉPENDANT : Nous vous recommandons fortement d’obtenir un avis',
+        '   juridique indépendant avant de signer tout contrat familial, cautionnement ou quittance.',
+      );
+    } else {
+      lines.push(
+        '6. INDEPENDENT LEGAL ADVICE (ILA): You are strongly encouraged to obtain Independent',
+        '   Legal Advice prior to signing any domestic contract, guarantee, or settlement waiver.',
+      );
+    }
   }
   if (lead?.referredByContactId) {
-    lines.push(
-      '7. REFERRAL DISCLOSURE (LSO r. 3.6-6.1): Any referral fee is strictly subject to written',
-      '   client disclosure, consent, and Law Society statutory caps at no extra cost to you.',
-    );
+    if (isFr) {
+      lines.push(
+        '7. DIVULGATION DE RÉFÉRENCEMENT : Tout honoraire de recommandation est soumis à votre',
+        '   divulgation et consentement écrit, sans frais supplémentaires pour vous.',
+      );
+    } else {
+      lines.push(
+        '7. REFERRAL DISCLOSURE: Any referral fee is strictly subject to written',
+        '   client disclosure, consent, and Law Society statutory caps at no extra cost to you.',
+      );
+    }
   }
 
   lines.push(
     '--------------------------------------------------------------------------------',
-    `CLIENT SIGNATURE: ______________________________   DATE: ${todayIso}`,
-    `COUNSEL SIGNATURE (${firmName}): ______________________`,
+    isFr
+      ? `SIGNATURE DU CLIENT : __________________________   DATE : ${todayIso}`
+      : `CLIENT SIGNATURE: ______________________________   DATE: ${todayIso}`,
+    isFr
+      ? `SIGNATURE DE L’AVOCAT (${firmName}) : ______________`
+      : `COUNSEL SIGNATURE (${firmName}): ______________________`,
   );
   return lines;
 }

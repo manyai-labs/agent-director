@@ -130,7 +130,7 @@ deadlines:
   seasonal_recess:
     start_mmdd: "12-21"
     end_mmdd: "01-07"
-    rule_ref: "Federal Courts Rule 6(2) (seasonal recess Dec 21 to Jan 7 excluded from computation of time)"
+    rule_ref: "Federal Courts Rule 6(3) (seasonal recess Dec 21 to Jan 7 excluded from computation of time)"
   rules:
     - id: fc_oral_motion_serve_file
       label: "Serve and file Motion Record (Oral Motion)"
@@ -145,11 +145,11 @@ deadlines:
     - id: fc_oral_motion_responding
       label: "Serve and file Responding Motion Record (Oral Motion)"
       trigger: hearing_date
-      offset_days: 1
+      offset_days: 2
       direction: before
       day_type: calendar_or_rule_3
       cutoff_time: "14:00"
-      rule_ref: "Federal Courts Rule 365(1)"
+      rule_ref: "Federal Courts Rule 365(1)(a)"
       conferral_required: false
       notes: "By 2:00 p.m. on the day that is two days before hearing (or per Court direction); verify local General Sittings schedule."
     - id: fc_written_motion_responding
@@ -161,7 +161,7 @@ deadlines:
       cutoff_time: null
       rule_ref: "Federal Courts Rule 369(2)"
       conferral_required: false
-      notes: "Within 10 days after service of the moving party's Rule 369 motion record (seasonal recess Dec 21-Jan 7 excluded under R. 6(2))."
+      notes: "Within 10 days after service of the moving party's Rule 369 motion record (seasonal recess Dec 21-Jan 7 excluded under R. 6(3))."
     - id: fc_written_motion_reply
       label: "Serve and file Moving Party's Written Representations in Reply (Rule 369)"
       trigger: response_service_date
@@ -169,7 +169,7 @@ deadlines:
       direction: after
       day_type: calendar_or_rule_3
       cutoff_time: null
-      rule_ref: "Federal Courts Rule 369(3) & Rule 6(3)"
+      rule_ref: "Federal Courts Rule 369(3) & Rule 6(2)"
       conferral_required: false
       notes: "Within 4 days after service of respondent's record (<7 days excludes weekends, holidays, and seasonal recess)."
 
@@ -200,9 +200,9 @@ citations_and_ai:
     boilerplate: "Artificial intelligence (AI) was used to generate content in this document. All AI-generated content, legal authorities, and quotations have been verified by a human against reliable legal databases and primary sources in accordance with the Federal Court's Notice to the Parties and the Profession (May 7, 2024)."
 
 affidavit_rules:
-  allow_info_and_belief_on_motions: false
+  allow_info_and_belief_on_motions: true
   allow_info_and_belief_on_applications: false
-  strict_personal_knowledge: true
+  strict_personal_knowledge: false
   hearsay_rule_ref: "Federal Courts Rule 81(1) (affidavits confined to facts within the deponent's personal knowledge, except on motions where explicitly permitted and non-contentious; Rule 81(2) adverse inference)"
   forbid_legal_argument_rule_ref: "Federal Courts Rule 81(1) (strictly facts; legal argument, opinion, and speculation are liable to be struck)"
   prohibit_party_personal_service: false

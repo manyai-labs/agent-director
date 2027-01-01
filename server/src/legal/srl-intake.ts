@@ -11,7 +11,7 @@ import {
   recordLegalAudit,
   resolveMatterFilePath,
 } from './matters.js';
-import { computeCourtDeadlines, getJurisdictionRulepack } from './rulepacks.js';
+import { computeCourtDeadlines, getJurisdictionRulepack, localCourtIsoToUtcMs } from './rulepacks.js';
 
 /**
  * Guided Plain-English Self-Represented Litigant (SRL) Intake Engine (`srl-intake.ts`).
@@ -144,9 +144,9 @@ const SITUATION_DEFAULTS: Record<
   },
 };
 
-function parseIsoDateMs(iso?: string): number | null {
+function parseIsoDateMs(iso: string | undefined, jurisdictionId: string): number | null {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso.trim())) return null;
-  const ms = Date.parse(`${iso.trim()}T17:00:00.000Z`);
+  const ms = localCourtIsoToUtcMs(`${iso.trim()}T17:00:00`, jurisdictionId);
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -195,6 +195,7 @@ export async function applySrlGuidedIntake(opts: SrlIntakeInput): Promise<SrlInt
       jurisdiction: jurisdictionId,
       courtFileNumber: opts.courtFileNumber?.trim() || undefined,
       practiceArea: defaults.proceedingType,
+      workspaceMode: 'srl',
       privacyTier,
       metadata: {
         srlIntakeSummary: opts.summaryPlainEnglish.trim().slice(0, 2000),
@@ -242,7 +243,7 @@ export async function applySrlGuidedIntake(opts: SrlIntakeInput): Promise<SrlInt
         serviceDate: opts.serviceDate?.trim() || undefined,
       });
       for (const dl of calc.deadlines) {
-        const dueMs = parseIsoDateMs(dl.dueDate);
+        const dueMs = parseIsoDateMs(dl.dueDate, jurisdictionId);
         if (!dueMs) continue;
         createMatterDeadline(opts.userId, matter.id, {
           title: `${dl.label}${dl.dueTime ? ` (${dl.dueTime})` : ''}`,

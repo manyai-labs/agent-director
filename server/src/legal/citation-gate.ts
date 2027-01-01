@@ -267,6 +267,18 @@ function extractExcerptsText(excerpts: Record<string, unknown> | undefined): { t
 }
 
 function inferTreatmentStatus(payload: any): string {
+  if (payload && typeof payload === 'object') {
+    const neg = Array.isArray(payload.negative_signals) ? payload.negative_signals : [];
+    const pos = Array.isArray(payload.positive_signals) ? payload.positive_signals : [];
+    if (neg.length > 0 || pos.length > 0) {
+      const negText = JSON.stringify(neg).toLowerCase();
+      if (/\boverturn(?:ed|s)?\b|\breversed\b|\boverruled\b/.test(negText)) return 'overturned';
+      if (/\bdoubted\b|\bnot followed\b|\bdisapproved\b|\bquestioned\b/.test(negText)) return 'caution';
+      if (/\bdistinguished\b/.test(negText)) return 'distinguished';
+      if (neg.length > 0) return 'caution';
+      if (pos.length > 0) return 'followed';
+    }
+  }
   const raw = JSON.stringify(payload ?? '').toLowerCase();
   if (/\boverturn(?:ed|s)?\b|\breversed\b|\boverruled\b/.test(raw)) return 'overturned';
   if (/\bdoubted\b|\bnot followed\b|\bdisapproved\b|\bquestioned\b/.test(raw)) return 'caution';
@@ -294,11 +306,13 @@ function captureSingleVerifiedCase(
     (typeof item.link === 'string' && item.link) ||
     (typeof item.canlii?.url === 'string' && item.canlii.url) ||
     (typeof item.a2aj?.url_en === 'string' && item.a2aj.url_en) ||
+    (typeof item.a2aj?.url_fr === 'string' && item.a2aj.url_fr) ||
     null;
   const decisionDate =
     (typeof item.decision_date === 'string' && item.decision_date) ||
     (typeof item.canlii?.decisionDate === 'string' && item.canlii.decisionDate) ||
     (typeof item.a2aj?.document_date_en === 'string' && item.a2aj.document_date_en.slice(0, 10)) ||
+    (typeof item.a2aj?.document_date_fr === 'string' && item.a2aj.document_date_fr.slice(0, 10)) ||
     null;
 
   // Gather full text or verified paragraph excerpts if returned
@@ -310,21 +324,34 @@ function captureSingleVerifiedCase(
         ? item.full_text.trim()
         : typeof item.unofficial_text_en === 'string' && item.unofficial_text_en.trim()
           ? item.unofficial_text_en.trim()
-          : '';
+          : typeof item.unofficial_text_fr === 'string' && item.unofficial_text_fr.trim()
+            ? item.unofficial_text_fr.trim()
+            : '';
   const combinedText = directText || excerpts.text;
 
   let depth: CitationVerificationDepth = 'unverified';
   let cachedTextPath: string | null = null;
+  let treatmentStatus: string | undefined;
 
-  if (status === 'not_found' || status === 'unparsed' || status === 'name_mismatch' || status === 'citation_mismatch') {
+  if (
+    status === 'not_found' ||
+    status === 'unparsed' ||
+    status === 'unverifiable' ||
+    status === 'name_mismatch' ||
+    status === 'citation_mismatch' ||
+    status === 'repealed'
+  ) {
     depth = 'unverified';
-  } else if (status === 'verified' || status === 'pinpoint_problem' || item.found === true || canliiUrl || combinedText) {
+    if (status === 'repealed') treatmentStatus = 'repealed';
+  } else if (status === 'pinpoint_problem') {
+    depth = 'metadata_only';
+    treatmentStatus = 'caution';
+  } else if (status === 'verified' || item.found === true || canliiUrl || directText) {
     if (combinedText && !isMetadataOnlyCourt(court)) {
       cachedTextPath = persistAuthorityText(ctx.matterId, canonical, combinedText);
       depth = 'full_text';
-    } else if (combinedText && status === 'verified') {
-      // Explicit full text returned even for a court typically absent from A2AJ
-      cachedTextPath = persistAuthorityText(ctx.matterId, canonical, combinedText);
+    } else if (directText && status === 'verified') {
+      cachedTextPath = persistAuthorityText(ctx.matterId, canonical, directText);
       depth = 'full_text';
     } else {
       depth = 'metadata_only';
@@ -346,6 +373,7 @@ function captureSingleVerifiedCase(
     canliiUrl,
     court: court ?? null,
     decisionDate,
+    ...(treatmentStatus ? { treatmentStatus } : {}),
     verificationDepth: depth,
     cachedTextPath,
     pinpointParagraphs: checkedPins,
@@ -376,7 +404,9 @@ export function captureCanliiToolOutput(opts: {
 
   if (suffix === 'read_case') {
     const meta = data.meta ?? {};
-    const rawCite = String(meta.citation_en ?? meta.citation2_en ?? argObj.citation ?? '').trim();
+    const rawCite = String(
+      meta.citation_en ?? meta.citation_fr ?? meta.citation2_en ?? meta.citation2_fr ?? argObj.citation ?? '',
+    ).trim();
     if (rawCite) {
       const canonical = canonicalizeCitation(rawCite);
       const excerpts = extractExcerptsText(data.paragraphs);
@@ -392,9 +422,15 @@ export function captureCanliiToolOutput(opts: {
           canonicalCitation: canonical,
           citationType: 'case',
           sourceTool: opts.toolName,
-          canliiUrl: typeof meta.url_en === 'string' ? meta.url_en : null,
+          canliiUrl:
+            typeof meta.url_en === 'string' ? meta.url_en : typeof meta.url_fr === 'string' ? meta.url_fr : null,
           court: court ?? null,
-          decisionDate: typeof meta.document_date_en === 'string' ? meta.document_date_en.slice(0, 10) : null,
+          decisionDate:
+            typeof meta.document_date_en === 'string'
+              ? meta.document_date_en.slice(0, 10)
+              : typeof meta.document_date_fr === 'string'
+                ? meta.document_date_fr.slice(0, 10)
+                : null,
           verificationDepth: cachedTextPath ? 'full_text' : 'metadata_only',
           cachedTextPath,
           pinpointParagraphs: excerpts.paragraphs,
@@ -432,8 +468,8 @@ export function captureCanliiToolOutput(opts: {
   }
 
   if (suffix === 'verify_authorities' || suffix === 'build_schedules') {
-    const lists = [data.cases, data.authorities, data.results, data.legislation].filter(Array.isArray) as any[][];
-    for (const list of lists) {
+    const caseLists = [data.cases, data.authorities, data.results].filter(Array.isArray) as any[][];
+    for (const list of caseLists) {
       for (const item of list) {
         const rec = captureSingleVerifiedCase(item, {
           matterId: opts.matterId,
@@ -445,14 +481,29 @@ export function captureCanliiToolOutput(opts: {
         if (rec) captured.push(rec);
       }
     }
+    if (Array.isArray(data.legislation)) {
+      for (const item of data.legislation) {
+        const rec = captureSingleVerifiedCase(
+          { ...item, citation_type: 'statute' },
+          {
+            matterId: opts.matterId,
+            runId: opts.runId,
+            stepId: opts.stepId,
+            toolName: opts.toolName,
+            payloadSha256,
+          },
+        );
+        if (rec) captured.push(rec);
+      }
+    }
     return captured;
   }
 
   if (suffix === 'case_treatment' || suffix === 'note_up') {
-    const rawCite = String(data.citation ?? data.target ?? argObj.citation ?? '').trim();
+    const rawCite = String(data.case?.citation ?? data.citation ?? data.target ?? argObj.citation ?? '').trim();
     if (rawCite) {
       const canonical = canonicalizeCitation(rawCite);
-      const treatmentStatus = inferTreatmentStatus(data);
+      const treatmentStatus = suffix === 'case_treatment' ? inferTreatmentStatus(data) : undefined;
       captured.push(
         upsertMatterCitation({
           matterId: opts.matterId,
@@ -462,8 +513,13 @@ export function captureCanliiToolOutput(opts: {
           canonicalCitation: canonical,
           citationType: 'case',
           sourceTool: opts.toolName,
-          canliiUrl: typeof data.canlii_url === 'string' ? data.canlii_url : null,
-          treatmentStatus,
+          canliiUrl:
+            typeof data.case?.url === 'string'
+              ? data.case.url
+              : typeof data.canlii_url === 'string'
+                ? data.canlii_url
+                : null,
+          ...(treatmentStatus ? { treatmentStatus } : {}),
           verificationDepth: 'metadata_only',
           payloadSha256,
         }),
@@ -474,19 +530,28 @@ export function captureCanliiToolOutput(opts: {
 
   if (suffix === 'get_legislation') {
     const rawCite = String(data.citation ?? data.normalized ?? argObj.citation ?? '').trim();
-    if (rawCite && data.status !== 'unparsed' && data.status !== 'not_found') {
+    const legStatus = String(data.status ?? '').toLowerCase();
+    if (rawCite && legStatus !== 'unparsed' && legStatus !== 'not_found' && legStatus !== 'unverifiable') {
       const canonical = canonicalizeCitation(rawCite);
       const textParts: string[] = [];
       if (typeof data.text_start === 'string' && data.text_start.trim()) textParts.push(data.text_start.trim());
       if (typeof data.text === 'string' && data.text.trim()) textParts.push(data.text.trim());
-      if (data.sections && typeof data.sections === 'object') {
+      if (Array.isArray(data.sections)) {
+        for (const s of data.sections) {
+          const secNum = String(s?.section ?? s?.id ?? '').trim();
+          const secText = typeof s?.text === 'string' ? s.text.trim() : '';
+          if (secText) textParts.push(secNum ? `[s. ${secNum}] ${secText}` : secText);
+        }
+      } else if (data.sections && typeof data.sections === 'object') {
         for (const [sec, val] of Object.entries(data.sections)) {
           const secText = typeof val === 'string' ? val : (val as any)?.text;
           if (typeof secText === 'string' && secText.trim()) textParts.push(`[s. ${sec}] ${secText.trim()}`);
         }
       }
+      const isRepealed = legStatus === 'repealed';
+      const isSectionProblem = legStatus === 'section_problem';
       const joined = textParts.join('\n\n');
-      const cachedTextPath = joined ? persistAuthorityText(opts.matterId, canonical, joined) : null;
+      const cachedTextPath = !isRepealed && !isSectionProblem && joined ? persistAuthorityText(opts.matterId, canonical, joined) : null;
       captured.push(
         upsertMatterCitation({
           matterId: opts.matterId,
@@ -498,7 +563,8 @@ export function captureCanliiToolOutput(opts: {
           sourceTool: opts.toolName,
           canliiUrl: typeof data.canlii_url === 'string' ? data.canlii_url : (typeof data.url === 'string' ? data.url : null),
           court: null,
-          verificationDepth: cachedTextPath ? 'full_text' : 'metadata_only',
+          treatmentStatus: isRepealed ? 'repealed' : isSectionProblem ? 'caution' : 'followed',
+          verificationDepth: isRepealed ? 'unverified' : cachedTextPath ? 'full_text' : 'metadata_only',
           cachedTextPath,
           payloadSha256,
         }),

@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Bot } from '@shared/types';
 import { api } from '../lib/api';
 import { configApi } from '../lib/configApi';
+import { legalApi } from '../lib/legalApi';
 import { displayName, useStore } from '../store';
-import { useLegalStore } from '../legalStore';
+import { useActiveMatter, useLegalStore } from '../legalStore';
 import { Icon } from './Icon';
 import { Menu } from './Menu';
 import { endCall, isCallActive, startCall, useVoice } from '../voice/call';
@@ -25,6 +26,7 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const activeBotIdRef = useRef(bot.id);
   activeBotIdRef.current = bot.id;
   const setModal = useStore((s) => s.setModal);
+  const activeMatter = useActiveMatter();
 
   // Per-bot drafts. Avoid popping virtual keyboards on mobile when switching bots.
   useEffect(() => {
@@ -84,14 +86,33 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
   const handleUpload = async (file: File | undefined) => {
     if (!file) return;
     const targetBotId = bot.id;
+    const matter = useLegalStore.getState().activeMatterId
+      ? useLegalStore.getState().matters.find((m) => m.id === useLegalStore.getState().activeMatterId) ?? null
+      : null;
     setUploading(true);
     setUploadPct(0);
     setError(null);
     try {
-      const r = await configApi.uploadFileStream(targetBotId, file, (p) => {
-        if (activeBotIdRef.current === targetBotId) setUploadPct(p.percent);
-      });
-      const note = `[Attached workspace file: ${r.name}] `;
+      let note: string;
+      if (matter) {
+        const res = await legalApi.uploadEvidence(
+          matter.id,
+          {
+            file,
+            sourceOrigin: matter.jurisdiction === 'ca-criminal' ? 'crown_disclosure' : 'client_provided',
+          },
+          (p) => {
+            if (activeBotIdRef.current === targetBotId) setUploadPct(p.percent);
+          },
+        );
+        const evName = res.evidence?.filename || file.name;
+        note = `[Uploaded immutable matter exhibit: ${evName} (SHA-256 ${String(res.evidence?.sha256 ?? '').slice(0, 10)})] `;
+      } else {
+        const r = await configApi.uploadFileStream(targetBotId, file, (p) => {
+          if (activeBotIdRef.current === targetBotId) setUploadPct(p.percent);
+        });
+        note = `[Attached workspace file: ${r.name}] `;
+      }
       if (activeBotIdRef.current === targetBotId) {
         setText((cur) => `${cur ? `${cur}\n` : ''}${note}`);
         ref.current?.focus();
@@ -158,9 +179,18 @@ export function Composer({ bot, running }: { bot: Bot; running: boolean }) {
                 placement="above"
                 onClose={() => setMenu(false)}
                 items={[
-                  ...(bot.kind !== 'room' ? [{ label: uploading ? `Uploading${uploadPct !== null ? ` (${uploadPct}%)` : ''}…` : 'Upload file to workspace (≤500 MB)', onSelect: () => fileRef.current?.click() }] : []),
+                  ...(bot.kind !== 'room'
+                    ? [{
+                        label: uploading
+                          ? `Uploading${uploadPct !== null ? ` (${uploadPct}%)` : ''}…`
+                          : activeMatter
+                            ? 'Upload exhibit to active matter (≤500 MB)'
+                            : 'Upload file to workspace (≤500 MB)',
+                        onSelect: () => fileRef.current?.click(),
+                      }]
+                    : []),
                   { label: 'New conversation', onSelect: fresh },
-                  { label: 'Connect apps', onSelect: () => setModal('apps') },
+                  ...(activeMatter?.privacyTier === 'strict_local' ? [] : [{ label: 'Connect apps', onSelect: () => setModal('apps') }]),
                 ]}
               />
             )}

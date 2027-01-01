@@ -9,7 +9,7 @@
       "name": "ON SCJ Civil hearing 2026-05-21 (crosses Victoria Day 2026-05-18)",
       "input": { "jurisdictionId": "ca-on-scj-civil", "hearingDate": "2026-05-21" },
       "expected": {
-        "moving_motion_record": { "dueDate": "2026-05-14", "dayMode": "calendar_days" },
+        "moving_motion_record": { "dueDate": "2026-05-11", "dayMode": "rule_3_excluded_days" },
         "confirmation_form_37b": { "dueDate": "2026-05-13", "dueTime": "14:00", "dayMode": "rule_3_excluded_days" },
         "responding_motion_record": { "dueDate": "2026-05-14", "dueTime": "14:00", "dayMode": "rule_3_excluded_days" }
       }

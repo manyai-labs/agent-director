@@ -24,9 +24,12 @@ import { env } from '../env.js';
 import { newId } from '../lib/ids.js';
 import { isInstanceOwner } from '../runtime-settings.js';
 import type { EvidenceSourceOrigin, MatterEvidence } from '../types.js';
-import { detectPromptInjectionInEvidence } from './hostile-defense.js';
+import { detectPromptInjectionInEvidence, screenHostileEvidence } from './hostile-defense.js';
 import { checkMatterAccess } from './matter-rbac.js';
-import { getMatter, recordLegalAudit, storeOriginalEvidenceFromStream } from './matters.js';
+import { getMatter, getMatterEvidence, isRestrictedDiscoveryOrigin, recordLegalAudit, resolveMatterFilePath, storeOriginalEvidenceFromStream } from './matters.js';
+import { runExhibitOcrPipeline } from './ocr-pipeline.js';
+import { isEmlMimeOrExt, processStoredEmlExhibit } from './eml-ingest.js';
+import { isOutlookMsgFile, processStoredMsgExhibit } from './msg-chat-ingest.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -648,8 +651,8 @@ export async function readDisclosureFile(
     rawText = await extractXlsxPreview(absPath);
   } else if (ext === '.docx') {
     rawText = await extractDocxPreview(absPath);
-  } else if (/\.(mp3|mp4|wav|m4a|mov|png|jpg|jpeg|tiff?|zip|bin)$/i.test(ext)) {
-    rawText = `[Binary media/image file: ${relNorm} (${st.size} bytes). Use promote_disclosure_exhibit to copy into immutable matter Evidence for OCR or audio/video transcription.]`;
+  } else if (ext === '.msg' || /\.(mp3|mp4|wav|m4a|mov|png|jpg|jpeg|tiff?|zip|bin)$/i.test(ext)) {
+    rawText = `[Binary/Outlook/media file: ${relNorm} (${st.size} bytes). Use promote_disclosure_exhibit to copy into immutable matter Evidence for automatic .msg parsing, 300 DPI OCR, or audio/video transcription.]`;
   } else {
     const fd = fsSync.openSync(absPath, 'r');
     try {
@@ -698,22 +701,29 @@ export async function promoteDisclosureFileToEvidence(
   if (!st.isFile()) throw new DisclosureMountError('Cannot promote a directory; select a specific file.', 400);
 
   const ext = path.extname(absPath).toLowerCase();
-  const mimeType =
-    ext === '.pdf'
-      ? 'application/pdf'
-      : ext === '.csv'
-        ? 'text/csv'
-        : ext === '.xlsx'
-          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          : ext === '.docx'
-            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-            : ext === '.mp3'
-              ? 'audio/mpeg'
-              : ext === '.mp4'
-                ? 'video/mp4'
-                : ext === '.txt' || ext === '.md'
-                  ? 'text/plain'
-                  : 'application/octet-stream';
+  const mimeMap: Record<string, string> = {
+    '.pdf': 'application/pdf',
+    '.csv': 'text/csv',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.eml': 'message/rfc822',
+    '.msg': 'application/vnd.ms-outlook',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.tif': 'image/tiff',
+    '.tiff': 'image/tiff',
+    '.webp': 'image/webp',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.txt': 'text/plain',
+    '.md': 'text/markdown',
+    '.json': 'application/json',
+  };
+  const mimeType = mimeMap[ext] ?? 'application/octet-stream';
 
   if (st.size > env.maxUploadBytes) {
     const maxMb = Math.round(env.maxUploadBytes / (1024 * 1024));
@@ -722,7 +732,7 @@ export async function promoteDisclosureFileToEvidence(
   const nodeStream = fsSync.createReadStream(absPath);
   const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 
-  return storeOriginalEvidenceFromStream({
+  const saved = await storeOriginalEvidenceFromStream({
     userId,
     matterId,
     filename: path.basename(relNorm),
@@ -732,6 +742,49 @@ export async function promoteDisclosureFileToEvidence(
     exhibitLabel: opts.exhibitLabel?.trim() || '',
     sourceOrigin: mount.sourceOrigin,
     publicationBan: mount.publicationBan,
-    taintLevel: mount.sourceOrigin === 'crown_disclosure' || mount.sourceOrigin === 'opposing_discovery_r30_1' ? 3 : 0,
+    taintLevel: isRestrictedDiscoveryOrigin(mount.sourceOrigin) ? 3 : 0,
   });
+
+  // Post-process promoted exhibits identically to direct uploads: .eml/.msg extraction, OCR, and hostile screening
+  const absOriginal = resolveMatterFilePath(matterId, saved.relPath);
+  if (isEmlMimeOrExt(mimeType, saved.relPath)) {
+    await processStoredEmlExhibit({ userId, matterId, emailEvidence: saved }).catch(() => {});
+  } else if (isOutlookMsgFile(mimeType, saved.relPath, null)) {
+    await processStoredMsgExhibit({ userId, matterId, evidence: saved }).catch(() => {});
+  } else if (
+    mimeType === 'application/pdf' ||
+    mimeType.startsWith('image/') ||
+    (mimeType.startsWith('text/') && saved.byteSize <= 25 * 1024 * 1024)
+  ) {
+    await runExhibitOcrPipeline({
+      matterId,
+      evidenceId: saved.id,
+      originalAbsPath: absOriginal,
+      mimeType,
+      deferTesseractIfScanned: saved.byteSize > 25 * 1024 * 1024,
+    }).catch(() => {});
+  }
+
+  if (isRestrictedDiscoveryOrigin(mount.sourceOrigin)) {
+    const refreshed = getMatterEvidence(matterId, saved.id) ?? saved;
+    let textForScreen = '';
+    try {
+      const txtRel = refreshed.ocrTextPath || `evidence/ocr/${saved.id}.txt`;
+      const txtAbs = resolveMatterFilePath(matterId, txtRel);
+      if (fsSync.existsSync(txtAbs) && fsSync.statSync(txtAbs).isFile()) {
+        textForScreen = fsSync.readFileSync(txtAbs, 'utf8').slice(0, 250_000);
+      }
+    } catch { /* ignore */ }
+    if (textForScreen) {
+      await screenHostileEvidence({
+        userId,
+        matterId,
+        evidenceId: saved.id,
+        sourceOrigin: mount.sourceOrigin,
+        rawText: textForScreen,
+      }).catch(() => {});
+    }
+  }
+
+  return getMatterEvidence(matterId, saved.id) ?? saved;
 }

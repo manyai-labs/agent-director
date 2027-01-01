@@ -435,18 +435,17 @@ function inspectPdf(pdfPath: string): PdfInspection {
     if (decoded) uriSet.add(decoded);
   }
 
-  // Per-page searchable OCR text extraction via pdftotext (offline)
+  // Per-page searchable OCR text extraction via a single offline pdftotext pass (covers all pages, zero sync-loop stall)
+  const rawFullText = tryExecOffline('pdftotext', ['--', pdfPath, '-']) ?? '';
   const perPageText: string[] = [];
-  if (pageCount && pageCount > 0) {
-    for (let p = 1; p <= Math.min(pageCount, 120); p++) {
-      const txt = tryExecOffline('pdftotext', ['-f', String(p), '-l', String(p), pdfPath, '-']);
-      if (txt !== null) perPageText.push(txt);
+  if (rawFullText) {
+    const splitPages = rawFullText.split('\f');
+    if (splitPages.length > 1 && splitPages[splitPages.length - 1].trim() === '') {
+      splitPages.pop();
     }
+    for (const pg of splitPages) perPageText.push(pg);
   }
-  const fullText =
-    perPageText.length > 0
-      ? perPageText.join('\n\f\n')
-      : tryExecOffline('pdftotext', [pdfPath, '-']) ?? '';
+  const fullText = rawFullText;
 
   // Detect opaque dark filled rectangles drawn over live text operators (visual-only redaction hazard)
   const hasBlackBoxOverText = streams.some(
@@ -514,6 +513,9 @@ function scanTextForPii(
   }
 
   const sinRe = /\b(\d{3}[-\s]?\d{3}[-\s]?\d{3})\b/g;
+  const usSsnRe = /\b(\d{3}-\d{2}-\d{4})\b/g;
+  const ohipRe = /\b(\d{4}[-\s]?\d{3}[-\s]?\d{3}[-\s]?[A-Z]{2})\b/g;
+  const ramqRe = /\b([A-Z]{4}\s?\d{4}\s?\d{4})\b/g;
   const cardRe = /\b(?:\d[ -]*?){13,19}\b/g;
   const bankTransitRe = /\b\d{5}-\d{3}-\d{5,12}\b/g;
   const labeledAcctRe =
@@ -532,6 +534,30 @@ function scanTextForPii(
       const hasCue = /\b(sin|social\s+insurance)\b/i.test(before);
       if (digits.length === 9 && (hasCue || passesLuhn(digits))) {
         addFinding('sin', `${src.label}@offset:${m.index}`);
+      }
+    }
+
+    // US SSN check (3-2-4 format)
+    usSsnRe.lastIndex = 0;
+    while ((m = usSsnRe.exec(text)) !== null) {
+      const area = Number(m[1].slice(0, 3));
+      if (area !== 0 && area !== 666 && area < 900) {
+        addFinding('sin', `${src.label}@offset:${m.index}`);
+      }
+    }
+
+    // Ontario OHIP health card check
+    ohipRe.lastIndex = 0;
+    while ((m = ohipRe.exec(text)) !== null) {
+      addFinding('financial_account', `${src.label}@offset:${m.index}`);
+    }
+
+    // Quebec RAMQ health card check (4 uppercase letters + 8 digits, e.g. TREM 8205 1412)
+    ramqRe.lastIndex = 0;
+    while ((m = ramqRe.exec(text)) !== null) {
+      const before = text.slice(Math.max(0, m.index - 40), m.index);
+      if (/\b(ramq|assurance\s+maladie|carte\s+soleil|health\s+card|nam)\b/i.test(before) || /^[A-Z]{4}\s\d{4}\s\d{4}$/.test(m[1])) {
+        addFinding('financial_account', `${src.label}@offset:${m.index}`);
       }
     }
 
@@ -1786,7 +1812,9 @@ export function validateCourtFiling(input: PreFilingValidationInput): PreFilingV
     }
 
     if (hearsayViolations.length > 0) {
-      const strictBlock = rp.affidavit_rules.strict_personal_knowledge;
+      const strictBlock =
+        rp.affidavit_rules.strict_personal_knowledge ||
+        (Boolean(spec.isApplicationProceeding) && !rp.affidavit_rules.allow_info_and_belief_on_applications);
       layer2.push({
         id: 'l2_affidavit_hearsay',
         layer: 2,

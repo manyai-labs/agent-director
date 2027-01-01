@@ -37,8 +37,11 @@ CLEAN_ENV = {
 
 # Bounded, non-backtracking PII regexes (aligned as a superset of validator.ts scanTextForPii)
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
-    "sin": re.compile(r"\b\d{3}[-\s]\d{3}[-\s]\d{3}\b|\b(?:sin|social\s+insurance(?:\s+number)?)\s*[:#-]?\s*\d{9}\b", re.IGNORECASE),
-    "ohip": re.compile(r"\b\d{4}[-\s]?\d{3}[-\s]?\d{3}[-\s]?[A-Z]{2}\b"),
+    "sin": re.compile(
+        r"\b\d{3}[-\s]\d{3}[-\s]\d{3}\b|\b\d{3}-\d{2}-\d{4}\b|\b(?:sin|ssn|social\s+(?:insurance|security)(?:\s+number)?)\s*[:#-]?\s*\d{9}\b",
+        re.IGNORECASE,
+    ),
+    "ohip": re.compile(r"\b\d{4}[-\s]?\d{3}[-\s]?\d{3}[-\s]?[A-Z]{2}\b|\b[A-Z]{4}\s\d{4}\s\d{4}\b"),
     "credit_card": re.compile(r"\b(?:\d[ -]?){13,19}\b"),
     "account": re.compile(
         r"\b\d{5}-\d{3}-\d{5,12}\b|\b(?:bank|chequing|checking|savings|investment|rrsp|tfsa|resp|loan|mortgage|credit\s+line|acct|account|transit|institution|iban|routing|policy)\s*(?:no\.?|number|num|#|:)?\s*[A-Z0-9][A-Z0-9-]{4,22}\d\b",

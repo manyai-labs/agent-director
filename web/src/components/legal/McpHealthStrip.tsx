@@ -58,7 +58,7 @@ export function McpHealthStrip() {
       setSyncNotice(
         synced > 0
           ? `Synced ${synced} legal specialist prompt(s) & ${res.skillsAttached} skill(s).`
-          : 'All 5 legal specialist bots are already on the latest templates.',
+          : 'All 6 legal specialist bots are already on the latest templates.',
       );
     } catch (err) {
       setSyncNotice((err as Error).message || 'Could not sync legal templates.');

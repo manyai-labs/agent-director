@@ -127,25 +127,25 @@ deadlines:
       conferral_required: false
       notes: "Must be filed and served at least 5 days before the scheduled regular chambers hearing (rolls back to prior business day if landing on weekend/holiday)."
     - id: ab_special_applicant_brief
-      label: "File and serve Applicant's Special Chambers Brief & Authorities (CPN2)"
+      label: "File and serve Applicant's Special Chambers Brief & Authorities (CPN2 — 4:00 p.m., 3rd Friday before hearing week)"
       trigger: hearing_date
-      offset_days: 30
+      offset_days: 21
       direction: before
       day_type: calendar
-      cutoff_time: null
-      rule_ref: "Civil Practice Note 2 (Special Applications > 20 minutes)"
+      cutoff_time: "16:00"
+      rule_ref: "Civil Practice Note 2 (Special Applications > 20 minutes — auto-struck if late)"
       conferral_required: false
-      notes: "Confirm exact judicial centre CPN2 filing date (typically at least 1 month before special chambers hearing, PDF/A with hyperlinked tabs & bookmarks)."
+      notes: "Under Alberta KB CPN2, Applicant's brief is due by 4:00 p.m. on the 3rd Friday before the week of the hearing (verify exact judicial centre booking date; PDF/A with hyperlinked tabs & bookmarks)."
     - id: ab_special_respondent_brief
-      label: "File and serve Respondent's Special Chambers Brief & Authorities (CPN2)"
+      label: "File and serve Respondent's Special Chambers Brief & Authorities (CPN2 — 4:00 p.m., 2nd Friday before hearing week)"
       trigger: hearing_date
-      offset_days: 15
+      offset_days: 14
       direction: before
       day_type: calendar
-      cutoff_time: null
+      cutoff_time: "16:00"
       rule_ref: "Civil Practice Note 2 (Special Applications > 20 minutes)"
       conferral_required: false
-      notes: "Confirm exact judicial centre CPN2 filing date (typically 2 weeks before special chambers hearing)."
+      notes: "Under Alberta KB CPN2, Respondent's brief is due by 4:00 p.m. on the 2nd Friday before the week of the hearing."
 
 redaction:
   mandatory_before_filing:

@@ -208,7 +208,7 @@ export function PostAssemblyView({
               setPortalZipBusy(true);
               onError(null);
               try {
-                const pkg = await legalApi.downloadPortalPackageZip(matterId);
+                const pkg = await legalApi.downloadPortalPackageZip(matterId, [assembledCard.checkId]);
                 const url = URL.createObjectURL(pkg.blob);
                 const a = document.createElement('a');
                 a.href = url;

@@ -126,8 +126,11 @@ export const JurisdictionRulepackSchema = z.object({
       'ca-fc-court-holidays',
       'ca-bc-court-holidays',
       'ca-ab-court-holidays',
+      'ca-qc-court-holidays',
+      'us-fed-court-holidays',
     ]),
     exclude_weekends_holidays_under_days: z.number().int().nonnegative().default(7),
+    exclude_inclusive: z.boolean().default(false),
     all_business_days: z.boolean().default(false),
     seasonal_recess: SeasonalRecessSchema.nullable().default(null),
     rules: z.array(DeadlineRuleSchema).default([]),
@@ -434,11 +437,76 @@ function addFixedHoliday(
   }
 }
 
+function lastWeekdayOfMonthUtc(year: number, month: number, weekday: number): Date {
+  const last = new Date(Date.UTC(year, month, 0));
+  const back = (last.getUTCDay() - weekday + 7) % 7;
+  return addDaysUtc(last, -back);
+}
+
+/** Add a US Federal FRCP Rule 6(a)(6) fixed holiday (Sat -> Fri observed, Sun -> Mon observed). */
+function addUsFederalHoliday(out: Map<string, string>, year: number, month: number, day: number, name: string): void {
+  const actual = new Date(Date.UTC(year, month - 1, day));
+  out.set(formatIsoDate(actual), name);
+  const dow = actual.getUTCDay();
+  if (dow === 6) {
+    out.set(formatIsoDate(addDaysUtc(actual, -1)), `${name} (Observed)`);
+  } else if (dow === 0) {
+    out.set(formatIsoDate(addDaysUtc(actual, 1)), `${name} (Observed)`);
+  }
+}
+
+export function jurisdictionTimezone(jurisdictionId: string): string {
+  const id = (jurisdictionId || '').trim().toLowerCase();
+  if (id.startsWith('ca-bc')) return 'America/Vancouver';
+  if (id.startsWith('ca-ab')) return 'America/Edmonton';
+  if (id.startsWith('ca-qc')) return 'America/Montreal';
+  if (id.startsWith('us-fed')) return 'America/New_York';
+  return 'America/Toronto';
+}
+
+/**
+ * Convert a court-local ISO datetime string (`YYYY-MM-DDTHH:MM:00`) in the jurisdiction's IANA timezone
+ * into an accurate UTC epoch millisecond timestamp (DST-aware, zero external dependencies).
+ */
+export function localCourtIsoToUtcMs(dueAtIso: string, jurisdictionId: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec((dueAtIso || '').trim());
+  if (!m) return Date.parse(dueAtIso);
+  const [, yStr, moStr, dStr, hStr, miStr, sStr] = m;
+  const tz = jurisdictionTimezone(jurisdictionId);
+  const naiveUtc = Date.UTC(Number(yStr), Number(moStr) - 1, Number(dStr), Number(hStr), Number(miStr), Number(sStr ?? '0'));
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(naiveUtc)).map((p) => [p.type, p.value]));
+    const hh = parts.hour === '24' ? 0 : Number(parts.hour);
+    const renderedAsUtc = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      hh,
+      Number(parts.minute),
+      Number(parts.second),
+    );
+    const offsetMs = renderedAsUtc - naiveUtc;
+    return naiveUtc - offsetMs;
+  } catch {
+    return naiveUtc;
+  }
+}
+
 const holidayYearCache = new Map<string, Map<string, string>>();
 
 /**
- * Compute statutory & court-rule holidays for a given year and Canadian court calendar.
- * Covers Ontario R. 1.03(1), Federal Courts R. 2, BC Interpretation Act / R. 1-1(1), and Alberta R. 13.4.
+ * Compute statutory & court-rule holidays for a given year and court calendar.
+ * Covers ON R. 1.03(1), FC R. 2, BC R. 1-1(1), AB R. 13.4, QC C.C.P. art. 82, and US FRCP Rule 6(a)(6).
  */
 export function getCanadianCourtHolidays(
   year: number,
@@ -448,63 +516,73 @@ export function getCanadianCourtHolidays(
   let map = holidayYearCache.get(cacheKey);
   if (!map) {
     map = new Map<string, string>();
-    const easter = easterSundayUtc(year);
 
-    // Fixed holidays common across Canadian courts
-    addFixedHoliday(map, year, 1, 1, "New Year's Day");
+    if (calendar === 'us-fed-court-holidays') {
+      addUsFederalHoliday(map, year, 1, 1, "New Year's Day");
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 1, 1, 3)), 'Birthday of Martin Luther King, Jr.');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 2, 1, 3)), "Washington's Birthday");
+      map.set(formatIsoDate(lastWeekdayOfMonthUtc(year, 5, 1)), 'Memorial Day');
+      addUsFederalHoliday(map, year, 6, 19, 'Juneteenth National Independence Day');
+      addUsFederalHoliday(map, year, 7, 4, 'Independence Day');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 9, 1, 1)), 'Labor Day');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 10, 1, 2)), 'Columbus Day');
+      addUsFederalHoliday(map, year, 11, 11, 'Veterans Day');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 11, 4, 4)), 'Thanksgiving Day');
+      addUsFederalHoliday(map, year, 12, 25, 'Christmas Day');
+    } else if (calendar === 'ca-qc-court-holidays') {
+      const easter = easterSundayUtc(year);
+      addFixedHoliday(map, year, 1, 1, "Jour de l'An (New Year's Day)");
+      map.set(`${year}-01-02`, 'Lendemain du Jour de l’An (C.C.P. art. 82)');
+      map.set(formatIsoDate(addDaysUtc(easter, -2)), 'Vendredi saint (Good Friday)');
+      map.set(formatIsoDate(addDaysUtc(easter, 1)), 'Lundi de Pâques (Easter Monday)');
+      map.set(formatIsoDate(victoriaDayUtc(year)), 'Journée nationale des patriotes');
+      addFixedHoliday(map, year, 6, 24, 'Fête nationale du Québec (Saint-Jean-Baptiste)');
+      addFixedHoliday(map, year, 7, 1, 'Fête du Canada (Canada Day)');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 9, 1, 1)), 'Fête du Travail (Labour Day)');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 10, 1, 2)), 'Action de grâce (Thanksgiving)');
+      map.set(`${year}-12-24`, 'Veille de Noël (C.C.P. art. 82)');
+      map.set(`${year}-12-25`, 'Noël (Christmas Day)');
+      map.set(`${year}-12-26`, 'Lendemain de Noël (C.C.P. art. 82)');
+      map.set(`${year}-12-31`, 'Veille du Jour de l’An (C.C.P. art. 82)');
+    } else {
+      const easter = easterSundayUtc(year);
 
-    // Family Day (3rd Monday of February) — ON, BC, AB (not a statutory Federal Court holiday)
-    if (calendar !== 'ca-fc-court-holidays') {
-      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 2, 1, 3)), 'Family Day');
-    }
+      addFixedHoliday(map, year, 1, 1, "New Year's Day");
 
-    // Easter (Good Friday + Easter Monday are court holidays under ON R. 1.03(1), FC R. 2, BC, AB)
-    map.set(formatIsoDate(addDaysUtc(easter, -2)), 'Good Friday');
-    map.set(formatIsoDate(addDaysUtc(easter, 1)), 'Easter Monday');
+      if (calendar !== 'ca-fc-court-holidays') {
+        map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 2, 1, 3)), 'Family Day');
+      }
 
-    // Victoria Day (Monday before May 25)
-    map.set(formatIsoDate(victoriaDayUtc(year)), 'Victoria Day');
+      map.set(formatIsoDate(addDaysUtc(easter, -2)), 'Good Friday');
+      map.set(formatIsoDate(addDaysUtc(easter, 1)), 'Easter Monday');
+      map.set(formatIsoDate(victoriaDayUtc(year)), 'Victoria Day');
+      addFixedHoliday(map, year, 7, 1, 'Canada Day');
 
-    // Canada Day (July 1; observed July 2 if Sunday, July 3 if Saturday)
-    addFixedHoliday(map, year, 7, 1, 'Canada Day');
+      const augLabel =
+        calendar === 'ca-bc-court-holidays'
+          ? 'British Columbia Day'
+          : calendar === 'ca-ab-court-holidays'
+            ? 'Heritage Day'
+            : 'Civic Holiday';
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 8, 1, 1)), augLabel);
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 9, 1, 1)), 'Labour Day');
+      addFixedHoliday(map, year, 9, 30, 'National Day for Truth and Reconciliation');
+      map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 10, 1, 2)), 'Thanksgiving Day');
+      addFixedHoliday(map, year, 11, 11, 'Remembrance Day');
 
-    // August Civic / BC / Heritage Day (1st Monday of August)
-    const augLabel =
-      calendar === 'ca-bc-court-holidays'
-        ? 'British Columbia Day'
-        : calendar === 'ca-ab-court-holidays'
-          ? 'Heritage Day'
-          : 'Civic Holiday';
-    map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 8, 1, 1)), augLabel);
-
-    // Labour Day (1st Monday of September)
-    map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 9, 1, 1)), 'Labour Day');
-
-    // National Day for Truth and Reconciliation (September 30)
-    addFixedHoliday(map, year, 9, 30, 'National Day for Truth and Reconciliation');
-
-    // Thanksgiving Day (2nd Monday of October)
-    map.set(formatIsoDate(nthWeekdayOfMonthUtc(year, 10, 1, 2)), 'Thanksgiving Day');
-
-    // Remembrance Day (November 11 — court holiday under ON R. 1.03(1), FC R. 2, BC, AB)
-    addFixedHoliday(map, year, 11, 11, 'Remembrance Day');
-
-    // Christmas Day & Boxing Day (handle Dec 25/26 consecutive weekend observance properly)
-    const dec25 = new Date(Date.UTC(year, 11, 25));
-    const dec26 = new Date(Date.UTC(year, 11, 26));
-    map.set(formatIsoDate(dec25), 'Christmas Day');
-    map.set(formatIsoDate(dec26), 'Boxing Day');
-    const dow25 = dec25.getUTCDay();
-    if (dow25 === 5) {
-      // Dec 25 Fri, Dec 26 Sat -> Dec 28 Mon observed Boxing Day
-      map.set(`${year}-12-28`, 'Boxing Day (Observed)');
-    } else if (dow25 === 6) {
-      // Dec 25 Sat, Dec 26 Sun -> Dec 27 Mon & Dec 28 Tue observed
-      map.set(`${year}-12-27`, 'Christmas Day (Observed)');
-      map.set(`${year}-12-28`, 'Boxing Day (Observed)');
-    } else if (dow25 === 0) {
-      // Dec 25 Sun, Dec 26 Mon -> Dec 27 Tue observed Christmas Day
-      map.set(`${year}-12-27`, 'Christmas Day (Observed)');
+      const dec25 = new Date(Date.UTC(year, 11, 25));
+      const dec26 = new Date(Date.UTC(year, 11, 26));
+      map.set(formatIsoDate(dec25), 'Christmas Day');
+      map.set(formatIsoDate(dec26), 'Boxing Day');
+      const dow25 = dec25.getUTCDay();
+      if (dow25 === 5) {
+        map.set(`${year}-12-28`, 'Boxing Day (Observed)');
+      } else if (dow25 === 6) {
+        map.set(`${year}-12-27`, 'Christmas Day (Observed)');
+        map.set(`${year}-12-28`, 'Boxing Day (Observed)');
+      } else if (dow25 === 0) {
+        map.set(`${year}-12-27`, 'Christmas Day (Observed)');
+      }
     }
 
     holidayYearCache.set(cacheKey, map);
@@ -632,7 +710,9 @@ export function computeCourtDeadlines(input: ComputeDeadlinesInput): ComputeDead
     const useRule3Exclusion =
       !useStrictBusinessDays &&
       rule.day_type === 'calendar_or_rule_3' &&
-      rule.offset_days < rp.deadlines.exclude_weekends_holidays_under_days;
+      (rp.deadlines.exclude_inclusive
+        ? rule.offset_days <= rp.deadlines.exclude_weekends_holidays_under_days
+        : rule.offset_days < rp.deadlines.exclude_weekends_holidays_under_days);
 
     let dayMode: ComputedDeadlineItem['dayMode'];
 

@@ -80,9 +80,11 @@ export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly str
     'ca-fc-motion-memo',
     'ca-bc-sc-application',
     'ca-ab-kb-application',
+    'ca-qc-motion',
     'ca-criminal-charter-motion',
     'ca-on-small-claims',
     'ca-on-tribunals-ltb-hrto',
+    'us-fed-motion-brief',
   ],
 };
 

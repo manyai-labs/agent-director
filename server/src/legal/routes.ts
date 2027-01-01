@@ -31,7 +31,7 @@ import {
   upsertUserLegalProfile,
 } from './matters.js';
 import { checkMatterAccess, listPermissionsForRole, resolveMatterRole } from './matter-rbac.js';
-import { computeCourtDeadlines, listJurisdictionRulepacks } from './rulepacks.js';
+import { computeCourtDeadlines, listJurisdictionRulepacks, localCourtIsoToUtcMs } from './rulepacks.js';
 import { analysisRoutes } from './routes-analysis.js';
 import { disclosureRoutes } from './routes-disclosure.js';
 import { enrichEvidenceForApi, evidenceRoutes } from './routes-evidence.js';
@@ -334,9 +334,24 @@ const handleComputeDeadlines = async (c: any, pathMatterId?: string) => {
 
   if (body.triggerDate) {
     const et = (body.eventType || 'hearing_date').trim().toLowerCase();
-    if (et.includes('response')) responseServiceDate = responseServiceDate ?? body.triggerDate;
-    else if (et.includes('service')) serviceDate = serviceDate ?? body.triggerDate;
-    else hearingDate = hearingDate ?? body.triggerDate;
+    if (et.includes('response') || et.includes('reply')) {
+      responseServiceDate = responseServiceDate ?? body.triggerDate;
+    } else if (
+      et.includes('service') ||
+      et.includes('claim') ||
+      et.includes('judicial_review') ||
+      et.includes('decision') ||
+      et.includes('originating')
+    ) {
+      serviceDate = serviceDate ?? body.triggerDate;
+    } else {
+      hearingDate = hearingDate ?? body.triggerDate;
+    }
+  }
+
+  if (body.save && matter) {
+    const access = checkMatterAccess(user.id, matter.id, 'write_evidence');
+    if (!access.ok) return c.json({ error: access.error }, access.status);
   }
 
   try {
@@ -350,7 +365,7 @@ const handleComputeDeadlines = async (c: any, pathMatterId?: string) => {
     const deadlines = computed.deadlines.map((d) => ({
       ...d,
       title: d.label,
-      dueAt: Date.parse(`${d.dueAtIso}Z`),
+      dueAt: localCourtIsoToUtcMs(d.dueAtIso, jurisdictionId),
       dueDateIso: d.dueDate,
     }));
     const saved =

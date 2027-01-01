@@ -157,7 +157,7 @@ pdf_technical:
 # Base holiday calendar uses ca-fc-court-holidays for zero-code-change compatibility with rulepacks.ts.
 # All 11 US Federal Holidays under FRCP 6(a)(6) / FRAP 26(a)(6) are enumerated below and in every rule note.
 deadlines:
-  calendar: ca-fc-court-holidays
+  calendar: us-fed-court-holidays
   exclude_weekends_holidays_under_days: 0
   all_business_days: false
   seasonal_recess: null

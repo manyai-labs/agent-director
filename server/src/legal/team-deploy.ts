@@ -47,6 +47,7 @@ export const LEGAL_TEAM_SLUGS = [
   'motion-affidavit-drafter',
   'filing-compliance-auditor',
   'dockets-deadlines-clerk',
+  'legal-intake-coordinator',
 ] as const;
 
 export type LegalTeamSlug = (typeof LEGAL_TEAM_SLUGS)[number];
@@ -57,6 +58,7 @@ const LEGAL_BOT_CANONICAL_NAMES: Readonly<Record<LegalTeamSlug, string>> = {
   'motion-affidavit-drafter': 'Motion & Affidavit Drafter',
   'filing-compliance-auditor': 'Filing Compliance Auditor',
   'dockets-deadlines-clerk': 'Dockets & Deadlines Clerk',
+  'legal-intake-coordinator': 'Legal Intake & Client-Care Coordinator',
 };
 
 export const CANLAW_BOUND_LEGAL_SLUGS: ReadonlySet<string> = new Set<string>([

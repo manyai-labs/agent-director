@@ -148,7 +148,7 @@ pdf_technical:
 # Base holiday calendar uses ca-fc-court-holidays for zero-code-change compatibility with rulepacks.ts.
 # Quebec-specific statutory non-juridical days (C.C.P. art. 82) are documented below and in every rule note.
 deadlines:
-  calendar: ca-fc-court-holidays
+  calendar: ca-qc-court-holidays
   exclude_weekends_holidays_under_days: 0
   all_business_days: false
   seasonal_recess: null

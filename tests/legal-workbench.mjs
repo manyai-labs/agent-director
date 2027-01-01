@@ -113,6 +113,8 @@ const mainRoutesMod = await import('../server/dist/routes.js');
 const disclosureMounts = await import('../server/dist/legal/disclosure-mounts.js');
 const promptMod = await import('../server/dist/agent/prompt.js');
 const agentToolsMod = await import('../server/dist/agent/tools.js');
+const localToolsMod = await import('../server/dist/legal/local-tools.js');
+const standupMod = await import('../server/dist/voice/standup.js');
 
 const legalApi = legalRoutesMod.legalApi ?? legalRoutesMod.default;
 const mcpApi = mcpRoutesMod.mcpServersApi;
@@ -1030,18 +1032,18 @@ try {
     assert.equal(typeof liveProbe.reachable, 'boolean');
     assert.ok(Array.isArray(liveProbe.models));
 
-    // Deploy 5-Bot Legal Team (Run 1)
+    // Deploy 6-Bot Legal Team (Run 1)
     const run1 = await teamDeploy.deployLegalTeam(userId, {
       includeOllama: true,
       includeCanlaw: true,
       createWarRoom: true,
     });
     assert.equal(run1.ok, true);
-    assert.equal(run1.bots.length, 5, 'Expected all 5 legal specialist bots deployed');
+    assert.equal(run1.bots.length, 6, 'Expected all 6 legal specialist bots deployed');
     assert.ok(run1.skillsAttached > 0, 'Expected SKILL.md packs to be attached on first deploy');
     assert.ok(run1.warRoom, 'Expected Legal War Room to be created');
     assert.equal(run1.warRoom.name, 'Legal War Room');
-    assert.equal(run1.warRoom.memberIds.length, 5, 'Legal War Room must include all 5 legal bots');
+    assert.equal(run1.warRoom.memberIds.length, 6, 'Legal War Room must include all 6 legal bots');
 
     const botIds = run1.bots.map((b) => b.id);
     const placeholders = botIds.map(() => '?').join(',');
@@ -1068,11 +1070,11 @@ try {
     });
     assert.equal(run2.ok, true);
     assert.equal(run2.createdBots.length, 0, 'Second deployLegalTeam run must create 0 new bots');
-    assert.equal(run2.reusedBots.length, 5, 'Second deployLegalTeam run must reuse all 5 bots');
+    assert.equal(run2.reusedBots.length, 6, 'Second deployLegalTeam run must reuse all 6 bots');
     assert.equal(run2.skillsAttached, 0, 'Second deployLegalTeam run must attach 0 duplicate skills');
     assert.equal(run2.warRoom?.created, false, 'Second deployLegalTeam run must reuse existing Legal War Room');
     assert.equal(run2.warRoom?.id, run1.warRoom?.id);
-    assert.equal(run2.warRoom?.memberIds.length, 5);
+    assert.equal(run2.warRoom?.memberIds.length, 6);
 
     const attachedCountAfter = db
       .prepare(`SELECT COUNT(*) AS n FROM skills WHERE bot_id IN (${placeholders})`)
@@ -4299,7 +4301,16 @@ try {
     assert.equal(tpBody.touchpoints.length, 1);
     assert.equal(tpBody.touchpoints[0].subject, 'Approved Milestone Update');
 
-    // client_viewer can download signed/attached engagement letter PDF
+    // client_viewer MUST NOT download a draft engagement letter (404)
+    const draftBlocked = await legalApi.fetch(
+      new Request(`http://local/crm/engagements/${encodeURIComponent(engP.id)}/letter.pdf`, {
+        headers: { Cookie: CLIENT_COOKIE },
+      }),
+    );
+    assert.equal(draftBlocked.status, 404, `client_viewer MUST NOT access draft engagement letters, got ${draftBlocked.status}`);
+
+    // Once lawyer marks engagement sent/signed, client_viewer can download letter PDF (200)
+    db.prepare("UPDATE crm_engagements_kyc SET status='sent' WHERE id=?").run(engP.id);
     const letterRes = await legalApi.fetch(
       new Request(`http://local/crm/engagements/${encodeURIComponent(engP.id)}/letter.pdf`, {
         headers: { Cookie: CLIENT_COOKIE },
@@ -4991,6 +5002,86 @@ with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
     } finally {
       fs.rmSync(discIntakeTmp, { recursive: true, force: true });
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 45. PHASE 0 REGRESSIONS: ca-all SKILLS, QC/US HOLIDAYS & IANA TZ, CITATION/PII GATES, STANDUP PRIVACY
+  // ---------------------------------------------------------------------------
+  await test('45. Phase 0 regressions: ca-all skills visible on active CA matters, QC/US holidays & IANA timezones, US citations/SSN/RAMQ, fail-closed repealed/unverifiable & standup matter exclusion', async () => {
+    const mOn = matters.createMatter(userId, {
+      title: 'Phase 0 Regression Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+
+    // 1. ca-all skill visible in prompt.ts on active ca-on-scj-civil matter
+    db.prepare(
+      `INSERT INTO skills(id,bot_id,name,description,body,version,jurisdiction,mode_scope,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      'skl_ca_all_reg',
+      director.id,
+      'ca-all-regression-skill',
+      'Cross-Canada verification test skill',
+      'Step 1',
+      1,
+      'ca-all',
+      'both',
+      now(),
+      now(),
+    );
+    const pText = await promptMod.instructionsFor(userId, director.id, mOn.id);
+    assert.match(pText, /ca-all-regression-skill/, 'ca-all skills must appear on active Canadian matters');
+
+    // 2. QC & US Federal holidays + IANA court-local timezone conversion (EDT = UTC-4 in May)
+    assert.equal(rulepacks.isCourtHoliday('2026-06-24', 'ca-qc-court-holidays'), true);
+    assert.equal(rulepacks.isCourtHoliday('2026-01-02', 'ca-qc-court-holidays'), true);
+    assert.equal(rulepacks.isCourtHoliday('2026-07-04', 'us-fed-court-holidays'), true);
+    assert.equal(rulepacks.isCourtHoliday('2026-06-19', 'us-fed-court-holidays'), true);
+    const utcMs = rulepacks.localCourtIsoToUtcMs('2026-05-13T14:00:00', 'ca-on-scj-civil');
+    assert.equal(new Date(utcMs).toISOString(), '2026-05-13T18:00:00.000Z');
+
+    // 3. US Bluebook citation extraction + US SSN & Quebec RAMQ redaction detection
+    const usCites = localToolsMod.extractCitations('See 550 U.S. 544 and 42 U.S.C. § 1983.');
+    assert.ok(usCites.some((c) => /550\s+U\.S\.\s+544/i.test(c.cite)), 'Must extract US Supreme Court citation');
+    assert.ok(usCites.some((c) => /42\s+U\.S\.C/i.test(c.cite)), 'Must extract U.S.C. statutory citation');
+    const pii = localToolsMod.scanRedactionRisks('SSN 123-45-6789 and RAMQ TREM 8205 1412');
+    assert.ok(pii.findings.some((f) => f.category === 'US SSN candidate'));
+    assert.ok(pii.findings.some((f) => f.category === 'Quebec RAMQ candidate'));
+
+    // 4. Fail-closed citation-gate: unverifiable case & repealed statute NEVER marked verified
+    const unv = citationGate.captureCanliiToolOutput({
+      matterId: mOn.id,
+      toolName: 'mcp__canlaw__verify_citation',
+      rawOutput: JSON.stringify({ citation: '2024 ONSC 99999', status: 'unverifiable', canlii_url: 'https://canlii.ca/fake' }),
+    });
+    assert.equal(unv[0].verificationDepth, 'unverified');
+    const rep = citationGate.captureCanliiToolOutput({
+      matterId: mOn.id,
+      toolName: 'mcp__canlaw__get_legislation',
+      rawOutput: JSON.stringify({ citation: 'R.S.C. 1985, c. X-1', status: 'repealed', sections: [{ section: '1', text: 'Repealed text' }] }),
+    });
+    assert.equal(rep[0].verificationDepth, 'unverified');
+    assert.equal(rep[0].treatmentStatus, 'repealed');
+
+    // 5. Morning Standup excludes privileged legal matter approvals from cloud voice brief
+    const runId = 'run_phase0_priv_ap';
+    db.prepare(
+      `INSERT INTO runs(id,bot_id,user_id,trigger_kind,runtime_id,status,taint_level,initial_taint_level,started_at,matter_id)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run(runId, director.id, userId, 'user', 'direct-api', 'waiting_approval', 3, 0, now(), mOn.id);
+    const apRow = store.appendRow(director.id, 'card', { type: 'card', card: 'approval', approvalId: 'apr_phase0_priv', title: 'Secret Matter Approval', status: 'pending', tools: [] }, { matterId: mOn.id });
+    db.prepare(
+      `INSERT INTO approvals(id,bot_id,row_seq,call_id,tool,status,created_at,run_id,full_args_json,taint_level)
+       VALUES (?,?,?,?,?,'pending',?,?,?,3)`,
+    ).run('apr_phase0_priv', director.id, apRow.seq, 'call_p0', 'populate_matter_from_intake', now(), runId, '{"secret":"MATTER_ONLY_SECRET"}');
+
+    const brief = await standupMod.buildMorningStandupBrief(userId, false);
+    assert.equal(
+      brief.pendingApprovals.some((a) => a.id === 'apr_phase0_priv'),
+      false,
+      'Cloud voice standup MUST exclude legal matter approvals',
+    );
   });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }

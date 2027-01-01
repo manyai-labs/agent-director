@@ -698,7 +698,7 @@ export async function fillOfficialCourtForm(opts: {
         deponentName,
         juratMode: opts.values.remote_commissioning ? 'remote' : 'in_person',
         aiUsed: opts.aiUsed !== false,
-        dualCopy: tpl.jurisdiction === 'ca-on-scj-family',
+        dualCopy: Boolean(getJurisdictionRulepack(tpl.jurisdiction)?.redaction.dual_copy_required),
       },
       matter,
     );

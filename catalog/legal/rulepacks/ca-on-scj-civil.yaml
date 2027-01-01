@@ -162,6 +162,7 @@ pdf_technical:
 deadlines:
   calendar: ca-on-court-holidays
   exclude_weekends_holidays_under_days: 7
+  exclude_inclusive: true
   all_business_days: false
   seasonal_recess: null
   rules:

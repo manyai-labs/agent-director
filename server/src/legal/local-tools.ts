@@ -50,12 +50,13 @@ export function sourceLines(text: string): string[] {
 export const CITATION_REMOVED = '[reference removed: verify before filing]';
 
 export const CANADIAN_COURT_CODES = [
-  'SCC', 'CSC', 'ONCA', 'ONSC', 'ONSCJ', 'ONSCDC', 'ONCJ', 'ONCT', 'ONLTB', 'HRTO', 'ONWSIAT', 'ONLAT',
-  'FCA', 'FC', 'CAF', 'CF', 'TCC', 'CCI',
-  'BCCA', 'BCSC', 'BCPC',
+  'SCC', 'CSC', 'ONCA', 'ONSC', 'ONSCJ', 'ONSCDC', 'ONCJ', 'ONCT', 'ONLTB', 'HRTO', 'ONHRTO', 'ONWSIAT', 'ONLAT',
+  'ONSCSM', 'ONLSTA', 'ONLSTH',
+  'FCA', 'FC', 'CAF', 'CF', 'TCC', 'CCI', 'CMAC', 'CHRT', 'CIRB', 'SST', 'RAD', 'RPD',
+  'BCCA', 'BCSC', 'BCPC', 'BCHRT',
   'ABCA', 'ABKB', 'ABQB', 'ABPC', 'ABCJ',
-  'QCCA', 'QCCS', 'QCCQ',
-  'NSCA', 'NSSC', 'NSPC',
+  'QCCA', 'QCCS', 'QCCQ', 'QCTAQ', 'QCTAT',
+  'NSCA', 'NSSC', 'NSPC', 'NSFC',
   'NBCA', 'NBKB', 'NBQB', 'NBPC',
   'PECA', 'PESC', 'PEICA', 'PEISC',
   'SKCA', 'SKKB', 'SKQB', 'SKPC',
@@ -81,6 +82,17 @@ export const METADATA_ONLY_COURTS: ReadonlySet<string> = new Set([
   'HRTO',
   'ONWSIAT',
   'ONLAT',
+  'BCPC',
+  'ABCA',
+  'ABKB',
+  'ABQB',
+  'ABPC',
+  'ABCJ',
+  'QCCA',
+  'QCCS',
+  'QCCQ',
+  'QCTAQ',
+  'QCTAT',
 ]);
 
 export function isMetadataOnlyCourt(courtCode: string | null | undefined): boolean {
@@ -116,7 +128,8 @@ const CITATION_PATTERNS: readonly [CitationKind, RegExp][] = [
   ['case', /(?:\[(?:19|20)\d{2}\]|\b(?:19|20)\d{2})\s+\d{1,2}\s+(?:S\.?C\.?R\.?|R\.?C\.?S\.?)\s+\d{1,5}\b/gi],
   ['case', /\b(?:19|20)\d{2}\s+CanLII\s+\d{1,7}(?:\s*\([A-Z][A-Z .]{0,20}\))?/gi],
   ['case', /\b\d{1,4}\s+(?:D\.L\.R\.|O\.R\.|C\.C\.C\.|C\.R\.|W\.W\.R\.|O\.A\.C\.)\s*(?:\(\d+(?:st|nd|rd|th|d)\))?\s+\d{1,5}\b/g],
-  ['statute-federal', /\b(?:R\.?S\.?C\.?,?\s*1985,?\s*c\.\s*[A-Z][A-Z0-9.-]*|S\.?C\.?\s*(?:19|20)\d{2},?\s*c\.\s*\d+|SOR\/\d{2,4}-\d+)\b/gi],
+  ['case', /\b\d{1,4}\s+(?:U\.S\.|S\.\s*Ct\.|L\.\s*Ed\.\s*2d|F\.(?:2d|3d|4th)|F\.\s*Supp\.(?:\s*2d|\s*3d)?)\s+\d{1,5}\b/g],
+  ['statute-federal', /\b(?:R\.?S\.?C\.?,?\s*1985,?\s*c\.\s*[A-Z][A-Z0-9.-]*|S\.?C\.?\s*(?:19|20)\d{2},?\s*c\.\s*\d+|SOR\/\d{2,4}-\d+|\d{1,2}\s+U\.S\.C\.?\s*§+\s*\d+[a-z0-9-]*|\d{1,2}\s+C\.F\.R\.?\s*§+\s*\d+(?:\.\d+)?)\b/gi],
   ['statute-ontario', /\b(?:S\.?O\.?\s*(?:19|20)\d{2},?\s*c\.\s*[A-Z0-9.]+|R\.?R\.?O\.?\s*1990,?\s*Reg\.\s*\d+|R\.?S\.?O\.?\s*1990,?\s*c\.\s*[A-Z0-9.]+|O\.\s*Reg\.\s*\d+\/\d+)\b/gi],
   ['statute-quebec', /\b(?:CQLR|RLRQ),?\s*c\.?\s+[A-Z][A-Z0-9.-]*\b/gi],
   ['statute-provincial', /\b(?:B\.C\.\s*Reg\.\s*\d+\/\d+|Alta\.?\s*Reg\.?\s*\d+\/\d+|R\.S\.B\.C\.?\s*(?:19|20)\d{2},?\s*c\.\s*\d+|R\.S\.A\.?\s*(?:19|20)\d{2},?\s*c\.\s*[A-Z0-9.-]+)\b/gi],
@@ -429,7 +442,9 @@ export interface RedactionScanResult {
 
 const REDACTION_PATTERNS: readonly [string, RegExp][] = [
   ['SIN candidate', /\b\d{3}[ -]?\d{3}[ -]?\d{3}\b/g],
+  ['US SSN candidate', /\b\d{3}-\d{2}-\d{4}\b/g],
   ['OHIP / Health card candidate', /\b\d{4}[ -]?\d{3}[ -]?\d{3}[ -]?[A-Z]{2}\b/g],
+  ['Quebec RAMQ candidate', /\b[A-Z]{4}\s?\d{4}\s?\d{4}\b/g],
   ['Payment-card candidate', /\b(?:\d[ -]?){12,18}\d\b/g],
   ['Financial account candidate', /\b(?:account|acct|transit|routing|iban|chequing|savings)\s*(?:#|no\.?|number)?\s*[:=]?\s*\d[\d -]{4,18}\d\b/gi],
   ['Date of birth candidate', /\b(?:DOB|date of birth|born on)\s*[:=]?\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|[A-Z][a-z]{2,8}\s+\d{1,2},?\s+\d{4})\b/gi],
