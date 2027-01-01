@@ -552,4 +552,27 @@ export const legalPhase6Api = {
       {},
     );
   },
+
+  assembleBookOfAuthorities(
+    matterId: string,
+    payload: {
+      title?: string;
+      citationIds?: string[];
+      includeMetadataOnlyStubs?: boolean;
+      includeBacksheet?: boolean;
+    } = {},
+  ): Promise<{
+    ok: true;
+    title: string;
+    includedCount: number;
+    fullTextCount: number;
+    metadataOnlyCount: number;
+    excludedUnverifiedCount: number;
+    totalPages: number;
+    filingCheckId: string;
+    filingCheck: { id: string; verdict: string; formCode: string };
+    warnings: string[];
+  }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/boa`, payload);
+  },
 };

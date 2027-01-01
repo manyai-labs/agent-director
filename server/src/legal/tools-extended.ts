@@ -19,6 +19,7 @@ import {
   listMatterInvoices,
 } from './billing-trust.js';
 import { stampMatterExhibitsBates, type BatesPosition } from './bates.js';
+import { assembleBookOfAuthorities } from './boa-bundler.js';
 import {
   calculateChildSupportGuidelines,
   calculateCourtInterest,
@@ -1289,6 +1290,57 @@ export const LEGAL_EXTENDED_TOOLS: LegalToolDef[] = [
             portalZipEndpoint: `/api/legal/matters/${matter.id}/portal-package`,
           }),
           summary: `Portal package: ${preview.readyCount} ready file(s), ${preview.blockedCount} blocked, ${preview.unattestedCount} unattested`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'assemble_book_of_authorities',
+    description:
+      'Compile a court-ready Book of Authorities PDF/A-2b strictly from verified `matter_citations` (excluding unverified citations, flagging overturned cases, marking cited pinpoint paragraphs with side-bar callouts, and generating hyperlinked Index + bookmarks + volume splits). Export stays gated behind human attestation.',
+    parameters: obj({
+      title: { type: 'string', description: 'Optional Book of Authorities title.' },
+      citation_ids: { type: 'array', items: { type: 'string' }, description: 'Optional subset of verified citation IDs.' },
+      include_metadata_only_stubs: { type: 'boolean', description: 'Include placeholder tabs for METADATA_ONLY authorities (default true).' },
+      include_backsheet: { type: 'boolean', description: 'Include court Backsheet (default true).' },
+    }),
+    activity: 'drafting_file',
+    label: 'Assembling Book of Authorities',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx);
+        if (!matter) return { output: JSON.stringify({ ok: false, error: 'Active matter is required.' }) };
+        const access = checkMatterAccess(ctx.userId, matter.id, 'draft_filing');
+        if (!access.ok) return { output: JSON.stringify({ ok: false, error: access.error }) };
+        const res = await assembleBookOfAuthorities({
+          userId: ctx.userId,
+          matterId: matter.id,
+          title: typeof a?.title === 'string' ? a.title : undefined,
+          citationIds: Array.isArray(a?.citation_ids) ? a.citation_ids.map(String) : undefined,
+          includeMetadataOnlyStubs: a?.include_metadata_only_stubs !== false,
+          includeBacksheet: a?.include_backsheet !== false,
+        });
+        return {
+          output: JSON.stringify({
+            ok: true,
+            filingCheckId: res.filingCheckId,
+            verdict: res.filingCheck.verdict,
+            includedCount: res.includedCount,
+            fullTextCount: res.fullTextCount,
+            metadataOnlyCount: res.metadataOnlyCount,
+            excludedUnverifiedCount: res.excludedUnverifiedCount,
+            totalPages: res.totalPages,
+            volumes: res.volumes.map((v) => ({
+              volumeNumber: v.volumeNumber,
+              relPath: v.relPath,
+              pageCount: v.pageCount,
+              isPdfA: v.isPdfA,
+            })),
+            warnings: res.warnings,
+          }),
+          summary: `Assembled Book of Authorities (${res.includedCount} tabs, ${res.totalPages} pp, verdict: ${res.filingCheck.verdict})`,
         };
       } catch (err: any) {
         return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };

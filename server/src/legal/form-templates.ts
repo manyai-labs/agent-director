@@ -11,6 +11,7 @@ import {
   getMatter,
   getMatterEvidence,
   getMatterFilingCheck,
+  listMatterFilingChecks,
   listMatterParties,
   recordLegalAudit,
   resolveMatterFilePath,
@@ -476,7 +477,327 @@ export const OFFICIAL_FORM_TEMPLATES: OfficialFormTemplate[] = [
       { id: 'documents_served', label: 'Exact Documents & Evidence Tabs Delivered', type: 'textarea', required: true },
     ],
   },
+  // ---------- Phase 3 Expanded High-Demand Official Forms (19 additional forms) ----------
+  {
+    id: 'on-family-14a',
+    jurisdiction: 'ca-on-scj-family',
+    formCode: '14A',
+    title: 'Form 14A — Affidavit (General — Family)',
+    ruleRef: 'Ont. Family Law Rules r. 14(18)–(20) & r. 1.2(1)',
+    documentType: 'affidavit',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/family-law-rules-forms/',
+    description: 'General Ontario Family Law Affidavit with personal-knowledge formatting, O. Reg. 431/20 remote jurat option, and Rule 1.2(1) dual-copy redaction.',
+    fields: [
+      { id: 'deponent_name', label: 'Deponent Full Legal Name', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'deponent_city', label: 'Municipality & Province', type: 'text', required: true, placeholder: 'Toronto, Ontario' },
+      { id: 'remote_commissioning', label: 'Use Remote Commissioning Jurat (O. Reg. 431/20)', type: 'checkbox' },
+      { id: 'facts', label: 'Sworn Numbered Facts (one paragraph per line — no argument or legal citations)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-family-13',
+    jurisdiction: 'ca-on-scj-family',
+    formCode: '13',
+    title: 'Form 13 — Financial Statement (Support Claims)',
+    ruleRef: 'Ont. Family Law Rules r. 13(1) (Support only — no property claim)',
+    documentType: 'affidavit',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/family-law-rules-forms/',
+    description: 'Sworn Form 13 Financial Statement for child/spousal support claims (income, monthly expenses, assets/debts summary, Notices of Assessment).',
+    fields: [
+      { id: 'deponent_name', label: 'Party Full Name', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'annual_income_line15000', label: 'Line 15000 Annual Income (Last 3 Years & Current YTD)', type: 'textarea', required: true, placeholder: '2024: $..., 2025: $..., 2026: $..., Current YTD: $...' },
+      { id: 'monthly_expenses', label: 'Monthly Budget & Expenses Summary', type: 'textarea', required: true },
+      { id: 'assets_and_debts', label: 'Summary of Assets & Debts (with account numbers redacted on FILING_COPY)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-family-13-1',
+    jurisdiction: 'ca-on-scj-family',
+    formCode: '13.1',
+    title: 'Form 13.1 — Financial Statement (Property and Support Claims)',
+    ruleRef: 'Ont. Family Law Rules r. 13(1) & FLA ss. 4–5 (NFP & Equalization)',
+    documentType: 'affidavit',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/family-law-rules-forms/',
+    description: 'Sworn Form 13.1 Property & Support Financial Statement tracking Valuation Date assets/debts, Date of Marriage deductions (excluding matrimonial home), and FLA s. 4(2) excluded property.',
+    fields: [
+      { id: 'deponent_name', label: 'Party Full Name', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'valuation_date', label: 'Valuation Date (Date of Separation)', type: 'date', required: true },
+      { id: 'marriage_date', label: 'Date of Marriage', type: 'date', required: true },
+      { id: 'income_and_expenses', label: 'Annual Income (Line 15000) & Monthly Expenses', type: 'textarea', required: true },
+      { id: 'valuation_date_net_worth', label: 'Part 4–5: Valuation Date Assets, Matrimonial Home & Debts', type: 'textarea', required: true },
+      { id: 'dom_and_exclusions', label: 'Part 6–7: Date of Marriage Property (excl. Matrimonial Home) & Excluded Property (s. 4(2))', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-family-35-1',
+    jurisdiction: 'ca-on-scj-family',
+    formCode: '35.1',
+    title: 'Form 35.1 — Affidavit (Decision-Making Responsibility, Parenting Time & Contact)',
+    ruleRef: 'Ont. Family Law Rules r. 35.1 & Children’s Law Reform Act s. 24',
+    documentType: 'affidavit',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/family-law-rules-forms/',
+    description: 'Mandatory parenting affidavit covering children’s best interests, proposed parenting plan, CAS/police/family violence disclosures, and criminal record declaration.',
+    fields: [
+      { id: 'deponent_name', label: 'Deponent Full Name', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'children_initials_and_ages', label: 'Children (Initials & Birth Year ONLY on Public Filing Copy)', type: 'textarea', required: true, placeholder: 'Child A (born 2018), Child B (born 2020)' },
+      { id: 'parenting_plan', label: 'Proposed Decision-Making & Parenting Time Schedule', type: 'textarea', required: true },
+      { id: 'safety_and_proceedings_disclosure', label: 'Prior Court Orders, CAS Involvement, Restraining Orders & Family Violence Disclosure', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-family-17a',
+    jurisdiction: 'ca-on-scj-family',
+    formCode: '17A',
+    title: 'Form 17A — Case Conference Brief (General)',
+    ruleRef: 'Ont. Family Law Rules r. 17(4) (Serve 6 days before / Respond 4 days before)',
+    documentType: 'factum',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/family-law-rules-forms/',
+    description: 'Concise Family Case Conference Brief identifying resolved vs. unresolved issues, disclosure requests, procedural orders sought, and settlement proposals.',
+    fields: [
+      { id: 'conference_date', label: 'Case Conference Date & Courtroom', type: 'text', required: true },
+      { id: 'resolved_and_open_issues', label: 'Issues Resolved & Issues Remaining for Conference', type: 'textarea', required: true },
+      { id: 'disclosure_needed', label: 'Outstanding Financial / Parenting Disclosure Requests', type: 'textarea', required: true },
+      { id: 'procedural_orders_and_proposal', label: 'Procedural Orders Requested & Proposed Resolution', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-small-claims-9a',
+    jurisdiction: 'ca-on-small-claims',
+    formCode: '9A',
+    title: 'Form 9A — Defence (Ontario Small Claims)',
+    ruleRef: 'O. Reg. 258/98 r. 9.01 (Due within 20 calendar days of service of Form 7A)',
+    documentType: 'application_response',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/rules-of-the-small-claims-court-forms/',
+    description: 'Ontario Small Claims Form 9A Defence disputing liability/quantum (or proposing payment terms) with numbered factual reasons and supporting documents.',
+    fields: [
+      { id: 'defendant_name', label: 'Defendant Full Legal Name', type: 'text', required: true, defaultFromMatter: 'respondents' },
+      { id: 'dispute_position', label: 'Position on Claim', type: 'select', required: true, options: ['Dispute entire claim', 'Dispute part of claim', 'Admit claim and propose payment schedule'] },
+      { id: 'reasons_for_dispute', label: 'Reasons for Disputing the Claim (Numbered Facts & Defences)', type: 'textarea', required: true },
+      { id: 'supporting_documents', label: 'Supporting Documents Attached (Rule 9.02)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-small-claims-10a',
+    jurisdiction: 'ca-on-small-claims',
+    formCode: '10A',
+    title: "Form 10A — Defendant's Claim (Counterclaim / Third-Party Claim)",
+    ruleRef: 'O. Reg. 258/98 r. 10.01 (File within 20 days after Defence)',
+    documentType: 'notice_of_application',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/rules-of-the-small-claims-court-forms/',
+    description: 'Small Claims counterclaim or third-party claim for contribution, indemnity, or set-off arising out of the dispute.',
+    fields: [
+      { id: 'claim_amount', label: 'Principal Counterclaim Amount (CAD)', type: 'text', required: true },
+      { id: 'target_party', label: 'Party Claimed Against (Plaintiff or Third Party)', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'factual_basis', label: 'Chronological Facts Supporting Defendant’s Claim', type: 'textarea', required: true },
+      { id: 'attached_documents', label: 'Supporting Documents Attached', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-small-claims-11-2a',
+    jurisdiction: 'ca-on-small-claims',
+    formCode: '11.2A',
+    title: 'Form 11.2A — Notice of Discontinuance (Small Claims)',
+    ruleRef: 'O. Reg. 258/98 r. 11.2.01',
+    documentType: 'procedural_motion',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/rules-of-the-small-claims-court-forms/',
+    description: 'Formal notice discontinuing all or part of a Small Claims action (with or without consent after Defence).',
+    fields: [
+      { id: 'discontinuing_party', label: 'Party Discontinuing Claim', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'scope_of_discontinuance', label: 'Scope (Entire Claim or Specific Parties/Issues)', type: 'textarea', required: true },
+      { id: 'consent_note', label: 'Consent / Costs Terms (if Defence already filed)', type: 'text', placeholder: 'Without costs, on consent of all parties' },
+    ],
+  },
+  {
+    id: 'on-small-claims-13a',
+    jurisdiction: 'ca-on-small-claims',
+    formCode: '13A',
+    title: 'Form 13A — List of Proposed Witnesses (Small Claims Settlement Conference)',
+    ruleRef: 'O. Reg. 258/98 r. 13.03(2) (Serve & file ≥14 days before Settlement Conference)',
+    documentType: 'procedural_motion',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/rules-of-the-small-claims-court-forms/',
+    description: 'Mandatory Small Claims witness list filed 14 days before Settlement Conference identifying every trial witness and brief summary of expected testimony.',
+    fields: [
+      { id: 'settlement_conference_date', label: 'Settlement Conference Date', type: 'date', required: true },
+      { id: 'witnesses', label: 'Proposed Witnesses (Full Name, Role, Summary of Testimony)', type: 'textarea', required: true },
+      { id: 'documents_not_yet_attached', label: 'Additional Documents Served With Witness List', type: 'textarea' },
+    ],
+  },
+  {
+    id: 'on-small-claims-15b',
+    jurisdiction: 'ca-on-small-claims',
+    formCode: '15B',
+    title: 'Form 15B — Request for Clerk’s Order on Consent (Small Claims)',
+    ruleRef: 'O. Reg. 258/98 r. 11.2 / r. 15.07',
+    documentType: 'procedural_motion',
+    officialSourceUrl: 'https://ontariocourtforms.on.ca/en/rules-of-the-small-claims-court-forms/',
+    description: 'Written consent order request handled by the Small Claims Court Clerk without requiring a formal oral motion hearing.',
+    fields: [
+      { id: 'consenting_parties', label: 'All Consenting Parties', type: 'text', required: true },
+      { id: 'order_terms', label: 'Exact Consent Order Terms Requested', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-tribunal-ltb-l1',
+    jurisdiction: 'ca-on-tribunals',
+    formCode: 'L1',
+    title: 'LTB Form L1 — Application to Evict a Tenant for Non-Payment of Rent & Collect Arrears',
+    ruleRef: 'Residential Tenancies Act, 2006 s. 69 (Requires valid N4 Notice)',
+    documentType: 'notice_of_application',
+    officialSourceUrl: 'https://tribunalsontario.ca/ltb/forms-filing-and-fees/',
+    description: 'Structured L1 filing summary verifying N4 service, 14-day (or 7-day daily/weekly) notice expiry, exact rent ledger arrears math, and filing fee.',
+    fields: [
+      { id: 'rental_unit_address', label: 'Rental Unit Address & Lawful Monthly Rent', type: 'text', required: true },
+      { id: 'n4_service_and_termination_date', label: 'N4 Service Date & Termination Date Stated on N4', type: 'text', required: true },
+      { id: 'rent_arrears_ledger', label: 'Month-by-Month Rent Charged vs. Paid & Total Arrears (CAD)', type: 'textarea', required: true },
+      { id: 'remedies_requested', label: 'Orders Requested (Arrears, Daily Compensation, Filing Fee, Eviction)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-tribunal-ltb-l2',
+    jurisdiction: 'ca-on-tribunals',
+    formCode: 'L2',
+    title: 'LTB Form L2 — Application to End a Tenancy and Evict a Tenant (N5/N7/N12/N13)',
+    ruleRef: 'Residential Tenancies Act, 2006 ss. 48, 50, 64, 69',
+    documentType: 'notice_of_application',
+    officialSourceUrl: 'https://tribunalsontario.ca/ltb/forms-filing-and-fees/',
+    description: 'Structured L2 application verifying N5/N12/N13 statutory prerequisites (60/120-day notice, end of rental period, mandatory compensation, good-faith declaration).',
+    fields: [
+      { id: 'rental_unit_address', label: 'Rental Unit Address', type: 'text', required: true },
+      { id: 'notice_type_and_dates', label: 'Underlying Notice (N5/N7/N12/N13), Service Date & Termination Date', type: 'text', required: true },
+      { id: 'statutory_compliance', label: 'Statutory Compliance (1-Month Compensation Paid / Permits / Voiding Period)', type: 'textarea', required: true },
+      { id: 'factual_grounds', label: 'Detailed Chronology & Evidence Supporting Application', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-tribunal-ltb-t1',
+    jurisdiction: 'ca-on-tribunals',
+    formCode: 'T1',
+    title: 'LTB Form T1 — Tenant Application for a Rebate of Money the Landlord Owes',
+    ruleRef: 'Residential Tenancies Act, 2006 s. 135 (1-year statutory limitation)',
+    documentType: 'notice_of_application',
+    officialSourceUrl: 'https://tribunalsontario.ca/ltb/forms-filing-and-fees/',
+    description: 'Tenant application recovering illegal rent charges, unreturned last-month rent deposit, key deposits, or unpaid N12/N13 statutory compensation.',
+    fields: [
+      { id: 'rental_unit_address', label: 'Rental Unit Address', type: 'text', required: true },
+      { id: 'rebate_reasons', label: 'Statutory Reasons for Rebate (Illegal Charge / Deposit / N12 Compensation)', type: 'textarea', required: true },
+      { id: 'amount_breakdown', label: 'Exact Dollar Calculation & Dates Paid (verify 1-year RTA s. 135 limit)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'on-tribunal-hrto-f2',
+    jurisdiction: 'ca-on-tribunals',
+    formCode: 'HRTO-F2',
+    title: 'HRTO Form 2 — Response to Human Rights Application',
+    ruleRef: 'HRTO Rules of Procedure r. 8 (Due within 35 calendar days of Tribunal delivery)',
+    documentType: 'application_response',
+    officialSourceUrl: 'https://tribunalsontario.ca/hrto/forms-and-filing/',
+    description: 'Structured HRTO Form 2 Response addressing preliminary jurisdictional/limitation objections (s. 34), factual chronology, accommodation steps, and remedies.',
+    fields: [
+      { id: 'respondent_name', label: 'Respondent Full Legal Name / Organization', type: 'text', required: true, defaultFromMatter: 'respondents' },
+      { id: 'preliminary_objections', label: 'Preliminary Objections (1-Year Limit s. 34 / Other Proceeding s. 45.1 / Jurisdiction)', type: 'textarea' },
+      { id: 'response_to_allegations', label: 'Paragraph-by-Paragraph Factual Response & Accommodation Record', type: 'textarea', required: true },
+      { id: 'mediation_willingness', label: 'Willing to Participate in HRTO Mediation', type: 'checkbox' },
+    ],
+  },
+  {
+    id: 'bc-sc-33',
+    jurisdiction: 'ca-bc-sc',
+    formCode: '33',
+    title: 'Form 33 — Application Response (BC Supreme Court)',
+    ruleRef: 'BC Supreme Court Civil Rules r. 8-1(10) (Max 10 pages; due 5 business days)',
+    documentType: 'application_response',
+    officialSourceUrl: 'https://www2.gov.bc.ca/gov/content/justice/courthouse-services/documents-forms-records/court-forms/sup-civil-forms',
+    description: 'Mandatory 4-Part BC Form 33 Application Response (Part 1 Orders Consented/Opposed, Part 2 Factual Basis, Part 3 Legal Basis, Part 4 Material Relied On).',
+    fields: [
+      { id: 'part1_positions', label: 'Part 1: Orders Consented To, Orders Opposed & Orders With No Position', type: 'textarea', required: true },
+      { id: 'part2_facts', label: 'Part 2: Factual Basis (concise numbered facts)', type: 'textarea', required: true },
+      { id: 'part3_law', label: 'Part 3: Legal Basis (BC Rules, statutes & verified authorities)', type: 'textarea', required: true },
+      { id: 'part4_material', label: 'Part 4: Material to Be Relied On (Responding Affidavits)', type: 'textarea', required: true },
+      { id: 'time_estimate', label: 'Part 5: Application Respondent Time Estimate', type: 'text', required: true, placeholder: '30 minutes' },
+    ],
+  },
+  {
+    id: 'qc-cs-dss',
+    jurisdiction: 'ca-qc-cs',
+    formCode: 'DSS',
+    title: 'Déclaration sous serment (art. 105 C.p.c. — Cour supérieure du Québec)',
+    ruleRef: 'Code de procédure civile (C.p.c., RLRQ c. C-25.01, art. 105)',
+    documentType: 'affidavit',
+    officialSourceUrl: 'https://www.quebec.ca/justice-et-etat-civil/systeme-judiciaire/formulaires',
+    description: 'Déclaration sous serment structurée comportant des faits personnels numérotés et bloc d’assermentation devant commissaire (GNJQ PDF/A).',
+    fields: [
+      { id: 'deponent_name', label: 'Nom complet du déclarant', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'deponent_city', label: 'Ville et district judiciaire (Québec)', type: 'text', required: true, placeholder: 'Montréal, Québec' },
+      { id: 'facts', label: 'Faits allégués personnellement (un paragraphe numéroté par ligne)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'qc-cs-sign',
+    jurisdiction: 'ca-qc-cs',
+    formCode: 'SIGN',
+    title: 'Avis de notification / preuve de signification (C.p.c. art. 109–140)',
+    ruleRef: 'Code de procédure civile (C.p.c., art. 109–140)',
+    documentType: 'service_affidavit',
+    officialSourceUrl: 'https://www.quebec.ca/justice-et-etat-civil/systeme-judiciaire/formulaires',
+    description: 'Bordereau de notification / preuve de signification précisant le mode autorisé (huissier, moyen technologique, courrier recommandé) et les actes notifiés.',
+    fields: [
+      { id: 'server_name', label: 'Nom de la personne effectuant la notification', type: 'text', required: true },
+      { id: 'served_party', label: 'Partie ou avocat notifié', type: 'text', required: true, defaultFromMatter: 'respondents' },
+      { id: 'service_date', label: 'Date de notification', type: 'date', required: true, defaultFromMatter: 'today' },
+      { id: 'service_method', label: 'Mode de notification (art. 110 C.p.c.)', type: 'select', required: true, options: ['Moyen technologique / Courriel (art. 133 C.p.c.)', 'Huissier de justice (art. 116 C.p.c.)', 'Courrier recommandé (art. 110 C.p.c.)'] },
+      { id: 'documents_served', label: 'Actes de procédure et pièces notifiés', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'us-fed-7b',
+    jurisdiction: 'us-fed-frcp',
+    formCode: 'FRCP-7B',
+    title: 'FRCP Rule 7(b) Notice of Motion & Memorandum of Points and Authorities',
+    ruleRef: 'Fed. R. Civ. P. 7(b), 11(b) & Local Civil Rules',
+    documentType: 'notice_of_motion',
+    officialSourceUrl: 'https://www.uscourts.gov/forms-rules/forms',
+    description: 'US Federal District Court Notice of Motion & Memorandum stating relief sought with particularity, meet-and-confer certification, and Rule 5.2 redaction compliance.',
+    fields: [
+      { id: 'court_location', label: 'District Court Courthouse & Hearing Date/Time', type: 'text', required: true, placeholder: 'U.S. District Court, S.D.N.Y. — [Date] at 10:00 a.m.' },
+      { id: 'meet_and_confer', label: 'Local Rule Meet-and-Confer Certification', type: 'textarea', required: true, placeholder: 'Movant conferred in good faith with opposing counsel on [Date]...' },
+      { id: 'relief_sought', label: 'Particular Relief / Order Requested', type: 'textarea', required: true },
+      { id: 'legal_argument', label: 'Memorandum of Points and Authorities (Numbered Sections & Verified Citations)', type: 'textarea', required: true },
+    ],
+  },
+  {
+    id: 'us-fed-5d',
+    jurisdiction: 'us-fed-frcp',
+    formCode: 'FRCP-5D',
+    title: 'FRCP Rule 5(d) Certificate of Service',
+    ruleRef: 'Fed. R. Civ. P. 5(b) & 5(d)',
+    documentType: 'service_affidavit',
+    officialSourceUrl: 'https://www.uscourts.gov/forms-rules/forms',
+    description: 'US Federal Certificate of Service documenting CM/ECF, email, or mail service on all counsel of record and pro se litigants.',
+    fields: [
+      { id: 'server_name', label: 'Filer / Server Full Name', type: 'text', required: true, defaultFromMatter: 'applicants' },
+      { id: 'served_party', label: 'Counsel / Parties Served', type: 'text', required: true, defaultFromMatter: 'respondents' },
+      { id: 'service_date', label: 'Date of Service', type: 'date', required: true, defaultFromMatter: 'today' },
+      { id: 'service_method', label: 'Service Method (FRCP Rule 5(b))', type: 'select', required: true, options: ['CM/ECF Electronic Filing System', 'First-Class U.S. Mail', 'Electronic Mail (Written Consent)', 'Personal Delivery'] },
+      { id: 'documents_served', label: 'Exact Documents Served', type: 'textarea', required: true },
+    ],
+  },
 ];
+
+/**
+ * Build an auto-populated `documents_served` checklist from the active matter's recent assembled
+ * filings (`matter_filing_checks`), saving lawyers & SRLs from retyping document lists on Form 16B / 6B / 8A / 15 / 146A / COS / SIGN / 5D.
+ */
+export function defaultDocumentsServedForMatter(userId: string, matterId: string): string {
+  const checks = listMatterFilingChecks(userId, matterId).slice(0, 10);
+  if (!checks.length) return '';
+  return checks
+    .map((chk, idx) => {
+      const qa = chk.quoteAudit as Record<string, any> | undefined;
+      const title = qa?._artifacts?.documentTitle || `Form ${chk.formCode}`;
+      return `${idx + 1}. ${title} (${chk.formCode})`;
+    })
+    .join('\n');
+}
 
 function resolveFillFormScript(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -653,8 +974,18 @@ export async function fillOfficialCourtForm(opts: {
     const tpl = getOfficialFormTemplate(opts.templateId);
     if (!tpl) throw new Error(`Official form template "${opts.templateId}" not found.`);
 
+    // Auto-populate `documents_served` on service affidavit templates from matter_filing_checks if omitted
+    const effectiveValues: Record<string, unknown> = { ...opts.values };
+    if (
+      tpl.documentType === 'service_affidavit' &&
+      !String(effectiveValues.documents_served ?? '').trim()
+    ) {
+      const autoServed = defaultDocumentsServedForMatter(opts.userId, matter.id);
+      if (autoServed) effectiveValues.documents_served = autoServed;
+    }
+
     for (const f of tpl.fields) {
-      if (f.required && !String(opts.values[f.id] ?? '').trim()) {
+      if (f.required && !String(effectiveValues[f.id] ?? '').trim()) {
         throw new Error(`Required official form field "${f.label}" cannot be empty.`);
       }
     }
@@ -668,13 +999,13 @@ export async function fillOfficialCourtForm(opts: {
       .map((p) => p.fullName);
     const rp = getJurisdictionRulepack(tpl.jurisdiction);
 
-    const paragraphs = buildParagraphsFromOfficialTemplate(tpl, opts.values);
+    const paragraphs = buildParagraphsFromOfficialTemplate(tpl, effectiveValues);
     const isAff = tpl.documentType === 'affidavit' || tpl.documentType === 'service_affidavit';
     const deponentName = isAff
       ? String(
-          opts.values.deponent_name ||
-            opts.values.server_name ||
-            opts.values.declarant_name ||
+          effectiveValues.deponent_name ||
+            effectiveValues.server_name ||
+            effectiveValues.declarant_name ||
             apps[0] ||
             'Deponent',
         ).trim()

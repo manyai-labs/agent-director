@@ -42,6 +42,7 @@ export function CitationsTab({
   const [researchInput, setResearchInput] = useState('');
   const [researchBusy, setResearchBusy] = useState(false);
   const [researchNote, setResearchNote] = useState<string | null>(null);
+  const [boaBusy, setBoaBusy] = useState(false);
   const [uploadingCite, setUploadingCite] = useState<string | null>(null);
   const authorityInputRef = useRef<HTMLInputElement>(null);
   const pendingUploadRef = useRef<{ citation: string; canliiUrl?: string | null } | null>(null);
@@ -143,6 +144,23 @@ export function CitationsTab({
     }
   };
 
+  const handleAssembleBoa = async () => {
+    if (boaBusy) return;
+    setBoaBusy(true);
+    setResearchNote(null);
+    try {
+      const res = await legalApi.assembleBookOfAuthorities(matterId);
+      setResearchNote(
+        `Assembled Book of Authorities (${res.includedCount} verified tab${res.includedCount === 1 ? '' : 's'}, ${res.totalPages} pp, verdict: ${res.filingCheck.verdict.toUpperCase()}). Open Filing Builder → review & attest to export PDF/A-2b.`,
+      );
+      await onRefresh();
+    } catch (err) {
+      setResearchNote((err as Error).message || 'Could not assemble Book of Authorities.');
+    } finally {
+      setBoaBusy(false);
+    }
+  };
+
   const handleInstallCanlaw = async () => {
     if (installingCanlaw) return;
     setInstallingCanlaw(true);
@@ -186,13 +204,23 @@ export function CitationsTab({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              data-testid="assemble-boa-btn"
+              disabled={boaBusy || !citations || citations.length === 0}
+              className="link-btn link-btn--small inline-flex items-center gap-1"
+              onClick={() => void handleAssembleBoa()}
+              title="Compile verified authorities into a bookmarked PDF/A-2b Book of Authorities"
+            >
+              <BookOpen size={12} />
+              <span>{boaBusy ? 'Building BOA…' : 'Book of Authorities'}</span>
+            </button>
+            <button
+              type="button"
               data-testid="preview-schedules-btn"
               className="link-btn link-btn--small inline-flex items-center gap-1"
               onClick={handleToggleSchedules}
               aria-expanded={schedulesOpen}
             >
-              <BookOpen size={12} />
-              <span>{schedulesOpen ? 'Hide Schedules A & B' : 'Preview Rule 4.06.1 Schedules A & B'}</span>
+              <span>{schedulesOpen ? 'Hide Schedules' : 'Schedules A & B'}</span>
             </button>
             <button
               type="button"

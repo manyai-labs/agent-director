@@ -103,7 +103,48 @@ def _extract_pdf_text_blobs(pdf_bytes: bytes) -> list[bytes]:
     return blobs
 
 
+def _try_import_pypdf():
+    try:
+        import pypdf  # type: ignore
+        return pypdf
+    except Exception:
+        return None
+
+
 def inspect_acroform_pdf(pdf_path: str) -> dict:
+    # Prefer pypdf when available so compressed /ObjStm PDF 1.5+ AcroForms (Ontario/BC court forms)
+    # are parsed cleanly without regex limitations; fall back gracefully to zero-dep stdlib parser.
+    pypdf = _try_import_pypdf()
+    if pypdf is not None:
+        try:
+            reader = pypdf.PdfReader(pdf_path)
+            raw_fields = reader.get_fields() or {}
+            if raw_fields:
+                out_fields = []
+                for fname, fobj in raw_fields.items():
+                    ft = str(fobj.get("/FT") or "/Tx")
+                    ftype = "checkbox" if ft == "/Btn" else "select" if ft == "/Ch" else "text"
+                    tooltip = str(fobj.get("/TU") or "").strip()
+                    val = fobj.get("/V")
+                    cur = "" if val is None else str(val).lstrip("/")
+                    out_fields.append(
+                        {
+                            "id": str(fname),
+                            "label": tooltip or str(fname).replace("_", " ").strip(),
+                            "type": ftype,
+                            "currentValue": cur,
+                        }
+                    )
+                return {
+                    "ok": True,
+                    "format": "acroform_pdf",
+                    "engine": "pypdf",
+                    "fieldCount": len(out_fields),
+                    "fields": out_fields,
+                }
+        except Exception:
+            pass
+
     with open(pdf_path, "rb") as f:
         data = f.read()
 
@@ -349,6 +390,40 @@ def _render_simple_pdfa_from_lines(title: str, lines: list[str], output_pdf: str
             pass
 
 
+def _try_soffice_docx_to_pdfa(docx_path: str, output_pdf: str) -> dict | None:
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return None
+    out_dir = os.path.dirname(os.path.abspath(output_pdf)) or "."
+    with tempfile.TemporaryDirectory(prefix=".lo-form-", dir=out_dir) as td:
+        profile_dir = os.path.join(td, "lo-profile")
+        os.makedirs(profile_dir, exist_ok=True)
+        cmd = [
+            soffice,
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            f"-env:UserInstallation=file://{profile_dir}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            td,
+            docx_path,
+        ]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": td})
+            if res.returncode == 0:
+                stem = os.path.splitext(os.path.basename(docx_path))[0]
+                cand = os.path.join(td, f"{stem}.pdf")
+                if os.path.isfile(cand) and os.path.getsize(cand) > 200:
+                    meta = _gs_flatten_to_pdfa(cand, output_pdf)
+                    meta["renderer"] = "libreoffice"
+                    return meta
+        except Exception:
+            return None
+    return None
+
+
 def fill_docx_template(input_docx: str, output_docx: str, output_pdf: str, values: dict) -> dict:
     ET.register_namespace("w", W_NS)
     replaced_fields: set[str] = set()
@@ -396,7 +471,7 @@ def fill_docx_template(input_docx: str, output_docx: str, output_pdf: str, value
 
             zout.writestr(item, ET.tostring(root, encoding="utf-8", xml_declaration=True))
 
-    pdf_meta = _render_simple_pdfa_from_lines(
+    pdf_meta = _try_soffice_docx_to_pdfa(output_docx, output_pdf) or _render_simple_pdfa_from_lines(
         os.path.basename(output_docx), extracted_lines, output_pdf
     )
     return {
@@ -410,6 +485,40 @@ def fill_docx_template(input_docx: str, output_docx: str, output_pdf: str, value
 
 
 def fill_acroform_pdf(input_pdf: str, output_pdf: str, values: dict) -> dict:
+    pypdf = _try_import_pypdf()
+    if pypdf is not None:
+        try:
+            reader = pypdf.PdfReader(input_pdf)
+            raw_fields = reader.get_fields() or {}
+            if raw_fields:
+                writer = pypdf.PdfWriter()
+                writer.append(reader)
+                matched_vals = {k: str(v) for k, v in values.items() if k in raw_fields}
+                for page in writer.pages:
+                    if matched_vals:
+                        writer.update_page_form_field_values(page, matched_vals, auto_regenerate=False)
+                out_dir = os.path.dirname(os.path.abspath(output_pdf)) or "."
+                with tempfile.NamedTemporaryFile(suffix=".pdf", dir=out_dir, delete=False) as tf:
+                    writer.write(tf)
+                    tmp_pypdf = tf.name
+                try:
+                    flat_meta = _gs_flatten_to_pdfa(tmp_pypdf, output_pdf)
+                finally:
+                    try:
+                        os.unlink(tmp_pypdf)
+                    except OSError:
+                        pass
+                return {
+                    "ok": True,
+                    "format": "acroform_pdf",
+                    "engine": "pypdf",
+                    "filledFields": sorted(matched_vals.keys()),
+                    "pdfPath": output_pdf,
+                    **flat_meta,
+                }
+        except Exception:
+            pass
+
     with open(input_pdf, "rb") as f:
         data = f.read()
 

@@ -101,6 +101,7 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'save_file',
   'assemble_court_document',
   'bundle_motion_record',
+  'assemble_book_of_authorities',
   'record_time_entry',
   'crm_upsert_contact_or_lead',
   'crm_schedule_recheck',

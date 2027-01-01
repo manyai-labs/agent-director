@@ -6,6 +6,7 @@ import { db } from '../db.js';
 import type { AuthVars } from '../lib/auth.js';
 import { dispatchLegalFilingAlert } from '../notify/out-of-band.js';
 import { getBotRow, updateRow } from '../store.js';
+import { assembleBookOfAuthorities } from './boa-bundler.js';
 import { assembleMotionRecordBundle } from './bundler.js';
 import {
   attestMatterFilingCheck,
@@ -467,6 +468,62 @@ filingsRoutes.post('/matters/:id/bundle-record', async (c) => {
             }
           : null,
         validation: res.validation,
+        warnings: res.warnings,
+      },
+      201,
+    );
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+const boaSchema = z.object({
+  title: z.string().trim().min(1).max(180).optional(),
+  citationIds: z.array(z.string().trim().min(1).max(120)).max(200).optional(),
+  includeMetadataOnlyStubs: z.boolean().optional(),
+  includeBacksheet: z.boolean().optional(),
+  volumeCapPages: z.number().int().min(1).max(5000).optional(),
+  volumeCapMb: z.number().positive().max(2000).optional(),
+});
+
+filingsRoutes.post('/matters/:id/boa', async (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = boaSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid Book of Authorities payload.' }, 400);
+  }
+  try {
+    const res = await assembleBookOfAuthorities({
+      userId: user.id,
+      matterId: matter.id,
+      ...parsed.data,
+    });
+    return c.json(
+      {
+        ok: true,
+        title: res.title,
+        includedCount: res.includedCount,
+        fullTextCount: res.fullTextCount,
+        metadataOnlyCount: res.metadataOnlyCount,
+        excludedUnverifiedCount: res.excludedUnverifiedCount,
+        overturnedWarnings: res.overturnedWarnings,
+        totalPages: res.totalPages,
+        volumes: res.volumes.map((v) => ({
+          volumeNumber: v.volumeNumber,
+          totalVolumes: v.totalVolumes,
+          relPath: v.relPath,
+          pageCount: v.pageCount,
+          byteSize: v.byteSize,
+          sha256: v.sha256,
+          isPdfA: v.isPdfA,
+        })),
+        filingCheckId: res.filingCheckId,
+        filingCheck: serializeFilingCheckForApi(res.filingCheck),
         warnings: res.warnings,
       },
       201,

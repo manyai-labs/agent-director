@@ -831,6 +831,7 @@ class CourtPdfBuilder:
         color_rgb: tuple[float, float, float] = (0.0, 0.0, 0.0),
         link_url: str | None = None,
         link_label: str | None = None,
+        inline_links: list[tuple[str, str]] | None = None,
         count_as_body: bool = False,
     ) -> None:
         fs = font_size or self.font_size
@@ -878,6 +879,24 @@ class CourtPdfBuilder:
                 page["annots"].append({"rect": rect, "url": link_url})
                 if idx == 0:
                     self.hyperlinks.append({"url": link_url, "label": link_label or line, "page": page["number"]})
+            elif inline_links and line.strip():
+                # Inline clickable CanLII hyperlinks directly over neutral citations in body paragraphs
+                for cite_text, cite_url in inline_links:
+                    if not cite_text or not cite_url:
+                        continue
+                    pos = line.find(cite_text)
+                    if pos == -1:
+                        continue
+                    prefix_w = measure_text_pt(line[:pos], fs, bold=bold, sans=self.sans)
+                    tok_w = measure_text_pt(cite_text, fs, bold=bold, sans=self.sans)
+                    rx1 = min(self.page_w - self.right_m - 10.0, x + prefix_w)
+                    rx2 = min(self.page_w - self.right_m, rx1 + max(24.0, tok_w))
+                    rect = (rx1, baseline_y - 2.0, rx2, baseline_y + fs)
+                    page["ops"].append(
+                        f"q 0.020 0.250 0.650 RG 0.55 w {rx1:.2f} {baseline_y - 1.5:.2f} m {rx2:.2f} {baseline_y - 1.5:.2f} l S Q\n".encode("ascii")
+                    )
+                    page["annots"].append({"rect": rect, "url": cite_url})
+                    self.hyperlinks.append({"url": cite_url, "label": cite_text, "page": page["number"]})
 
             if count_as_body and line.strip():
                 page["lines"] += 1
@@ -979,6 +998,11 @@ class CourtPdfBuilder:
                 )
 
         citations = spec.get("citations") or []
+        inline_cite_pairs: list[tuple[str, str]] = [
+            (str(c.get("citation") or "").strip(), str(c.get("canliiUrl") or "").strip())
+            for c in citations
+            if c.get("citation") and c.get("canliiUrl")
+        ]
 
         # Sections & numbered paragraphs
         for sec in spec.get("sections") or []:
@@ -991,13 +1015,21 @@ class CourtPdfBuilder:
                 text = str(p.get("text") or "").strip()
                 is_quote = bool(p.get("isBlockQuote", False))
                 if is_quote:
-                    self.draw_text_block(text, single_spaced=True, indent_left_pt=36.0, space_after_pt=8.0, count_as_body=True)
+                    self.draw_text_block(
+                        text,
+                        single_spaced=True,
+                        indent_left_pt=36.0,
+                        space_after_pt=8.0,
+                        inline_links=inline_cite_pairs,
+                        count_as_body=True,
+                    )
                 else:
                     self.draw_text_block(
                         f"{para_num}.  {text}",
                         indent_left_pt=28.0,
                         hanging_pt=20.0,
                         space_after_pt=8.0,
+                        inline_links=inline_cite_pairs,
                         count_as_body=True,
                     )
                     for cid in p.get("citationIds") or []:

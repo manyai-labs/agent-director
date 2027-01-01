@@ -573,6 +573,50 @@ export function captureCanliiToolOutput(opts: {
     return captured;
   }
 
+  if (suffix === 'search_case_law') {
+    const items = Array.isArray(data.results) ? data.results : Array.isArray(data.cases) ? data.cases : [];
+    for (const item of items.slice(0, 12)) {
+      if (!item || typeof item !== 'object') continue;
+      const rawCite = String(
+        item.citation ?? item.citation_en ?? item.citation_fr ?? item.neutral ?? '',
+      ).trim();
+      if (!rawCite) continue;
+      const canonical = canonicalizeCitation(rawCite);
+      const court =
+        (typeof item.court === 'string' && item.court.trim()) ||
+        (typeof item.dataset === 'string' && item.dataset.trim()) ||
+        extractCourtCode(canonical);
+      const url =
+        (typeof item.url === 'string' && item.url) ||
+        (typeof item.url_en === 'string' && item.url_en) ||
+        (typeof item.canlii_url === 'string' && item.canlii_url) ||
+        null;
+      const decisionDate =
+        (typeof item.date === 'string' && item.date.slice(0, 10)) ||
+        (typeof item.decision_date === 'string' && item.decision_date.slice(0, 10)) ||
+        (typeof item.document_date_en === 'string' && item.document_date_en.slice(0, 10)) ||
+        null;
+      captured.push(
+        upsertMatterCitation({
+          matterId: opts.matterId,
+          runId: opts.runId,
+          stepId: opts.stepId,
+          rawCitation: item.title ? `${String(item.title).trim()}, ${rawCite}` : rawCite,
+          canonicalCitation: canonical,
+          citationType: 'case',
+          sourceTool: opts.toolName,
+          canliiUrl: url,
+          court: court ?? null,
+          decisionDate,
+          // Search hits are ALWAYS metadata_only until read_case/verify_citation or PDF upload confirms full text
+          verificationDepth: 'metadata_only',
+          payloadSha256,
+        }),
+      );
+    }
+    return captured;
+  }
+
   return captured;
 }
 

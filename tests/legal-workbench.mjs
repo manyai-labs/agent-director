@@ -5442,6 +5442,187 @@ with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
       fs.rmSync(tmpRedact, { recursive: true, force: true });
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // 48. PHASE 3: EXPANDED OFFICIAL FORMS (42), BOOK OF AUTHORITIES PDF/A, INLINE LINKS & SEARCH CAPTURE
+  // ---------------------------------------------------------------------------
+  await test('48. Phase 3: 42 official court forms, auto documents_served, Book of Authorities PDF/A builder, inline citation hyperlinks & search_case_law metadata capture', async () => {
+    const formTemplates = await import('../server/dist/legal/form-templates.js');
+    const citeGate = await import('../server/dist/legal/citation-gate.js');
+    const { toolMap } = await import('../server/dist/agent/tools.js');
+
+    // 1. Expanded official forms catalog (>= 40 forms across all 10 rulepacks)
+    const allForms = formTemplates.listOfficialFormTemplates();
+    assert.ok(allForms.length >= 40, `Expected >=40 official form templates, got ${allForms.length}`);
+    for (const id of [
+      'on-family-14a',
+      'on-family-13-1',
+      'on-family-35-1',
+      'on-small-claims-9a',
+      'on-tribunal-ltb-l1',
+      'on-tribunal-hrto-f2',
+      'bc-sc-33',
+      'qc-cs-dss',
+      'us-fed-7b',
+    ]) {
+      assert.ok(formTemplates.getOfficialFormTemplate(id), `Missing Phase 3 official form template: ${id}`);
+    }
+
+    const mP3 = matters.createMatter(userId, {
+      title: 'Phase 3 BOA & Inline Hyperlink Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-27-00334455',
+      privacyTier: 'strict_local',
+    });
+    matters.addMatterParty(userId, mP3.id, { role: 'plaintiff', fullName: 'Synthetic Moving Co.' });
+    matters.addMatterParty(userId, mP3.id, { role: 'defendant', fullName: 'Synthetic Responding Corp.' });
+
+    // 2. Capture search_case_law results strictly as metadata_only (never full_text!)
+    const searchCaptured = citeGate.captureCanliiToolOutput({
+      matterId: mP3.id,
+      toolName: 'mcp__canlaw__search_case_law',
+      rawOutput: JSON.stringify({
+        results: [
+          {
+            title: 'Bhasin v. Hrynew',
+            citation: '2014 SCC 71',
+            court: 'SCC',
+            date: '2014-11-13',
+            url: 'https://www.canlii.org/en/ca/scc/doc/2014/2014scc71/2014scc71.html',
+          },
+        ],
+      }),
+    });
+    assert.equal(searchCaptured.length, 1);
+    assert.equal(searchCaptured[0].verificationDepth, 'metadata_only');
+
+    // Add 1 full_text authority with pinpoint [49] + 1 unverified authority (must be excluded from BOA!)
+    citeGate.captureCanliiToolOutput({
+      matterId: mP3.id,
+      toolName: 'mcp__canlaw__read_case',
+      args: { citation: '2014 SCC 7' },
+      rawOutput: JSON.stringify({
+        meta: {
+          citation_en: '2014 SCC 7',
+          dataset: 'SCC',
+          url_en: 'https://www.canlii.org/en/ca/scc/doc/2014/2014scc7/2014scc7.html',
+          document_date_en: '2014-01-23',
+        },
+        paragraphs: {
+          49: 'There will be no genuine issue requiring a trial when the judge is able to reach a fair and just determination on the merits.',
+        },
+        text: '[48] Summary judgment motions must be granted whenever there is no genuine issue.\n\n[49] There will be no genuine issue requiring a trial when the judge is able to reach a fair and just determination on the merits.',
+      }),
+    });
+    citeGate.upsertMatterCitation({
+      matterId: mP3.id,
+      rawCitation: 'Fake Case v. Nowhere, 2099 ONSC 99999',
+      canonicalCitation: '2099 ONSC 99999',
+      citationType: 'case',
+      sourceTool: 'manual',
+      verificationDepth: 'unverified',
+    });
+
+    // 3. Inline clickable neutral-citation hyperlinks in render_court_doc.py
+    const tmpP3 = fs.mkdtempSync(path.join(os.tmpdir(), 'bothq-p3-'));
+    try {
+      const rendered = await assembler.assembleCourtDocument({
+        outputDir: tmpP3,
+        baseFilename: 'factum-inline-links',
+        spec: {
+          jurisdictionId: 'ca-on-scj-civil',
+          documentType: 'factum',
+          formCode: 'FACTUM',
+          title: 'Moving Party Factum',
+          caption: {
+            courtName: 'ONTARIO SUPERIOR COURT OF JUSTICE',
+            courtFileNumber: 'CV-27-00334455',
+            applicantsOrPlaintiffs: ['Synthetic Moving Co.'],
+            respondentsOrDefendants: ['Synthetic Responding Corp.'],
+          },
+          sections: [
+            {
+              heading: 'Overview',
+              paragraphs: [
+                { text: 'The controlling summary judgment test is set out in 2014 SCC 7 at para. 49.' },
+              ],
+            },
+          ],
+          citations: [
+            {
+              citation: '2014 SCC 7',
+              canliiUrl: 'https://www.canlii.org/en/ca/scc/doc/2014/2014scc7/2014scc7.html',
+              pinpoint: '49',
+              verificationDepth: 'full_text',
+              treatmentStatus: 'good_law',
+            },
+          ],
+        },
+      });
+      assert.ok(
+        rendered.filing.hyperlinks.some((h) => h.label === '2014 SCC 7' && h.page === 1),
+        'PDF body paragraph must embed clickable inline CanLII hyperlink on page 1',
+      );
+    } finally {
+      fs.rmSync(tmpP3, { recursive: true, force: true });
+    }
+
+    // 4. Book of Authorities REST API + human attestation export gate + native tool
+    assert.ok(toolMap.has('assemble_book_of_authorities'), 'Missing assemble_book_of_authorities tool');
+    const boaRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP3.id)}/boa`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Moving Party Book of Authorities' }),
+      }),
+    );
+    assert.equal(boaRes.status, 201);
+    const boaJson = await boaRes.json();
+    assert.equal(boaJson.ok, true);
+    assert.equal(boaJson.includedCount, 2, 'BOA must include 1 full_text + 1 metadata_only');
+    assert.equal(boaJson.excludedUnverifiedCount, 1, 'BOA must exclude unverified citations');
+    assert.equal(boaJson.fullTextCount, 1);
+    assert.equal(boaJson.metadataOnlyCount, 1);
+    assert.ok(boaJson.totalPages >= 3);
+
+    // Export blocked (403) before attestation, unlocked (200) after attestation
+    const preExport = await legalApi.fetch(
+      new Request(`http://local/filing-checks/${encodeURIComponent(boaJson.filingCheckId)}/export?variant=pdf`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(preExport.status, 403, 'BOA PDF export must require human attestation');
+    const attRes = await legalApi.fetch(
+      new Request(`http://local/filing-checks/${encodeURIComponent(boaJson.filingCheckId)}/attest`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ attested: true }),
+      }),
+    );
+    assert.equal(attRes.status, 200);
+    const postExport = await legalApi.fetch(
+      new Request(`http://local/filing-checks/${encodeURIComponent(boaJson.filingCheckId)}/export?variant=pdf`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(postExport.status, 200);
+
+    // 5. Auto-populate documents_served on Form 16B from matter_filing_checks when omitted
+    const auto16b = await formTemplates.fillOfficialCourtForm({
+      userId,
+      matterId: mP3.id,
+      templateId: 'on-civil-16b',
+      values: {
+        server_name: 'Synthetic Clerk',
+        served_party: 'Synthetic Responding Corp.',
+        service_date: '2027-01-10',
+        service_method: 'Email (Rule 16.06.1)',
+        service_address: 'counsel@synthetic.example',
+      },
+    });
+    assert.equal(auto16b.ok, true);
+    assert.ok(formTemplates.defaultDocumentsServedForMatter(userId, mP3.id).includes('BOOK_OF_AUTHORITIES'));
+  });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }
   try { db.close(); } catch { /* ignore */ }
