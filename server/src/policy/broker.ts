@@ -94,6 +94,10 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'get_trust_and_billing_summary',
   'crm_get_engagement_kyc_status',
   'preview_portal_package',
+  'triage_served_document',
+  'validate_ltb_notice',
+  'calculate_spousal_support_ssag',
+  'generate_affidavit_of_documents',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
@@ -123,6 +127,7 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'apply_srl_guided_intake',
   'crm_convert_lead_to_matter',
   'save_matter_deadline',
+  'adjourn_hearing_deadlines',
   'update_matter_record',
   'send_to_bot',
   'post_to_group',

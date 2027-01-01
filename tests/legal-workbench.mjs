@@ -5623,6 +5623,333 @@ with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
     assert.equal(auto16b.ok, true);
     assert.ok(formTemplates.defaultDocumentsServedForMatter(userId, mP3.id).includes('BOOK_OF_AUTHORITIES'));
   });
+
+  // ---------------------------------------------------------------------------
+  // 49. PHASE 4: SRL "I JUST GOT SERVED" TRIAGE, LTB NOTICE CHECKER, EXACT SOR/97-175 + SSAG,
+  //     FORM 30A PRIVILEGE LOG, FUZZY/PHONETIC CONFLICTS, HYBRID CONTRADICTIONS & 1-CLICK ADJOURN
+  // ---------------------------------------------------------------------------
+  await test('49. Phase 4: Served Triage, LTB Notice Defect Checker, Exact SOR/97-175 + SSAG, Form 30A Privilege Log, Fuzzy Conflicts, Synonym Contradictions & Adjourn Cascade', async () => {
+    const { toolMap } = await import('../server/dist/agent/tools.js');
+    for (const toolName of [
+      'triage_served_document',
+      'validate_ltb_notice',
+      'calculate_spousal_support_ssag',
+      'generate_affidavit_of_documents',
+      'adjourn_hearing_deadlines',
+    ]) {
+      assert.ok(toolMap.has(toolName), `Missing Phase 4 legal tool: ${toolName}`);
+    }
+
+    const mP4 = matters.createMatter(userId, {
+      title: 'Phase 4 Synthetic Litigation Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      courtFileNumber: 'CV-27-00494949',
+      privacyTier: 'strict_local',
+    });
+    matters.addMatterParty(userId, mP4.id, { role: 'plaintiff', fullName: 'Synthetic Tenant Inc.' });
+    matters.addMatterParty(userId, mP4.id, { role: 'defendant', fullName: 'Jonathan Nojoumi' });
+
+    // 1. "I Just Got Served" Triage (Form 7A Small Claims + saveDeadline, and LTB N12)
+    const triage7aRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP4.id)}/served-triage`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          servedDate: '2027-02-01',
+          pastedText: 'ONTARIO SMALL CLAIMS COURT — PLAINTIFF’S CLAIM — FORM 7A — Claim for $18,500',
+          saveDeadline: true,
+        }),
+      }),
+    );
+    assert.equal(triage7aRes.status, 200);
+    const triage7a = (await triage7aRes.json()).result;
+    assert.equal(triage7a.detectedKind, 'on_small_claims_7a');
+    assert.equal(triage7a.responseDaysCount, 20);
+    assert.equal(triage7a.recommendedFormTemplateId, 'on-small-claims-9a');
+    assert.ok(triage7a.savedDeadlineId, 'saveDeadline: true must persist a court deadline');
+    assert.match(triage7a.defaultRiskWarning, /default/i);
+
+    const triageN12Res = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP4.id)}/served-triage`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          servedDate: '2027-02-01',
+          pastedText: 'Notice to End your Tenancy Because the Landlord Requires the Rental Unit (Form N12)',
+          saveDeadline: false,
+        }),
+      }),
+    );
+    assert.equal(triageN12Res.status, 200);
+    const triageN12 = (await triageN12Res.json()).result;
+    assert.equal(triageN12.detectedKind, 'on_ltb_notice');
+
+    // 2. Ontario LTB Notice-Defect Checker (N4 short notice + overstated arrears, defective N12, valid N12)
+    const badN4Res = await legalApi.fetch(
+      new Request('http://local/calculators/ltb-notice', {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          noticeType: 'N4',
+          servedDate: '2027-02-01',
+          terminationDate: '2027-02-10', // only 9 days (< 14 required for monthly!)
+          rentPeriod: 'monthly',
+          claimedArrearsCad: 3200,
+          verifiedRentOwedCad: 2100, // overstated!
+        }),
+      }),
+    );
+    assert.equal(badN4Res.status, 200);
+    const badN4 = (await badN4Res.json()).result;
+    assert.equal(badN4.verdict, 'defective_void');
+    assert.ok(badN4.fatalDefectCount >= 2, `Expected >=2 fatal N4 defects, got ${badN4.fatalDefectCount}`);
+
+    const badN12Res = await legalApi.fetch(
+      new Request('http://local/calculators/ltb-notice', {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          noticeType: 'N12',
+          servedDate: '2027-02-01',
+          terminationDate: '2027-04-15', // not end of monthly period (rentDueDay=1 -> Apr 30)
+          rentPeriod: 'monthly',
+          rentDueDay: 1,
+          compensationPaidOrOffered: false,
+          landlordIsCorporation: true,
+        }),
+      }),
+    );
+    assert.equal(badN12Res.status, 200);
+    const badN12 = (await badN12Res.json()).result;
+    assert.equal(badN12.verdict, 'defective_void');
+    assert.ok(badN12.fatalDefectCount >= 3, `Expected >=3 fatal N12 defects, got ${badN12.fatalDefectCount}`);
+
+    const goodN12Res = await legalApi.fetch(
+      new Request('http://local/calculators/ltb-notice', {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          noticeType: 'N12',
+          servedDate: '2027-01-15',
+          terminationDate: '2027-03-31',
+          rentPeriod: 'monthly',
+          rentDueDay: 1,
+          compensationPaidOrOffered: true,
+          landlordIsCorporation: false,
+        }),
+      }),
+    );
+    assert.equal(goodN12Res.status, 200);
+    const goodN12 = (await goodN12Res.json()).result;
+    assert.equal(goodN12.fatalDefectCount, 0);
+    assert.equal(goodN12.verdict, 'prima_facie_valid');
+
+    // 3. Versioned interest-rates.yaml (2027-Q1) + Exact SOR/97-175 Child Support Table + SSAG Spousal Support
+    const cja2027 = calculators.calculateCourtInterest({
+      principalCad: 50_000,
+      startDate: '2027-01-10',
+      endDate: '2028-01-10',
+      jurisdiction: 'ca-on-scj-civil',
+      mode: 'prejudgment',
+    });
+    assert.ok(cja2027.annualRatePct > 0 && cja2027.annualRatePct <= 10);
+    assert.equal(cja2027.quarterUsed, '2027-Q1');
+    assert.match(cja2027.statuteRef, /2027-Q1/i);
+
+    const exactCs = calculators.calculateChildSupportGuidelines({
+      payorAnnualIncomeCad: 100_000,
+      numberOfChildren: 2,
+      province: 'ON',
+    });
+    assert.equal(exactCs.payorTableMonthlyCad, 1437, 'Exact ON SOR/97-175 table for $100k, 2 children must equal $1,437/mo');
+
+    const ssagWithoutRes = await legalApi.fetch(
+      new Request('http://local/calculators/spousal-support', {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payorAnnualIncomeCad: 180_000,
+          recipientAnnualIncomeCad: 60_000,
+          yearsOfCohabitation: 18,
+          recipientAgeAtSeparation: 50, // 18 + 50 = 68 >= 65 -> Rule of 65 indefinite!
+          numberOfChildren: 0,
+          province: 'ON',
+        }),
+      }),
+    );
+    assert.equal(ssagWithoutRes.status, 200);
+    const ssagWithout = (await ssagWithoutRes.json()).result;
+    assert.equal(ssagWithout.formulaUsed, 'without_child_support');
+    assert.equal(ssagWithout.indefiniteDurationTriggered, true, 'Rule of 65 (18 + 50 = 68) must trigger indefinite duration');
+    assert.ok(ssagWithout.lowMonthlyCad < ssagWithout.midMonthlyCad && ssagWithout.midMonthlyCad < ssagWithout.highMonthlyCad);
+
+    const ssagWithRes = await legalApi.fetch(
+      new Request('http://local/calculators/spousal-support', {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payorAnnualIncomeCad: 160_000,
+          recipientAnnualIncomeCad: 50_000,
+          yearsOfCohabitation: 10,
+          recipientAgeAtSeparation: 38,
+          numberOfChildren: 2,
+          province: 'ON',
+        }),
+      }),
+    );
+    assert.equal(ssagWithRes.status, 200);
+    const ssagWith = (await ssagWithRes.json()).result;
+    assert.equal(ssagWith.formulaUsed, 'with_child_support');
+    assert.equal(ssagWith.indefiniteDurationTriggered, false);
+    assert.ok(ssagWith.highMonthlyCad > 0);
+
+    // 4. Form 30A Affidavit of Documents & Schedule B Privilege Log (ZERO secret leak!)
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: mP4.id,
+      filename: '2026-09-12_signed_lease_agreement.pdf',
+      bytes: Buffer.from('%PDF-1.4\nSynthetic Lease Agreement\n%%EOF\n', 'utf8'),
+      mimeType: 'application/pdf',
+      exhibitLabel: 'Exhibit A',
+      sourceOrigin: 'client_provided',
+    });
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: mP4.id,
+      filename: '2026-10-05_solicitor_client_opinion_SECRET_STRATEGY_9911.pdf',
+      bytes: Buffer.from('%PDF-1.4\nSECRET_PRIVILEGED_BODY_TEXT_DO_NOT_DISCLOSE\n%%EOF\n', 'utf8'),
+      mimeType: 'application/pdf',
+      exhibitLabel: 'Priv-1',
+      sourceOrigin: 'client_provided',
+    });
+
+    const aodJsonRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP4.id)}/affidavit-of-documents`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scheduleCItems: [{ description: 'Original paper receipt destroyed in 2025 flood', lastKnownCustodian: 'Plaintiff' }],
+        }),
+      }),
+    );
+    assert.equal(aodJsonRes.status, 200);
+    const aodPack = (await aodJsonRes.json()).pack;
+    assert.equal(aodPack.formCode, '30A');
+    assert.equal(aodPack.summary.scheduleACount, 1);
+    assert.equal(aodPack.summary.scheduleBCount, 1);
+    assert.equal(aodPack.summary.scheduleCCount, 1);
+    assert.equal(aodPack.scheduleB[0].privilegeCategory, 'solicitor_client_privilege');
+    assert.equal(
+      JSON.stringify(aodPack.scheduleB).includes('SECRET_STRATEGY_9911'),
+      false,
+      'Schedule B privilege log MUST NOT leak substantive filename secrets',
+    );
+
+    const aodDocxRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP4.id)}/affidavit-of-documents.docx`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+    );
+    assert.equal(aodDocxRes.status, 200);
+    const aodDocxBuf = Buffer.from(await aodDocxRes.arrayBuffer());
+    assert.equal(aodDocxBuf[0], 0x50);
+    assert.equal(aodDocxBuf[1], 0x4b);
+
+    const aodPdfRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP4.id)}/affidavit-of-documents.pdf`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+    );
+    assert.equal(aodPdfRes.status, 200);
+    const aodPdfBuf = Buffer.from(await aodPdfRes.arrayBuffer());
+    assert.equal(aodPdfBuf.subarray(0, 5).toString('ascii'), '%PDF-');
+    const aodPdfPath = path.join(TMP, 'form-30a-check.pdf');
+    fs.writeFileSync(aodPdfPath, aodPdfBuf);
+    const aodPdfTxt = execFileSync('pdftotext', ['--', aodPdfPath, '-'], { encoding: 'utf8' });
+    assert.match(aodPdfTxt, /FORM 30A/i);
+    assert.equal(aodPdfTxt.includes('SECRET_STRATEGY_9911'), false, 'Form 30A PDF MUST NOT leak privileged filename');
+
+    // 5. Fuzzy + Phonetic Conflict Detection across matters ("Jonathon Nojoomi" matches "Jonathan Nojoumi")
+    const mP4Other = matters.createMatter(userId, {
+      title: 'Phase 4 Conflict Probe Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    const fuzzyCheck = matters.checkMatterConflicts(userId, {
+      matterId: mP4Other.id,
+      candidateParties: [{ role: 'client', fullName: 'Jonathon Nojoomi' }],
+    });
+    assert.equal(fuzzyCheck.status, 'conflict_detected', 'Fuzzy/phonetic conflict check must catch Jonathon Nojoomi vs Jonathan Nojoumi');
+    assert.ok(fuzzyCheck.matches.some((h) => h.matchedMatterId === mP4.id));
+
+    // 6. Hybrid Synonym Contradiction Detection ("wired $15,000" vs "cheque payment $22,000" on same date)
+    const mP4Contra = matters.createMatter(userId, {
+      title: 'Phase 4 Hybrid Contradiction Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: mP4Contra.id,
+      filename: 'client_statement.txt',
+      bytes: Buffer.from('On 2026-06-15 the borrower wired $15,000 as deposit for the Hamilton contract.', 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Client Affidavit',
+      sourceOrigin: 'client_provided',
+    });
+    await matters.storeOriginalEvidence({
+      userId,
+      matterId: mP4Contra.id,
+      filename: 'opposing_statement.txt',
+      bytes: Buffer.from('On 2026-06-15 the borrower sent a cheque payment of $22,000 for the Hamilton agreement.', 'utf8'),
+      mimeType: 'text/plain',
+      exhibitLabel: 'Opposing Affidavit',
+      sourceOrigin: 'opposing_discovery_r30_1',
+    });
+
+    const contraReport = contradictions.buildMatterContradictions(userId, mP4Contra.id);
+    assert.ok(
+      contraReport.findings.some((c) => c.kind === 'amount_conflict'),
+      'Hybrid synonym canonicalization must detect amount conflict between wired/contract and cheque/agreement',
+    );
+
+    // 7. 1-Click Adjourn Hearing Date Cascade (shifts open deadlines, skips completed ones)
+    const dOpen = matters.createMatterDeadline(userId, mP4.id, {
+      title: 'Serve Motion Factum',
+      dueAt: Date.UTC(2027, 4, 3, 17, 0, 0), // 2027-05-03
+    });
+    const dDone = matters.createMatterDeadline(userId, mP4.id, {
+      title: 'Initial Notice of Motion (Already Filed)',
+      dueAt: Date.UTC(2027, 3, 20, 17, 0, 0),
+    });
+    matters.updateMatterDeadline(userId, mP4.id, dDone.id, { status: 'completed' });
+
+    const adjRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP4.id)}/deadlines/adjourn`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          oldHearingDate: '2027-05-10',
+          newHearingDate: '2027-05-24', // +14 days
+          reason: 'Consent adjournment requested by counsel',
+        }),
+      }),
+    );
+    assert.equal(adjRes.status, 200);
+    const adjJson = await adjRes.json();
+    assert.equal(adjJson.ok, true);
+    assert.equal(adjJson.deltaDays, 14);
+    assert.equal(adjJson.skippedCompletedCount, 1);
+    const afterDeadlines = matters.listMatterDeadlines(userId, mP4.id);
+    const movedOpen = afterDeadlines.find((d) => d.id === dOpen.id);
+    const unchangedDone = afterDeadlines.find((d) => d.id === dDone.id);
+    assert.ok(movedOpen.dueAt >= Date.UTC(2027, 4, 17, 0, 0, 0), 'Open deadline must shift forward by +14 days');
+    assert.equal(unchangedDone.dueAt, dDone.dueAt, 'Completed deadline must remain unchanged on adjournment');
+  });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }
   try { db.close(); } catch { /* ignore */ }

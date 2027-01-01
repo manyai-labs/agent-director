@@ -12,6 +12,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useLegalStore } from '../../legalStore';
+import { tLegal, useUiLang } from '../../lib/i18n';
 import {
   formatJurisdictionLabel,
   type JurisdictionSummary,
@@ -55,6 +56,8 @@ export function MatterBanner({
 }: MatterBannerProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const lang = useUiLang((s) => s.lang);
+  const toggleLang = useUiLang((s) => s.toggleLang);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const activeMatter = useMemo(
@@ -243,8 +246,17 @@ export function MatterBanner({
           )}
         </div>
 
-        {/* Mode Switcher: Lawyer Mode vs Self-Rep Mode */}
+        {/* Mode Switcher: Lawyer Mode vs Self-Rep Mode + EN/FR Toggle */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[10.5px] font-mono text-[var(--wb-ink-muted)]"
+            data-testid="ui-lang-toggle-btn"
+            title="Switch interface language between English and Français (Quebec / Federal bilingual)"
+          >
+            {lang === 'fr' ? 'FR' : 'EN'}
+          </button>
           <div className="cfg-seg" role="radiogroup" aria-label="Legal workspace mode">
             <button
               type="button"
@@ -255,7 +267,7 @@ export function MatterBanner({
             >
               <span className="inline-flex items-center gap-1 text-xs">
                 <Briefcase size={11} />
-                <span>Lawyer Mode</span>
+                <span>{tLegal(lang, 'lawyerMode')}</span>
               </span>
             </button>
             <button
@@ -267,7 +279,7 @@ export function MatterBanner({
             >
               <span className="inline-flex items-center gap-1 text-xs">
                 <UserCheck size={11} />
-                <span>Self-Rep Mode</span>
+                <span>{tLegal(lang, 'srlMode')}</span>
               </span>
             </button>
           </div>

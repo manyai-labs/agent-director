@@ -1410,6 +1410,7 @@ export const GATED_OWN_TOOLS: ReadonlySet<string> = new Set([
   'apply_srl_guided_intake',
   'crm_convert_lead_to_matter',
   'save_matter_deadline',
+  'adjourn_hearing_deadlines',
   'update_matter_record',
 ]);
 

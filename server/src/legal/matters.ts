@@ -631,12 +631,89 @@ function titleMatchesCandidate(candForms: string[], normalizedTitle: string): bo
   return false;
 }
 
+function jaroWinklerSimilarity(s1: string, s2: string): number {
+  if (s1 === s2) return 1.0;
+  const len1 = s1.length;
+  const len2 = s2.length;
+  if (len1 === 0 || len2 === 0) return 0.0;
+  const matchDist = Math.max(0, Math.floor(Math.max(len1, len2) / 2) - 1);
+  const s1Matches = new Array<boolean>(len1).fill(false);
+  const s2Matches = new Array<boolean>(len2).fill(false);
+  let matches = 0;
+  for (let i = 0; i < len1; i++) {
+    const start = Math.max(0, i - matchDist);
+    const end = Math.min(i + matchDist + 1, len2);
+    for (let j = start; j < end; j++) {
+      if (s2Matches[j] || s1[i] !== s2[j]) continue;
+      s1Matches[i] = true;
+      s2Matches[j] = true;
+      matches++;
+      break;
+    }
+  }
+  if (matches === 0) return 0.0;
+  let transpositions = 0;
+  let k = 0;
+  for (let i = 0; i < len1; i++) {
+    if (!s1Matches[i]) continue;
+    while (!s2Matches[k]) k++;
+    if (s1[i] !== s2[k]) transpositions++;
+    k++;
+  }
+  const jaro = (matches / len1 + matches / len2 + (matches - transpositions / 2) / matches) / 3;
+  let prefix = 0;
+  for (let i = 0; i < Math.min(4, len1, len2); i++) {
+    if (s1[i] === s2[i]) prefix++;
+    else break;
+  }
+  return jaro + prefix * 0.1 * (1 - jaro);
+}
+
+/** Lightweight phonetic key (collapsed consonants + normalized vowels) for transliteration variants (e.g. Nojoomi/Nojoumi, Smyth/Smith). */
+function phoneticNameKey(token: string): string {
+  const clean = token.toLowerCase().replace(/[^a-z]/g, '');
+  if (clean.length < 4) return clean;
+  return clean
+    .replace(/^kn/, 'n')
+    .replace(/^wr/, 'r')
+    .replace(/^ph/, 'f')
+    .replace(/ph/g, 'f')
+    .replace(/ck/g, 'k')
+    .replace(/q/g, 'k')
+    .replace(/x/g, 'ks')
+    .replace(/y/g, 'i')
+    .replace(/z/g, 's')
+    .replace(/[aeiou]+/g, 'a')
+    .replace(/(.)\1+/g, '$1');
+}
+
 function formsCollide(candForms: string[], existingForms: string[]): boolean {
   for (const cf of candForms) {
+    const cfToks = cf.split(' ').filter(Boolean);
     for (const ef of existingForms) {
       if (cf === ef) return true;
-      if (cf.split(' ').length >= 2 && ef.split(' ').length >= 2 && (cf.includes(ef) || ef.includes(cf))) {
+      const efToks = ef.split(' ').filter(Boolean);
+      if (cfToks.length >= 2 && efToks.length >= 2 && (cf.includes(ef) || ef.includes(cf))) {
         return true;
+      }
+      // Fuzzy / phonetic match for multi-word names or distinctive surnames (>= 5 chars)
+      if (cf.length >= 5 && ef.length >= 5) {
+        if (jaroWinklerSimilarity(cf, ef) >= 0.90) return true;
+        if (cfToks.length >= 2 && efToks.length >= 2) {
+          const cLast = cfToks[cfToks.length - 1];
+          const eLast = efToks[efToks.length - 1];
+          const cFirst = cfToks[0];
+          const eFirst = efToks[0];
+          if (
+            cLast.length >= 4 &&
+            eLast.length >= 4 &&
+            !CONFLICT_TITLE_STOPWORDS.has(cLast) &&
+            (phoneticNameKey(cLast) === phoneticNameKey(eLast) || jaroWinklerSimilarity(cLast, eLast) >= 0.89) &&
+            (cFirst[0] === eFirst[0] || phoneticNameKey(cFirst) === phoneticNameKey(eFirst) || jaroWinklerSimilarity(cFirst, eFirst) >= 0.85)
+          ) {
+            return true;
+          }
+        }
       }
     }
   }
@@ -1782,6 +1859,78 @@ export function updateMatterDeadline(
 export function deleteMatterDeadline(userId: string, matterId: string, deadlineId: string): boolean {
   if (!getMatter(userId, matterId)) return false;
   return db.prepare('DELETE FROM matter_deadlines WHERE id=? AND matter_id=?').run(deadlineId, matterId).changes > 0;
+}
+
+/**
+ * 1-Click Adjourn Hearing Date Cascade:
+ * Shifts or recomputes all open hearing-triggered deadlines when a motion/hearing date moves,
+ * preserving completed deadlines and writing an auditable history note on each shifted deadline.
+ */
+export function adjournMatterHearingDeadlines(
+  userId: string,
+  matterId: string,
+  opts: { oldHearingDate: string; newHearingDate: string; reason?: string },
+): {
+  ok: true;
+  deltaDays: number;
+  updatedDeadlines: MatterDeadline[];
+  skippedCompletedCount: number;
+} {
+  const matter = getMatter(userId, matterId);
+  if (!matter) throw new Error('Matter not found.');
+  const oldMs = Date.parse(`${opts.oldHearingDate.trim()}T00:00:00Z`);
+  const newMs = Date.parse(`${opts.newHearingDate.trim()}T00:00:00Z`);
+  if (!Number.isFinite(oldMs) || !Number.isFinite(newMs)) {
+    throw new Error('oldHearingDate and newHearingDate must be valid YYYY-MM-DD dates.');
+  }
+  const deltaMs = newMs - oldMs;
+  const deltaDays = Math.round(deltaMs / 86_400_000);
+  if (deltaDays === 0) {
+    throw new Error('New hearing date is the same as the old hearing date.');
+  }
+
+  const all = listMatterDeadlines(userId, matter.id);
+  const updatedDeadlines: MatterDeadline[] = [];
+  let skippedCompletedCount = 0;
+  const noteSuffix = `[Adjourned ${opts.oldHearingDate} -> ${opts.newHearingDate} (${deltaDays > 0 ? '+' : ''}${deltaDays}d)${
+    opts.reason?.trim() ? `: ${opts.reason.trim()}` : ''
+  }]`;
+
+  const updateStmt = db.prepare('UPDATE matter_deadlines SET due_at=?, notes=? WHERE id=? AND matter_id=?');
+  db.transaction(() => {
+    for (const d of all) {
+      if (d.status === 'completed') {
+        skippedCompletedCount++;
+        continue;
+      }
+      // Shift open deadlines by exact delta (avoid landing on weekend by stepping back to Friday for backward/filing deadlines)
+      const shiftedDt = new Date(d.dueAt + deltaMs);
+      const dow = shiftedDt.getUTCDay();
+      if (dow === 6) shiftedDt.setUTCDate(shiftedDt.getUTCDate() - 1);
+      else if (dow === 0) shiftedDt.setUTCDate(shiftedDt.getUTCDate() - 2);
+      const nextDueAt = shiftedDt.getTime();
+      const nextNotes = `${d.notes ? `${d.notes} ` : ''}${noteSuffix}`.slice(0, 2000);
+      updateStmt.run(nextDueAt, nextNotes, d.id, matter.id);
+      const row = db.prepare('SELECT * FROM matter_deadlines WHERE id=?').get(d.id);
+      if (row) updatedDeadlines.push(toMatterDeadline(row));
+    }
+  })();
+
+  recordLegalAudit({
+    userId,
+    matterId: matter.id,
+    actor: 'user',
+    action: 'legal:hearing_adjourned',
+    detail: {
+      oldHearingDate: opts.oldHearingDate,
+      newHearingDate: opts.newHearingDate,
+      deltaDays,
+      updatedCount: updatedDeadlines.length,
+      skippedCompletedCount,
+    },
+  });
+
+  return { ok: true, deltaDays, updatedDeadlines, skippedCompletedCount };
 }
 
 function toMatterTimeEntry(row: any): MatterTimeEntry {

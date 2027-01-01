@@ -13,6 +13,7 @@ import { exportAnonymizedDeadlinesIcs } from './local-tools.js';
 import {
   addMatterParty,
   addMatterTimeEntry,
+  adjournMatterHearingDeadlines,
   checkMatterConflicts,
   createMatter,
   createMatterDeadline,
@@ -600,6 +601,31 @@ legalApi.delete('/matters/:id/deadlines/:deadlineId', (c) => {
 });
 
 legalApi.post('/matters/:id/deadlines/compute', (c) => handleComputeDeadlines(c, c.req.param('id')));
+
+const adjournDeadlinesSchema = z.object({
+  oldHearingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  newHearingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().trim().max(300).optional(),
+});
+
+legalApi.post('/matters/:id/deadlines/adjourn', async (c) => {
+  const user = c.get('user');
+  const matterId = c.req.param('id');
+  const access = checkMatterAccess(user.id, matterId, 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = adjournDeadlinesSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid adjournment payload.' }, 400);
+  }
+  try {
+    const res = adjournMatterHearingDeadlines(user.id, matterId, parsed.data);
+    return c.json(res);
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
 
 const handleDeadlinesIcs = (c: any) => {
   const user = c.get('user');

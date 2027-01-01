@@ -171,11 +171,47 @@ interface IndexedSentence {
   tokens: Set<string>;
 }
 
+const LEGAL_CONCEPT_SYNONYMS: Readonly<Record<string, string>> = {
+  wire: 'payment',
+  wired: 'payment',
+  transfer: 'payment',
+  transferred: 'payment',
+  remittance: 'payment',
+  cheque: 'payment',
+  check: 'payment',
+  paid: 'payment',
+  invoiced: 'invoice',
+  bill: 'invoice',
+  billed: 'invoice',
+  fired: 'terminated',
+  dismissed: 'terminated',
+  termination: 'terminated',
+  evicted: 'terminated',
+  executed: 'signed',
+  initialled: 'signed',
+  contract: 'agreement',
+  lease: 'agreement',
+  letter: 'notice',
+  correspondence: 'notice',
+  warning: 'notice',
+  defective: 'damage',
+  damaged: 'damage',
+  broken: 'damage',
+  disrepair: 'damage',
+  arrears: 'balance',
+  owing: 'balance',
+  unpaid: 'balance',
+};
+
 function extractAnchorTokens(sentence: string): Set<string> {
   const words = sentence.toLowerCase().match(/[a-z][a-z0-9-]{3,24}/g) ?? [];
   const out = new Set<string>();
   for (const w of words) {
-    if (!STOP_WORDS.has(w)) out.add(w);
+    if (!STOP_WORDS.has(w)) {
+      out.add(w);
+      const canonical = LEGAL_CONCEPT_SYNONYMS[w];
+      if (canonical) out.add(canonical);
+    }
   }
   return out;
 }

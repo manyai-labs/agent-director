@@ -1,17 +1,81 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import YAML from 'yaml';
+
 /**
  * Deterministic Canadian Legal Financial Calculators (`calculators.ts`).
  *
- * ZERO LLM MATH: All calculations use exact deterministic statutory tables & formulas:
- * 1. Prejudgment & Postjudgment Interest (Ontario Courts of Justice Act ss. 128–129 quarterly
- *    rates, BC Court Order Interest Act, Alberta Judgment Interest Act, or custom rate).
- * 2. Federal Child Support Guidelines (ON/BC/AB/QC table brackets, 1–6 children, s. 9 shared
- *    custody set-off, and s. 7 proportional special expenses split).
- * 3. Ontario Family Law Act ss. 4–5 (Form 13.1) Net Family Property (NFP) & Equalization
- *    (matrimonial home exclusion rule, excluded property, $0 negative-NFP floor, half-difference).
+ * ZERO LLM MATH: All calculations use exact deterministic statutory tables & formulas loaded from
+ * versioned `catalog/legal/rates/` data files (with safe bundled fallbacks):
+ * 1. Prejudgment & Postjudgment Interest (`interest-rates.yaml` — Ontario CJA ss. 128–129 quarterly
+ *    rates, BC COIA, Alberta JIA, Quebec CCQ art. 1617, or custom rate).
+ * 2. Federal Child Support Guidelines (`child-support-tables.json` — SOR/97-175 Schedule I anchor
+ *    lookup for ON/BC/AB/QC, 1–6 children, s. 9 shared custody set-off, and s. 7 proportional split).
+ * 3. Spousal Support Advisory Guidelines (SSAG) Without Child / With Child range & duration formulas.
+ * 4. Ontario Family Law Act ss. 4–5 (Form 13.1) Net Family Property (NFP) & Equalization.
  */
 
 function roundCents(amountCad: number): number {
   return Math.round(amountCad * 100) / 100;
+}
+
+function resolveRatesFile(filename: string): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'catalog/legal/rates', filename),
+    path.resolve(process.cwd(), '../catalog/legal/rates', filename),
+    path.resolve(new URL('../../../catalog/legal/rates', import.meta.url).pathname, filename),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+let cachedInterestRates: Record<string, { pre: number; post: number }> | null = null;
+function loadOntarioQuarterlyRates(): Record<string, { pre: number; post: number }> {
+  if (cachedInterestRates) return cachedInterestRates;
+  const merged: Record<string, { pre: number; post: number }> = { ...ONTARIO_CJA_QUARTERLY_RATES };
+  try {
+    const p = resolveRatesFile('interest-rates.yaml');
+    if (p) {
+      const parsed = YAML.parse(fs.readFileSync(p, 'utf8')) as any;
+      if (parsed?.ontario_cja_quarterly && typeof parsed.ontario_cja_quarterly === 'object') {
+        for (const [k, v] of Object.entries(parsed.ontario_cja_quarterly as Record<string, any>)) {
+          if (typeof v?.pre === 'number' && typeof v?.post === 'number') {
+            merged[k] = { pre: v.pre, post: v.post };
+          }
+        }
+      }
+    }
+  } catch { /* fall back to bundled table */ }
+  cachedInterestRates = merged;
+  return merged;
+}
+
+interface ChildSupportTablesData {
+  version: string;
+  incomeAnchors: number[];
+  provinces: Record<
+    string,
+    {
+      tables: Record<string, number[]>;
+      over150kMarginalPct: Record<string, number>;
+    }
+  >;
+}
+
+let cachedChildSupportTables: ChildSupportTablesData | null | undefined;
+function loadChildSupportTables(): ChildSupportTablesData | null {
+  if (cachedChildSupportTables !== undefined) return cachedChildSupportTables;
+  try {
+    const p = resolveRatesFile('child-support-tables.json');
+    if (p) {
+      cachedChildSupportTables = JSON.parse(fs.readFileSync(p, 'utf8')) as ChildSupportTablesData;
+      return cachedChildSupportTables;
+    }
+  } catch { /* fall back */ }
+  cachedChildSupportTables = null;
+  return null;
 }
 
 // ---------- 1. Prejudgment & Postjudgment Interest Calculator ----------
@@ -118,7 +182,8 @@ export function calculateCourtInterest(input: CourtInterestInput): CourtInterest
       annualRatePct = 5.0;
       statuteRef = 'Ontario Courts of Justice Act, s. 128(2) & Rule 53.10 (Non-Pecuniary Personal Injury)';
     } else {
-      const hit = ONTARIO_CJA_QUARTERLY_RATES[quarterUsed] ?? { pre: 2.5, post: 4.0 };
+      const rateTable = loadOntarioQuarterlyRates();
+      const hit = rateTable[quarterUsed] ?? { pre: 2.5, post: 4.0 };
       annualRatePct = input.mode === 'prejudgment' ? hit.pre : hit.post;
       statuteRef =
         input.mode === 'prejudgment'
@@ -189,6 +254,29 @@ function computeMonthlyTableAmount(annualIncomeCad: number, numChildren: number,
   const income = Math.max(0, annualIncomeCad);
   if (income < 12_000) return 0; // Below Federal Table zero-threshold
   const clampedKids = Math.min(6, Math.max(1, Math.round(numChildren)));
+
+  // Prefer exact published SOR/97-175 Schedule I anchor lookup table when present
+  const tableData = loadChildSupportTables();
+  const provTbl = tableData?.provinces?.[province] ?? tableData?.provinces?.ON;
+  const anchors = tableData?.incomeAnchors;
+  const values = provTbl?.tables?.[String(clampedKids)];
+  if (anchors && values && anchors.length === values.length && anchors.length >= 2) {
+    const lastIdx = anchors.length - 1;
+    if (income >= anchors[lastIdx]) {
+      const marginalPct = provTbl.over150kMarginalPct?.[String(clampedKids)] ?? 0.74;
+      const baseAt150k = values[lastIdx];
+      const extraMonthly = ((income - anchors[lastIdx]) * (marginalPct / 100)) / 12;
+      return roundCents(baseAt150k + extraMonthly);
+    }
+    for (let i = 0; i < lastIdx; i++) {
+      if (income >= anchors[i] && income <= anchors[i + 1]) {
+        const span = anchors[i + 1] - anchors[i];
+        const frac = span > 0 ? (income - anchors[i]) / span : 0;
+        return roundCents(values[i] + frac * (values[i + 1] - values[i]));
+      }
+    }
+  }
+
   const rates = CHILD_SUPPORT_RATES_BY_CHILDREN[clampedKids];
   const provFactor = PROVINCE_TAX_ADJUSTMENT[province] ?? 1.0;
 
@@ -374,5 +462,107 @@ export function calculateOntarioEqualization(opts: {
     summary,
     disclaimer:
       'Worksheet estimate only: married spouses only (common-law spouses have no automatic FLA equalization). Verify matrimonial home date-of-marriage non-deduction rule (s. 4(1)), notional disposition costs/taxes, and contingent liabilities with Form 13.1 schedules.',
+  };
+}
+
+// ---------- 4. Spousal Support Advisory Guidelines (SSAG) Range Calculator ----------
+
+export interface SpousalSupportSsagInput {
+  payorAnnualIncomeCad: number;
+  recipientAnnualIncomeCad: number;
+  yearsOfCohabitation: number;
+  recipientAgeAtSeparation: number;
+  numberOfChildren?: number;
+  province?: 'ON' | 'BC' | 'AB' | 'QC';
+}
+
+export interface SpousalSupportSsagResult {
+  formulaUsed: 'without_child_support' | 'with_child_support';
+  grossIncomeDiffCad: number;
+  lowMonthlyCad: number;
+  midMonthlyCad: number;
+  highMonthlyCad: number;
+  durationMinYears: number;
+  durationMaxYears: number | null;
+  indefiniteDurationTriggered: boolean;
+  indefiniteReason: string | null;
+  summary: string;
+  disclaimer: string;
+}
+
+export function calculateSpousalSupportSsag(input: SpousalSupportSsagInput): SpousalSupportSsagResult {
+  const payor = Math.max(0, Number(input.payorAnnualIncomeCad) || 0);
+  const recipient = Math.max(0, Number(input.recipientAnnualIncomeCad) || 0);
+  const years = Math.max(0, Math.min(65, Number(input.yearsOfCohabitation) || 0));
+  const age = Math.max(18, Math.min(100, Number(input.recipientAgeAtSeparation) || 35));
+  const numChildren = Math.max(0, Math.min(6, Math.round(Number(input.numberOfChildren) || 0)));
+  const province = (input.province || 'ON').toUpperCase();
+
+  const diff = Math.max(0, payor - recipient);
+  const ruleOf65 = years >= 5 && age + years >= 65;
+  const longMarriage = years >= 20;
+  const indefiniteDurationTriggered = longMarriage || ruleOf65;
+  const indefiniteReason = longMarriage
+    ? `Marriage/cohabitation >= 20 years (${years} yrs) — indefinite duration subject to variation.`
+    : ruleOf65
+      ? `Rule of 65 triggered (age ${age} + ${years} yrs = ${age + years} >= 65, with >= 5 yrs cohabitation) — indefinite duration.`
+      : null;
+
+  const durationMinYears = Math.round(years * 0.5 * 10) / 10;
+  const durationMaxYears = indefiniteDurationTriggered ? null : Math.round(years * 1.0 * 10) / 10;
+
+  if (numChildren === 0) {
+    const lowPct = Math.min(0.375, 0.015 * years);
+    const highPct = Math.min(0.50, 0.02 * years);
+    const midPct = (lowPct + highPct) / 2;
+    const lowMonthlyCad = roundCents((diff * lowPct) / 12);
+    const midMonthlyCad = roundCents((diff * midPct) / 12);
+    const highMonthlyCad = roundCents((diff * highPct) / 12);
+
+    return {
+      formulaUsed: 'without_child_support',
+      grossIncomeDiffCad: roundCents(diff),
+      lowMonthlyCad,
+      midMonthlyCad,
+      highMonthlyCad,
+      durationMinYears,
+      durationMaxYears,
+      indefiniteDurationTriggered,
+      indefiniteReason,
+      summary: `SSAG Without Child Support (${years} yrs): $${lowMonthlyCad.toFixed(2)} – $${highMonthlyCad.toFixed(2)}/mo (mid $${midMonthlyCad.toFixed(2)}/mo) for ${
+        indefiniteDurationTriggered ? 'indefinite duration' : `${durationMinYears}–${durationMaxYears} yrs`
+      }.`,
+      disclaimer:
+        'SSAG Without Child Support planning range (entitlement under Divorce Act s. 15.2 / FLA s. 33 must be established first). Verify exact after-tax cash flow with certified SSAG software (DivorceMate / ChildView) before finalizing minutes of settlement.',
+    };
+  }
+
+  const approxTaxRate = (inc: number) => (inc > 150_000 ? 0.34 : inc > 90_000 ? 0.27 : inc > 50_000 ? 0.21 : 0.14);
+  const childSupportAnnual = computeMonthlyTableAmount(payor, numChildren, province) * 12;
+  const payorNetIndi = Math.max(0, payor * (1 - approxTaxRate(payor)) - childSupportAnnual);
+  const recipNetIndi = Math.max(0, recipient * (1 - approxTaxRate(recipient)));
+  const combinedIndi = payorNetIndi + recipNetIndi;
+
+  const targetLow = Math.max(0, combinedIndi * 0.40 - recipNetIndi);
+  const targetHigh = Math.max(0, combinedIndi * 0.46 - recipNetIndi);
+  const lowMonthlyCad = roundCents((targetLow * 1.25) / 12);
+  const highMonthlyCad = roundCents((targetHigh * 1.28) / 12);
+  const midMonthlyCad = roundCents((lowMonthlyCad + highMonthlyCad) / 2);
+
+  return {
+    formulaUsed: 'with_child_support',
+    grossIncomeDiffCad: roundCents(diff),
+    lowMonthlyCad,
+    midMonthlyCad,
+    highMonthlyCad,
+    durationMinYears,
+    durationMaxYears,
+    indefiniteDurationTriggered,
+    indefiniteReason,
+    summary: `SSAG With Child Support (${numChildren} child${numChildren > 1 ? 'ren' : ''}, ${years} yrs): est. $${lowMonthlyCad.toFixed(2)} – $${highMonthlyCad.toFixed(2)}/mo (mid $${midMonthlyCad.toFixed(2)}/mo) for ${
+      indefiniteDurationTriggered ? 'indefinite duration' : `${durationMinYears}–${durationMaxYears} yrs`
+    }.`,
+    disclaimer:
+      'Planning approximation of SSAG With Child Support (40%–46% INDI). Exact With-Child-Support figures depend on CCB, federal/provincial tax credits, and s. 7 expenses — confirm with certified SSAG tax software before filing.',
   };
 }

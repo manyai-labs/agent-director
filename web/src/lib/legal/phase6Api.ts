@@ -206,6 +206,57 @@ export interface EqualizationResult {
   disclaimer: string;
 }
 
+export interface SpousalSupportSsagResult {
+  formulaUsed: 'without_child_support' | 'with_child_support';
+  grossIncomeDiffCad: number;
+  lowMonthlyCad: number;
+  midMonthlyCad: number;
+  highMonthlyCad: number;
+  durationMinYears: number;
+  durationMaxYears: number | null;
+  indefiniteDurationTriggered: boolean;
+  indefiniteReason: string | null;
+  summary: string;
+  disclaimer: string;
+}
+
+export interface LtbNoticeFinding {
+  code: string;
+  severity: 'fatal_defect' | 'warning' | 'pass';
+  rtaRef: string;
+  message: string;
+}
+
+export interface LtbNoticeCheckResult {
+  noticeType: 'N4' | 'N5' | 'N12' | 'N13';
+  verdict: 'defective_void' | 'warnings_only' | 'prima_facie_valid';
+  effectiveServiceDate: string;
+  daysGiven: number;
+  minimumDaysRequired: number;
+  fatalDefectCount: number;
+  warningCount: number;
+  findings: LtbNoticeFinding[];
+  plainEnglishSummary: string;
+  disclaimer: string;
+}
+
+export interface ServedTriageResult {
+  detectedKind: string;
+  detectedLabel: string;
+  jurisdiction: string;
+  servedDate: string;
+  responseDueDateIso: string;
+  responseDaysCount: number;
+  responseRuleRef: string;
+  urgencyLevel: 'critical' | 'high' | 'normal';
+  defaultRiskWarning: string;
+  recommendedFormTemplateId: string | null;
+  recommendedFormTitle: string;
+  immediateChecklist: string[];
+  savedDeadlineId: string | null;
+  disclaimer: string;
+}
+
 export const legalPhase6Api = {
   getMatterDetail(matterId: string): Promise<MatterDetailResponse> {
     return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}`);
@@ -574,5 +625,84 @@ export const legalPhase6Api = {
     warnings: string[];
   }> {
     return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/boa`, payload);
+  },
+
+  calculateSpousalSupport(payload: {
+    payorAnnualIncomeCad: number;
+    recipientAnnualIncomeCad: number;
+    yearsOfCohabitation: number;
+    recipientAgeAtSeparation: number;
+    numberOfChildren?: number;
+    province?: 'ON' | 'BC' | 'AB' | 'QC';
+  }): Promise<{ ok: true; result: SpousalSupportSsagResult }> {
+    return apiJson('POST', '/legal/calculators/spousal-support', payload);
+  },
+
+  validateLtbNotice(payload: {
+    noticeType: 'N4' | 'N5' | 'N12' | 'N13';
+    servedDate: string;
+    terminationDate: string;
+    rentPeriod?: 'monthly' | 'weekly' | 'daily';
+    rentDueDay?: number;
+    fixedTermEndDate?: string;
+    claimedArrearsCad?: number;
+    verifiedRentOwedCad?: number;
+    isSecondN5WithinSixMonths?: boolean;
+    compensationPaidOrOffered?: boolean;
+    complexUnitCount?: number;
+    landlordIsCorporation?: boolean;
+    servedByMail?: boolean;
+  }): Promise<{ ok: true; result: LtbNoticeCheckResult }> {
+    return apiJson('POST', '/legal/calculators/ltb-notice', payload);
+  },
+
+  triageServedDocument(
+    matterId: string,
+    payload: {
+      servedDate: string;
+      hearingDate?: string;
+      documentKind?: string;
+      pastedText?: string;
+      saveDeadline?: boolean;
+    },
+  ): Promise<{ ok: true; result: ServedTriageResult }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/served-triage`, payload);
+  },
+
+  adjournDeadlines(
+    matterId: string,
+    payload: { oldHearingDate: string; newHearingDate: string; reason?: string },
+  ): Promise<{
+    ok: true;
+    deltaDays: number;
+    updatedDeadlines: unknown[];
+    skippedCompletedCount: number;
+  }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/deadlines/adjourn`, payload);
+  },
+
+  async downloadAffidavitOfDocuments(
+    matterId: string,
+    format: 'docx' | 'pdf',
+  ): Promise<{ filename: string; blob: Blob }> {
+    const res = await fetch(
+      `/api/legal/matters/${encodeURIComponent(matterId)}/affidavit-of-documents.${format}`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error || `Form 30A export failed (HTTP ${res.status})`);
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = /filename="([^"]+)"/i.exec(disp);
+    return {
+      filename: m?.[1] || `${matterId}-form-30a-affidavit-of-documents.${format}`,
+      blob: await res.blob(),
+    };
   },
 };

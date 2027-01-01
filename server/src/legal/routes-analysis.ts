@@ -2,6 +2,11 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AuthVars } from '../lib/auth.js';
 import { dispatchLegalFilingAlert } from '../notify/out-of-band.js';
+import {
+  buildAffidavitOfDocuments,
+  exportAffidavitOfDocumentsDocx,
+  exportAffidavitOfDocumentsPdf,
+} from './affidavit-of-documents.js';
 import { buildMatterContradictions, exportContradictionsDocx } from './contradictions.js';
 import {
   fillOfficialCourtForm,
@@ -275,6 +280,117 @@ analysisRoutes.get('/matters/:id/hearing-prep.pdf', (c) => {
       headers: {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `attachment; filename="${safe}-hearing-prep-pack.pdf"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+// ---------- Form 30A Affidavit of Documents & Schedule B Privilege Log ----------
+
+const affidavitOfDocumentsSchema = z.object({
+  deponentPartyName: z.string().trim().max(160).optional(),
+  privilegedOverrides: z
+    .array(
+      z.object({
+        evidenceId: z.string().trim().min(1).max(80),
+        category: z.enum([
+          'solicitor_client_privilege',
+          'litigation_privilege',
+          'settlement_privilege',
+          'statutory_publication_ban',
+        ]),
+      }),
+    )
+    .max(500)
+    .optional(),
+  scheduleCItems: z
+    .array(
+      z.object({
+        description: z.string().trim().min(1).max(300),
+        lastKnownCustodian: z.string().trim().max(160).optional(),
+        whenLostOrTransferred: z.string().trim().max(160).optional(),
+      }),
+    )
+    .max(200)
+    .optional(),
+});
+
+analysisRoutes.post('/matters/:id/affidavit-of-documents', async (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const raw = await c.req.json().catch(() => ({}));
+  const body = affidavitOfDocumentsSchema.parse(raw ?? {});
+  try {
+    const pack = buildAffidavitOfDocuments({
+      userId: user.id,
+      matterId: c.req.param('id'),
+      deponentPartyName: body.deponentPartyName,
+      privilegedOverrides: body.privilegedOverrides,
+      scheduleCItems: body.scheduleCItems,
+    });
+    return c.json({ ok: true, pack });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+analysisRoutes.post('/matters/:id/affidavit-of-documents.docx', async (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const raw = await c.req.json().catch(() => ({}));
+  const body = affidavitOfDocumentsSchema.parse(raw ?? {});
+  try {
+    const pack = buildAffidavitOfDocuments({
+      userId: user.id,
+      matterId: c.req.param('id'),
+      deponentPartyName: body.deponentPartyName,
+      privilegedOverrides: body.privilegedOverrides,
+      scheduleCItems: body.scheduleCItems,
+    });
+    const docx = exportAffidavitOfDocumentsDocx(pack);
+    const safe = pack.matterId.replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+    return new Response(new Uint8Array(docx), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'Content-Disposition': `attachment; filename="${safe}-form-30a-affidavit-of-documents.docx"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message ?? err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  }
+});
+
+analysisRoutes.post('/matters/:id/affidavit-of-documents.pdf', async (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'draft_filing');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const raw = await c.req.json().catch(() => ({}));
+  const body = affidavitOfDocumentsSchema.parse(raw ?? {});
+  try {
+    const pack = buildAffidavitOfDocuments({
+      userId: user.id,
+      matterId: c.req.param('id'),
+      deponentPartyName: body.deponentPartyName,
+      privilegedOverrides: body.privilegedOverrides,
+      scheduleCItems: body.scheduleCItems,
+    });
+    const pdf = exportAffidavitOfDocumentsPdf(pack);
+    const safe = pack.matterId.replace(/[^A-Za-z0-9._-]/g, '_') || 'matter';
+    return new Response(new Uint8Array(pdf), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safe}-form-30a-affidavit-of-documents.pdf"`,
         'Cache-Control': 'no-store',
       },
     });

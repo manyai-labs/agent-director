@@ -11,7 +11,9 @@ import {
   calculateChildSupportGuidelines,
   calculateCourtInterest,
   calculateOntarioEqualization,
+  calculateSpousalSupportSsag,
 } from './calculators.js';
+import { validateOntarioLtbNotice } from './ltb-notice-checker.js';
 import {
   listUpcomingDeadlinesForUser,
   sweepCourtDeadlineAlerts,
@@ -248,4 +250,43 @@ const equalizationSchema = z.object({
 phase6Routes.post('/calculators/equalization', async (c) => {
   const body = equalizationSchema.parse(await c.req.json().catch(() => ({})));
   return c.json({ ok: true, result: calculateOntarioEqualization(body) });
+});
+
+const spousalSupportSchema = z.object({
+  payorAnnualIncomeCad: z.number().min(0).max(100_000_000),
+  recipientAnnualIncomeCad: z.number().min(0).max(100_000_000).default(0),
+  yearsOfCohabitation: z.number().min(0).max(65),
+  recipientAgeAtSeparation: z.number().min(18).max(100).default(40),
+  numberOfChildren: z.number().int().min(0).max(6).optional(),
+  province: z.enum(['ON', 'BC', 'AB', 'QC']).optional(),
+});
+
+phase6Routes.post('/calculators/spousal-support', async (c) => {
+  const body = spousalSupportSchema.parse(await c.req.json().catch(() => ({})));
+  return c.json({ ok: true, result: calculateSpousalSupportSsag(body) });
+});
+
+const ltbNoticeSchema = z.object({
+  noticeType: z.enum(['N4', 'N5', 'N12', 'N13']),
+  servedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  terminationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  rentPeriod: z.enum(['monthly', 'weekly', 'daily']).optional(),
+  rentDueDay: z.number().int().min(1).max(31).optional(),
+  fixedTermEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  claimedArrearsCad: z.number().min(0).max(1_000_000).optional(),
+  verifiedRentOwedCad: z.number().min(0).max(1_000_000).optional(),
+  isSecondN5WithinSixMonths: z.boolean().optional(),
+  compensationPaidOrOffered: z.boolean().optional(),
+  complexUnitCount: z.number().int().min(1).max(10_000).optional(),
+  landlordIsCorporation: z.boolean().optional(),
+  servedByMail: z.boolean().optional(),
+});
+
+phase6Routes.post('/calculators/ltb-notice', async (c) => {
+  const body = ltbNoticeSchema.parse(await c.req.json().catch(() => ({})));
+  try {
+    return c.json({ ok: true, result: validateOntarioLtbNotice(body) });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
 });

@@ -98,6 +98,7 @@ export function EvidenceTab({
   const [transcribeOpenId, setTranscribeOpenId] = useState<string | null>(null);
   const [portalZipBusy, setPortalZipBusy] = useState(false);
   const [portalZipNotice, setPortalZipNotice] = useState<string | null>(null);
+  const [aodBusy, setAodBusy] = useState(false);
   const [batesOpen, setBatesOpen] = useState(false);
 
   useEffect(() => {
@@ -126,6 +127,29 @@ export function EvidenceTab({
       setExhibitLabel(nextExhibitLabel(evidence.length));
     }
   }, [evidence, exhibitLabel]);
+
+  const handleDownloadAffidavitOfDocuments = async (format: 'docx' | 'pdf') => {
+    if (aodBusy) return;
+    setAodBusy(true);
+    setLocalError(null);
+    setPortalZipNotice(null);
+    try {
+      const { filename, blob } = await legalApi.downloadAffidavitOfDocuments(matterId, format);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setPortalZipNotice(`Downloaded Form 30A Affidavit of Documents & Privilege Log (${filename}).`);
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not export Form 30A Affidavit of Documents.');
+    } finally {
+      setAodBusy(false);
+    }
+  };
 
   const handleFilesSelected = (files: FileList | File[] | null) => {
     const arr = files ? Array.from(files) : [];
@@ -309,6 +333,17 @@ export function EvidenceTab({
         <div className="section-label section-label--row">
           <span>Evidence &amp; Exhibits (≤500 MB)</span>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="link-btn link-btn--small inline-flex items-center gap-1"
+              onClick={() => void handleDownloadAffidavitOfDocuments('docx')}
+              disabled={aodBusy}
+              data-testid="evidence-form30a-btn"
+              title="Generate Ontario Form 30A Affidavit of Documents & Schedule B Privilege Log (.docx)"
+            >
+              <FileText size={12} />
+              <span>{aodBusy ? 'Form 30A…' : 'Form 30A'}</span>
+            </button>
             <button
               type="button"
               className="link-btn link-btn--small inline-flex items-center gap-1"

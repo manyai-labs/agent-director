@@ -13,6 +13,7 @@ import {
   type WorkspaceMode,
 } from '../../lib/legalApi';
 import { api } from '../../lib/api';
+import { tLegal, useUiLang } from '../../lib/i18n';
 import { useStore } from '../../store';
 import { FilingBuilderModal } from '../modals/FilingBuilderModal';
 import { CaseCoachPanel } from './CaseCoachPanel';
@@ -51,6 +52,7 @@ export function LegalDetailsTabs({
   onPreviewArtifact,
 }: LegalDetailsTabsProps) {
   const [tab, setTab] = useState<LegalTabKey>(initialTab);
+  const lang = useUiLang((s) => s.lang);
   const [guideRev, setGuideRev] = useState(0);
   const bumpGuide = useCallback(() => setGuideRev((n) => n + 1), []);
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -252,7 +254,7 @@ export function LegalDetailsTabs({
           }}
         >
           <FilePlus2 size={13} />
-          <span>+ Assemble Filing / Motion Record</span>
+          <span>{tLegal(lang, 'assembleFiling')}</span>
         </button>
       </div>
 
@@ -267,26 +269,26 @@ export function LegalDetailsTabs({
       <div className="px-4 flex justify-center">
         <div className="segmented flex-wrap justify-center" role="group" aria-label="Matter legal sections">
           <button type="button" aria-pressed={tab === 'guide'} className={tab === 'guide' ? 'is-active' : ''} onClick={() => setTab('guide')}>
-            Guide
+            {tLegal(lang, 'tabGuide')}
           </button>
           <button type="button" aria-pressed={tab === 'evidence'} className={tab === 'evidence' ? 'is-active' : ''} onClick={() => setTab('evidence')}>
-            Evidence{evidence ? ` (${evidence.length})` : ''}
+            {tLegal(lang, 'tabEvidence')}{evidence ? ` (${evidence.length})` : ''}
           </button>
           <button type="button" aria-pressed={tab === 'citations'} className={tab === 'citations' ? 'is-active' : ''} onClick={() => setTab('citations')}>
-            Citations{citations ? ` (${citations.length})` : ''}
+            {tLegal(lang, 'tabCitations')}{citations ? ` (${citations.length})` : ''}
           </button>
           <button type="button" aria-pressed={tab === 'deadlines'} className={tab === 'deadlines' ? 'is-active' : ''} onClick={() => setTab('deadlines')}>
-            Deadlines{deadlines ? ` (${deadlines.length})` : ''}
+            {tLegal(lang, 'tabDeadlines')}{deadlines ? ` (${deadlines.length})` : ''}
           </button>
           <button type="button" aria-pressed={tab === 'timeline'} className={tab === 'timeline' ? 'is-active' : ''} onClick={() => setTab('timeline')}>
-            Timeline
+            {tLegal(lang, 'tabTimeline')}
           </button>
           <button type="button" aria-pressed={tab === 'calculators'} className={tab === 'calculators' ? 'is-active' : ''} onClick={() => setTab('calculators')}>
-            Calculators
+            {tLegal(lang, 'tabCalculators')}
           </button>
           {workspaceMode === 'lawyer' && (
             <button type="button" aria-pressed={tab === 'time'} className={tab === 'time' ? 'is-active' : ''} onClick={() => setTab('time')}>
-              Time Log
+              {tLegal(lang, 'tabTimeLog')}
             </button>
           )}
         </div>

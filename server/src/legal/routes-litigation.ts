@@ -24,6 +24,7 @@ import {
   applySrlGuidedIntake,
   type SrlSituationCategory,
 } from './srl-intake.js';
+import { triageServedDocument, type ServedDocumentKind } from './served-triage.js';
 
 export const litigationRoutes = new Hono<AuthVars>();
 
@@ -363,6 +364,63 @@ litigationRoutes.post('/matters/import-archive', async (c) => {
     if (err instanceof PayloadTooLargeError) {
       return c.json({ ok: false, error: err.message }, 413);
     }
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+// ---------- "I Just Got Served" 1-Click SRL / Litigant Triage ----------
+
+const servedTriageSchema = z.object({
+  jurisdiction: z.string().trim().max(64).optional(),
+  documentKind: z
+    .enum([
+      'on_civil_statement_of_claim',
+      'on_civil_motion',
+      'on_family_application',
+      'on_small_claims_7a',
+      'on_ltb_notice',
+      'on_hrto_application',
+      'bc_notice_of_application',
+      'ab_application',
+      'fc_judicial_review',
+      'qc_demande',
+      'us_complaint',
+      'unknown',
+    ])
+    .optional(),
+  pastedText: z.string().max(40_000).optional(),
+  servedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  hearingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  saveDeadline: z.boolean().optional(),
+});
+
+litigationRoutes.post('/matters/:id/served-triage', async (c) => {
+  const user = c.get('user');
+  const matterId = c.req.param('id');
+  const access = checkMatterAccess(user.id, matterId, 'read');
+  if (!access.ok) return c.json({ ok: false, error: access.error }, access.status);
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = servedTriageSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json({ ok: false, error: parsed.error.issues[0]?.message || 'Invalid served triage payload.' }, 400);
+  }
+  if (parsed.data.saveDeadline) {
+    const wAccess = checkMatterAccess(user.id, matterId, 'write_evidence');
+    if (!wAccess.ok) return c.json({ ok: false, error: wAccess.error }, wAccess.status);
+  }
+  try {
+    const result = triageServedDocument({
+      userId: user.id,
+      matterId,
+      jurisdiction: parsed.data.jurisdiction,
+      documentKind: parsed.data.documentKind as ServedDocumentKind | undefined,
+      pastedText: parsed.data.pastedText,
+      servedDate: parsed.data.servedDate,
+      hearingDate: parsed.data.hearingDate,
+      saveDeadline: parsed.data.saveDeadline,
+    });
+    return c.json({ ok: true, result });
+  } catch (err: any) {
     return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
   }
 });

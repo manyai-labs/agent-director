@@ -29,6 +29,7 @@ import {
   type CaseGuideStepStatus,
   type Matter,
   type ProceedingTrack,
+  type ServedTriageResult,
   type WorkspaceMode,
 } from '../../lib/legalApi';
 
@@ -92,6 +93,12 @@ export function CaseCoachPanel({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showGlossary, setShowGlossary] = useState(workspaceMode === 'srl');
   const [intakeOpen, setIntakeOpen] = useState(false);
+  const [servedOpen, setServedOpen] = useState(false);
+  const [servedDate, setServedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [servedText, setServedText] = useState('');
+  const [servedSaveDl, setServedSaveDl] = useState(true);
+  const [servedBusy, setServedBusy] = useState(false);
+  const [servedRes, setServedRes] = useState<ServedTriageResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const activeMatterRef = useRef(matter.id);
@@ -165,6 +172,26 @@ export function CaseCoachPanel({
     }
   };
 
+  const handleServedTriage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!servedDate || servedBusy) return;
+    setServedBusy(true);
+    setError(null);
+    try {
+      const res = await legalApi.triageServedDocument(matter.id, {
+        servedDate,
+        pastedText: servedText.trim() || undefined,
+        saveDeadline: servedSaveDl,
+      });
+      setServedRes(res.result);
+      if (res.result.savedDeadlineId) void loadGuide();
+    } catch (err) {
+      setError((err as Error).message || 'Could not triage served document.');
+    } finally {
+      setServedBusy(false);
+    }
+  };
+
   const handleCoachClick = async (step: CaseGuideStep) => {
     if (coachingStepId) return;
     setCoachingStepId(step.id);
@@ -229,6 +256,16 @@ export function CaseCoachPanel({
               <Sparkles size={10} />
               <span>Guided Intake</span>
             </button>
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-danger-ink)] text-[var(--wb-danger-ink)]"
+              onClick={() => setServedOpen((v) => !v)}
+              data-testid="open-served-triage-btn"
+              title="Just got served court or LTB papers? Compute exact response deadline & defense steps"
+            >
+              <AlertTriangle size={10} />
+              <span>Just Served?</span>
+            </button>
             <span className="wb-pill wb-pill--ok">
               {guide.completedCount}/{guide.totalCount} ({guide.percentComplete}%)
             </span>
@@ -245,6 +282,48 @@ export function CaseCoachPanel({
         </div>
 
         {/* Progress Bar */}
+        {servedOpen && (
+          <form onSubmit={handleServedTriage} className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 space-y-2 text-[11px]" data-testid="served-triage-panel">
+            <div className="font-semibold text-[var(--wb-ink)]">
+              I Just Got Served — Instant Response Triage
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 items-center">
+              <label className="text-[10.5px] text-[var(--wb-ink-muted)]">Date Served:</label>
+              <input type="date" className="text-input !py-1 text-[11px]" value={servedDate} onChange={(e) => setServedDate(e.target.value)} required />
+            </div>
+            <textarea
+              rows={2}
+              className="text-input w-full text-[11px]"
+              placeholder="Paste the top heading or form name (e.g., Form 7A Plaintiff's Claim, N12 Notice, Form 37A Notice of Motion)…"
+              value={servedText}
+              onChange={(e) => setServedText(e.target.value)}
+            />
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1 cursor-pointer text-[10.5px]">
+                <input type="checkbox" checked={servedSaveDl} onChange={(e) => setServedSaveDl(e.target.checked)} />
+                <span>Save deadline to matter</span>
+              </label>
+              <button type="submit" className="btn btn--primary btn--sm text-[11px]" disabled={servedBusy}>
+                {servedBusy ? 'Triaging…' : 'Calculate Deadline & Plan'}
+              </button>
+            </div>
+            {servedRes && (
+              <div className="rounded-md bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] p-2 space-y-1">
+                <div className="font-semibold">
+                  {servedRes.detectedLabel} · Response Due: {servedRes.responseDueDateIso} ({servedRes.responseDaysCount}d)
+                </div>
+                <div className="text-[10.5px]">{servedRes.defaultRiskWarning}</div>
+                <div className="text-[10.5px] font-medium">Recommended: {servedRes.recommendedFormTitle}</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[10.5px]">
+                  {servedRes.immediateChecklist.map((item, i) => (
+                    <li key={i}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </form>
+        )}
+
         <div className="h-1.5 w-full rounded-full bg-[var(--wb-panel-muted)] overflow-hidden">
           <div
             className="h-full bg-[var(--wb-accent)] transition-all duration-300"

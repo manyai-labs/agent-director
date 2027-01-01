@@ -20,11 +20,15 @@ import {
 } from './billing-trust.js';
 import { stampMatterExhibitsBates, type BatesPosition } from './bates.js';
 import { assembleBookOfAuthorities } from './boa-bundler.js';
+import { buildAffidavitOfDocuments, type PrivilegeCategory } from './affidavit-of-documents.js';
 import {
   calculateChildSupportGuidelines,
   calculateCourtInterest,
   calculateOntarioEqualization,
+  calculateSpousalSupportSsag,
 } from './calculators.js';
+import { validateOntarioLtbNotice } from './ltb-notice-checker.js';
+import { triageServedDocument, type ServedDocumentKind } from './served-triage.js';
 import {
   buildMatterCaseGuide,
   updateMatterGuideProgress,
@@ -44,6 +48,7 @@ import { buildMatterHearingPrepPack } from './hearing-prep.js';
 import { checkMatterAccess } from './matter-rbac.js';
 import {
   addMatterParty,
+  adjournMatterHearingDeadlines,
   createMatterDeadline,
   getMatterEvidence,
   getMatterFilingCheck,
@@ -1341,6 +1346,219 @@ export const LEGAL_EXTENDED_TOOLS: LegalToolDef[] = [
             warnings: res.warnings,
           }),
           summary: `Assembled Book of Authorities (${res.includedCount} tabs, ${res.totalPages} pp, verdict: ${res.filingCheck.verdict})`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  // ---------- Phase 4 Tools: Served Triage, LTB Notice Checker, SSAG, Form 30A & Adjourn Cascade ----------
+  {
+    name: 'triage_served_document',
+    description:
+      'Classify a court/tribunal document just served on a client or SRL (from pasted text or document kind), compute the exact response deadline & default-judgment risk, recommend the matching official response form, and optionally docket the deadline.',
+    parameters: obj(
+      {
+        served_date: { type: 'string', description: 'Date served (YYYY-MM-DD).' },
+        hearing_date: { type: 'string', description: 'Optional hearing date stated on notice (YYYY-MM-DD).' },
+        document_kind: { type: 'string', description: 'Optional explicit kind (e.g., on_small_claims_7a, on_civil_statement_of_claim, on_ltb_notice, on_hrto_application, bc_notice_of_application).' },
+        pasted_text: { type: 'string', description: 'Optional text/caption pasted from the served document.' },
+        save_deadline: { type: 'boolean', description: 'If true, saves the response deadline to the active matter.' },
+      },
+      ['served_date'],
+    ),
+    activity: 'working',
+    label: 'Triaging served document',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx);
+        const res = triageServedDocument({
+          userId: ctx.userId,
+          matterId: matter?.id,
+          jurisdiction: matter?.jurisdiction,
+          documentKind: typeof a?.document_kind === 'string' ? (a.document_kind as ServedDocumentKind) : undefined,
+          pastedText: typeof a?.pasted_text === 'string' ? a.pasted_text : undefined,
+          servedDate: String(a?.served_date ?? ''),
+          hearingDate: typeof a?.hearing_date === 'string' ? a.hearing_date : undefined,
+          saveDeadline: Boolean(a?.save_deadline && matter),
+        });
+        return {
+          output: JSON.stringify({ ok: true, result: res }),
+          summary: `Triaged "${res.detectedLabel}" — response due ${res.responseDueDateIso}`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'validate_ltb_notice',
+    description:
+      'Deterministically check an Ontario LTB eviction notice (N4, N5, N12, N13) for fatal statutory defects under the Residential Tenancies Act, 2006 (notice days, mail service +5 days, rental period ending, fixed-term expiry, arrears math, corporate N12 bar, mandatory compensation).',
+    parameters: obj(
+      {
+        notice_type: { type: 'string', enum: ['N4', 'N5', 'N12', 'N13'] },
+        served_date: { type: 'string', description: 'YYYY-MM-DD' },
+        termination_date: { type: 'string', description: 'YYYY-MM-DD' },
+        rent_period: { type: 'string', enum: ['monthly', 'weekly', 'daily'] },
+        rent_due_day: { type: 'number' },
+        fixed_term_end_date: { type: 'string' },
+        claimed_arrears_cad: { type: 'number' },
+        verified_rent_owed_cad: { type: 'number' },
+        is_second_n5: { type: 'boolean' },
+        compensation_paid_or_offered: { type: 'boolean' },
+        complex_unit_count: { type: 'number' },
+        landlord_is_corporation: { type: 'boolean' },
+        served_by_mail: { type: 'boolean' },
+      },
+      ['notice_type', 'served_date', 'termination_date'],
+    ),
+    activity: 'working',
+    label: 'Validating Ontario LTB notice',
+    impl: async (a) => {
+      try {
+        const res = validateOntarioLtbNotice({
+          noticeType: a.notice_type,
+          servedDate: String(a.served_date),
+          terminationDate: String(a.termination_date),
+          rentPeriod: a.rent_period,
+          rentDueDay: typeof a.rent_due_day === 'number' ? a.rent_due_day : undefined,
+          fixedTermEndDate: typeof a.fixed_term_end_date === 'string' ? a.fixed_term_end_date : undefined,
+          claimedArrearsCad: typeof a.claimed_arrears_cad === 'number' ? a.claimed_arrears_cad : undefined,
+          verifiedRentOwedCad: typeof a.verified_rent_owed_cad === 'number' ? a.verified_rent_owed_cad : undefined,
+          isSecondN5WithinSixMonths: Boolean(a.is_second_n5),
+          compensationPaidOrOffered: typeof a.compensation_paid_or_offered === 'boolean' ? a.compensation_paid_or_offered : undefined,
+          complexUnitCount: typeof a.complex_unit_count === 'number' ? a.complex_unit_count : undefined,
+          landlordIsCorporation: Boolean(a.landlord_is_corporation),
+          servedByMail: Boolean(a.served_by_mail),
+        });
+        return {
+          output: JSON.stringify({ ok: true, result: res }),
+          summary: `LTB ${res.noticeType}: ${res.verdict} (${res.fatalDefectCount} fatal defect(s))`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'calculate_spousal_support_ssag',
+    description:
+      'Compute deterministic Canadian Spousal Support Advisory Guidelines (SSAG) monthly low/mid/high ranges and duration (Without Child / With Child formulas, Rule of 65 & 20-year indefinite check). Zero LLM math.',
+    parameters: obj(
+      {
+        payor_annual_income_cad: { type: 'number' },
+        recipient_annual_income_cad: { type: 'number' },
+        years_of_cohabitation: { type: 'number' },
+        recipient_age_at_separation: { type: 'number' },
+        number_of_children: { type: 'number' },
+        province: { type: 'string', enum: ['ON', 'BC', 'AB', 'QC'] },
+      },
+      ['payor_annual_income_cad', 'years_of_cohabitation'],
+    ),
+    activity: 'working',
+    label: 'Computing SSAG spousal support range',
+    impl: async (a) => {
+      try {
+        const res = calculateSpousalSupportSsag({
+          payorAnnualIncomeCad: Number(a.payor_annual_income_cad) || 0,
+          recipientAnnualIncomeCad: Number(a.recipient_annual_income_cad ?? 0) || 0,
+          yearsOfCohabitation: Number(a.years_of_cohabitation) || 0,
+          recipientAgeAtSeparation: Number(a.recipient_age_at_separation ?? 40) || 40,
+          numberOfChildren: typeof a.number_of_children === 'number' ? a.number_of_children : 0,
+          province: a.province,
+        });
+        return {
+          output: JSON.stringify({ ok: true, result: res }),
+          summary: res.summary,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'generate_affidavit_of_documents',
+    description:
+      'Build an Ontario Form 30A / Rule 30.03 Affidavit of Documents & Privilege Log strictly from the active matter’s exhibits, classifying Schedule A (produce), Schedule B (privileged — without leaking privileged contents), and Schedule C (formerly in possession).',
+    parameters: obj({
+      deponent_party_name: { type: 'string' },
+      privileged_overrides: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            evidenceId: { type: 'string' },
+            category: { type: 'string', enum: ['solicitor_client_privilege', 'litigation_privilege', 'settlement_privilege', 'statutory_publication_ban'] },
+          },
+          required: ['evidenceId', 'category'],
+        },
+      },
+      schedule_c_items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            description: { type: 'string' },
+            lastKnownCustodian: { type: 'string' },
+            whenLostOrTransferred: { type: 'string' },
+          },
+          required: ['description'],
+        },
+      },
+    }),
+    activity: 'working',
+    label: 'Generating Form 30A Affidavit of Documents',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx);
+        if (!matter) return { output: JSON.stringify({ ok: false, error: 'Active matter is required.' }) };
+        const pack = buildAffidavitOfDocuments({
+          userId: ctx.userId,
+          matterId: matter.id,
+          deponentPartyName: typeof a?.deponent_party_name === 'string' ? a.deponent_party_name : undefined,
+          privilegedOverrides: Array.isArray(a?.privileged_overrides)
+            ? (a.privileged_overrides as { evidenceId: string; category: PrivilegeCategory }[])
+            : undefined,
+          scheduleCItems: Array.isArray(a?.schedule_c_items) ? a.schedule_c_items : undefined,
+        });
+        return {
+          output: JSON.stringify({ ok: true, pack }),
+          summary: `Form ${pack.formCode}: ${pack.summary.scheduleACount} Schedule A, ${pack.summary.scheduleBCount} Schedule B (privileged), ${pack.summary.scheduleCCount} Schedule C`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'adjourn_hearing_deadlines',
+    description:
+      'Shift all open deadlines on the active matter in one atomic operation when a motion/trial hearing date is adjourned (preserving completed deadlines, avoiding weekend due dates, and recording an audit trail).',
+    parameters: obj(
+      {
+        old_hearing_date: { type: 'string', description: 'Previous hearing date (YYYY-MM-DD).' },
+        new_hearing_date: { type: 'string', description: 'New adjourned hearing date (YYYY-MM-DD).' },
+        reason: { type: 'string', description: 'Optional adjournment reason / consent order note.' },
+      },
+      ['old_hearing_date', 'new_hearing_date'],
+    ),
+    activity: 'working',
+    label: 'Adjourning matter hearing deadlines',
+    impl: async (a, ctx) => {
+      try {
+        const matter = resolveScopedMatter(ctx);
+        if (!matter) return { output: JSON.stringify({ ok: false, error: 'Active matter is required.' }) };
+        const access = checkMatterAccess(ctx.userId, matter.id, 'write_evidence');
+        if (!access.ok) return { output: JSON.stringify({ ok: false, error: access.error }) };
+        const res = adjournMatterHearingDeadlines(ctx.userId, matter.id, {
+          oldHearingDate: String(a.old_hearing_date),
+          newHearingDate: String(a.new_hearing_date),
+          reason: typeof a.reason === 'string' ? a.reason : undefined,
+        });
+        return {
+          output: JSON.stringify(res),
+          summary: `Adjourned ${res.updatedDeadlines.length} open deadline(s) by ${res.deltaDays > 0 ? '+' : ''}${res.deltaDays}d`,
         };
       } catch (err: any) {
         return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };

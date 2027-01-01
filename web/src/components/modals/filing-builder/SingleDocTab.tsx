@@ -390,6 +390,41 @@ export function SingleDocTab({
                   onChange={(e) => onUpdateParagraph(p.key, { text: e.target.value })}
                   required={idx === 0}
                 />
+                {selectedForm?.isAffidavit && p.text.trim().length > 10 && (() => {
+                  const warnings: string[] = [];
+                  const txt = p.text;
+                  if (
+                    p.knowledgeBasis === 'personal' &&
+                    /\b(?:told me|informed me|advised me|heard that|i believe|according to|reported to me)\b/i.test(txt)
+                  ) {
+                    warnings.push(
+                      'Possible hearsay in Personal Knowledge paragraph — either state what you directly saw/heard, or switch to Information & Belief and name the exact source + belief in truth.',
+                    );
+                  }
+                  if (
+                    /\b(?:it is submitted|i submit|pursuant to section|contrary to law|acted in bad faith|legally entitled|breached the act|unlawful)\b/i.test(txt)
+                  ) {
+                    warnings.push(
+                      'Possible legal argument inside Affidavit — keep legal submissions for your Factum/Brief; affidavits should state objective facts only.',
+                    );
+                  }
+                  if (/\b(?:19|20)\d{2}\s+(?:SCC|ONCA|ONSC|BCSC|BCCA|ABKB|ABCA|FC|FCA|QCCS|QCCA)\s+\d+\b/.test(txt)) {
+                    warnings.push(
+                      'Case citation detected inside Affidavit — move case law citations to your Factum/Written Representations.',
+                    );
+                  }
+                  if (warnings.length === 0) return null;
+                  return (
+                    <div
+                      className="rounded-lg border border-[var(--wb-warn-ink)]/25 bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] px-2.5 py-1.5 text-[11px] space-y-0.5"
+                      data-testid={`affidavit-lint-p-${idx + 1}`}
+                    >
+                      {warnings.map((w, wi) => (
+                        <div key={wi}>• {w}</div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
             ))}
           </div>

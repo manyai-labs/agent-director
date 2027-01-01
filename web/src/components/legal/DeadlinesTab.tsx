@@ -63,6 +63,12 @@ export function DeadlinesTab({
   const [editDueDate, setEditDueDate] = useState('');
   const [editRuleRef, setEditRuleRef] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [adjournOpen, setAdjournOpen] = useState(false);
+  const [adjOldDate, setAdjOldDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [adjNewDate, setAdjNewDate] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+  const [adjBusy, setAdjBusy] = useState(false);
+  const [adjNotice, setAdjNotice] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -132,6 +138,31 @@ export function DeadlinesTab({
       setLocalError((err as Error).message || 'Could not save all computed deadlines.');
     } finally {
       setAddingAll(false);
+    }
+  };
+
+  const handleAdjournHearing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjOldDate || !adjNewDate || adjBusy) return;
+    setAdjBusy(true);
+    setLocalError(null);
+    setAdjNotice(null);
+    try {
+      const res = await legalApi.adjournDeadlines(matter.id, {
+        oldHearingDate: adjOldDate,
+        newHearingDate: adjNewDate,
+        reason: adjReason.trim() || undefined,
+      });
+      setAdjNotice(
+        `Shifted ${res.updatedDeadlines.length} open deadline(s) by ${res.deltaDays > 0 ? '+' : ''}${res.deltaDays} day(s) (${res.skippedCompletedCount} completed kept unchanged).`,
+      );
+      setAdjournOpen(false);
+      setAdjReason('');
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not adjourn hearing deadlines.');
+    } finally {
+      setAdjBusy(false);
     }
   };
 
@@ -488,10 +519,52 @@ export function DeadlinesTab({
               })
           )}
         </div>
-        <div className="px-1 text-[11px] text-[var(--wb-ink-subtle)]">
-          Exported <code>.ics</code> files contain matter codes and court rules only — zero client
-          names are leaked to external calendars.
+        <div className="px-1 flex items-center justify-between gap-2 flex-wrap">
+          <button
+            type="button"
+            className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] text-[11px]"
+            onClick={() => setAdjournOpen((v) => !v)}
+            data-testid="adjourn-hearing-toggle-btn"
+          >
+            <Calendar size={10} />
+            <span>{adjournOpen ? 'Close Adjourn Cascade' : 'Adjourn Hearing Date…'}</span>
+          </button>
+          <span className="text-[11px] text-[var(--wb-ink-subtle)]">
+            Exported <code>.ics</code> files contain matter codes only — zero client names.
+          </span>
         </div>
+        {adjNotice && (
+          <div className="rounded-lg bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)] px-2.5 py-1.5 text-[11px]">
+            {adjNotice}
+          </div>
+        )}
+        {adjournOpen && (
+          <form onSubmit={handleAdjournHearing} className="panel-card p-2.5 space-y-2 text-[11px]" data-testid="adjourn-hearing-form">
+            <div className="font-semibold text-[var(--wb-ink)]">
+              1-Click Adjourn Hearing Date (Cascade All Open Deadlines)
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--wb-ink-subtle)]">Old Hearing Date</span>
+                <input type="date" className="text-input !py-1 text-[11px] w-full" value={adjOldDate} onChange={(e) => setAdjOldDate(e.target.value)} required />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--wb-ink-subtle)]">New Hearing Date</span>
+                <input type="date" className="text-input !py-1 text-[11px] w-full" value={adjNewDate} onChange={(e) => setAdjNewDate(e.target.value)} required />
+              </label>
+            </div>
+            <input
+              type="text"
+              className="text-input !py-1 text-[11px] w-full"
+              placeholder="Optional reason (e.g., Adjourned on consent per endorsement)"
+              value={adjReason}
+              onChange={(e) => setAdjReason(e.target.value)}
+            />
+            <button type="submit" className="btn btn--primary btn--sm text-[11px]" disabled={adjBusy}>
+              {adjBusy ? 'Shifting Deadlines…' : 'Cascade Open Deadlines'}
+            </button>
+          </form>
+        )}
       </section>
     </div>
   );
