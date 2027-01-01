@@ -20,7 +20,7 @@ import {
   TAINT_UNTAINTED,
 } from '../policy/broker.js';
 import { getUsageLimits } from '../providers/routes.js';
-import { resolveModelRoute } from '../providers/registry.js';
+import { resolveModelRoute, resolvePrivacyCompliantRoute } from '../providers/registry.js';
 import { instructionsFor } from '../agent/prompt.js';
 import { activityFor, toolMap, type ToolCtx } from '../agent/tools.js';
 import { noteCheckinOutcome } from '../proactive.js';
@@ -246,7 +246,38 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
 
   let effectiveRoute: ResolvedModelRoute = route;
   if (activeMatter) {
-    const privacyCheck = assertPrivacyTierModelRoute(user.id, activeMatter, route);
+    let privacyCheck = assertPrivacyTierModelRoute(user.id, activeMatter, effectiveRoute);
+    if (!privacyCheck.allowed) {
+      // Auto-switch to a verified ZDR (e.g. Venice Private ZDR DeepSeek V4.1 Flash Unrestricted)
+      // or loopback local provider when the bot's default route (e.g. codex-sub/claude-sub) violates the matter tier.
+      const compliant = await resolvePrivacyCompliantRoute(
+        user.id,
+        activeMatter.privacyTier,
+        routeBot.effort,
+      ).catch(() => null);
+      if (compliant) {
+        const compliantCheck = assertPrivacyTierModelRoute(user.id, activeMatter, compliant);
+        if (compliantCheck.allowed) {
+          recordLegalAudit({
+            userId: user.id,
+            botId,
+            matterId: activeMatter.id,
+            actor: 'policy',
+            action: 'legal:privacy_tier_auto_routed',
+            detail: {
+              privacyTier: activeMatter.privacyTier,
+              fromRuntime: route.runtimeId,
+              fromProvider: route.providerId,
+              toRuntime: compliant.runtimeId,
+              toProvider: compliant.providerId,
+              toModel: compliant.modelId,
+            },
+          });
+          effectiveRoute = compliant;
+          privacyCheck = compliantCheck;
+        }
+      }
+    }
     if (!privacyCheck.allowed) {
       recordLegalAudit({
         userId: user.id,
@@ -256,9 +287,9 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
         action: 'legal:privacy_tier_blocked',
         detail: {
           privacyTier: activeMatter.privacyTier,
-          runtimeId: route.runtimeId,
-          providerId: route.providerId,
-          modelId: route.modelId,
+          runtimeId: effectiveRoute.runtimeId,
+          providerId: effectiveRoute.providerId,
+          modelId: effectiveRoute.modelId,
           reason: privacyCheck.reason,
         },
       });
@@ -275,13 +306,13 @@ async function executeNewRun(botId: string, trigger: RunTrigger): Promise<string
       emitBot(botId);
       return null;
     }
-    let allowedFallback = route.fallback;
+    let allowedFallback = effectiveRoute.fallback;
     if (allowedFallback) {
       const fbCheck = assertPrivacyTierModelRoute(user.id, activeMatter, allowedFallback);
       if (!fbCheck.allowed) allowedFallback = undefined;
     }
     effectiveRoute = {
-      ...route,
+      ...effectiveRoute,
       ...(allowedFallback ? { fallback: allowedFallback } : { fallback: undefined }),
     };
     (effectiveRoute as any).disablePromptCache = privacyCheck.disablePromptCache;

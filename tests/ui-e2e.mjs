@@ -852,7 +852,7 @@ routines:
     assert.equal(await menuBtn.isVisible(), true, 'Mobile navigation button visible at 390px');
     await menuBtn.click();
     await page.waitForSelector('.app.is-mobile-sidebar-open', { timeout: 3000 });
-    await page.locator('.mobile-scrim--sidebar').click({ force: true });
+    await page.locator('.mobile-scrim--sidebar').click({ position: { x: 350, y: 400 } });
     await page.waitForSelector('.app:not(.is-mobile-sidebar-open)', { timeout: 3000 });
     await page.setViewportSize({ width: 1440, height: 900 });
   });

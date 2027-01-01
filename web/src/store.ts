@@ -2,12 +2,14 @@ import { create } from 'zustand';
 import type { AuthCapabilities, Bot, ComputerState, LiveState, Routine, Row, ServerEvent, User } from '@shared/types';
 import { api } from './lib/api';
 import { lsGet, lsSet } from './lib/storage';
+import { useLegalStore } from './legalStore';
 
 export type ModalKind = 'create' | 'search' | 'apps' | 'group' | null;
 
 export interface Transcript {
   generation: number;
   rev: number;
+  matterId: string | null;
   bySeq: Record<number, Row>;
   loaded: boolean;
   hasMore: boolean;
@@ -131,7 +133,8 @@ export const useStore = create<State>((set, get) => ({
     if (selectedBotId) {
       lsSet(LS_SELECTED, selectedBotId);
       const t = get().transcripts[selectedBotId];
-      if (!t?.loaded) get().loadRows(selectedBotId).catch(console.error);
+      const activeMatterId = useLegalStore.getState().activeMatterId ?? null;
+      if (!t?.loaded || (t.matterId ?? null) !== activeMatterId) get().loadRows(selectedBotId).catch(console.error);
       get().loadRoutines(selectedBotId).catch(console.error);
     }
   },
@@ -140,25 +143,37 @@ export const useStore = create<State>((set, get) => ({
     set((s) => ({ selectedBotId: id, mobileSidebarOpen: false, botNavSeq: s.botNavSeq + 1 }));
     lsSet(LS_SELECTED, id);
     const t = get().transcripts[id];
-    if (!t?.loaded) get().loadRows(id).catch(console.error);
+    const activeMatterId = useLegalStore.getState().activeMatterId ?? null;
+    if (!t?.loaded || (t.matterId ?? null) !== activeMatterId) get().loadRows(id).catch(console.error);
     get().loadRoutines(id).catch(console.error);
     const bot = get().bots.find((b) => b.id === id);
     if (bot?.unread) api.markRead(id).catch(() => {});
   },
 
   async loadRows(id, opts = {}) {
+    const matterId = useLegalStore.getState().activeMatterId ?? null;
     const prev = get().transcripts[id];
-    const useDelta = Boolean(opts.delta && prev?.loaded);
+    const sameMatter = prev && (prev.matterId ?? null) === matterId;
+    const useDelta = Boolean(opts.delta && prev?.loaded && sameMatter);
     try {
       const { generation, rev, reset, rows } = useDelta
-        ? await api.rows(id, { afterRev: prev!.rev, generation: prev!.generation, limit: PAGE_LIMIT })
-        : await api.rows(id, { limit: PAGE_LIMIT });
+        ? await api.rows(id, { afterRev: prev!.rev, generation: prev!.generation, limit: PAGE_LIMIT, matterId })
+        : await api.rows(id, { limit: PAGE_LIMIT, matterId });
+
+      // Drop stale response if the user switched matters while the request was in flight
+      if ((useLegalStore.getState().activeMatterId ?? null) !== matterId) return;
 
       set((s) => {
         const latest = s.transcripts[id];
-        const keepPrev = !reset && latest && latest.generation === generation;
+        const keepPrev =
+          !reset &&
+          Boolean(useDelta) &&
+          latest &&
+          latest.generation === generation &&
+          (latest.matterId ?? null) === matterId;
         const bySeq: Record<number, Row> = keepPrev ? { ...latest.bySeq } : {};
         for (const r of rows) {
+          if ((r.matterId ?? null) !== matterId) continue;
           const cur = bySeq[r.seq];
           if (!cur || r.updatedSeq >= cur.updatedSeq) bySeq[r.seq] = r;
         }
@@ -166,7 +181,12 @@ export const useStore = create<State>((set, get) => ({
         const hasMore = useDelta && !reset
           ? (latest?.hasMore ?? false)
           : rows.length >= PAGE_LIMIT && (rows[0]?.seq ?? 1) > 1;
-        return { transcripts: { ...s.transcripts, [id]: { generation, rev: nextRev, bySeq, loaded: true, hasMore, error: null } } };
+        return {
+          transcripts: {
+            ...s.transcripts,
+            [id]: { generation, rev: nextRev, matterId, bySeq, loaded: true, hasMore, error: null },
+          },
+        };
       });
 
       if (import.meta.env.DEV && new URLSearchParams(location.search).has('fixtures')) {
@@ -179,7 +199,9 @@ export const useStore = create<State>((set, get) => ({
         return {
           transcripts: {
             ...s.transcripts,
-            [id]: cur ? { ...cur, error: msg } : { generation: 0, rev: 0, bySeq: {}, loaded: false, hasMore: false, error: msg },
+            [id]: cur
+              ? { ...cur, error: msg }
+              : { generation: 0, rev: 0, matterId, bySeq: {}, loaded: false, hasMore: false, error: msg },
           },
         };
       });
@@ -197,12 +219,14 @@ export const useStore = create<State>((set, get) => ({
       set((s) => ({ transcripts: { ...s.transcripts, [id]: { ...prev, hasMore: false } } }));
       return 0;
     }
-    const { generation, rev, rows } = await api.rows(id, { beforeSeq: oldest, limit: PAGE_LIMIT });
+    const matterId = prev.matterId ?? null;
+    const { generation, rev, rows } = await api.rows(id, { beforeSeq: oldest, limit: PAGE_LIMIT, matterId });
     set((s) => {
       const cur = s.transcripts[id];
-      if (!cur || cur.generation !== generation) return {};
+      if (!cur || cur.generation !== generation || (cur.matterId ?? null) !== matterId) return {};
       const bySeq = { ...cur.bySeq };
       for (const r of rows) {
+        if ((r.matterId ?? null) !== matterId) continue;
         const existing = bySeq[r.seq];
         if (!existing || r.updatedSeq >= existing.updatedSeq) bySeq[r.seq] = r;
       }
@@ -223,15 +247,19 @@ export const useStore = create<State>((set, get) => ({
   },
 
   upsertRows(botId, generation, rows) {
+    const activeMatterId = useLegalStore.getState().activeMatterId ?? null;
+    const scopedRows = rows.filter((r) => (r.matterId ?? null) === activeMatterId);
+    if (!scopedRows.length) return;
     set((s) => {
       const prev = s.transcripts[botId];
       if (prev && generation < prev.generation) return {};
-      const base: Transcript = !prev || generation > prev.generation
-        ? { generation, rev: 0, bySeq: {}, loaded: prev?.loaded ?? false, hasMore: false }
-        : prev;
+      const base: Transcript =
+        !prev || generation > prev.generation || (prev.matterId ?? null) !== activeMatterId
+          ? { generation, rev: 0, matterId: activeMatterId, bySeq: {}, loaded: prev?.loaded ?? false, hasMore: false }
+          : prev;
       const bySeq = { ...base.bySeq };
       let nextRev = base.rev;
-      for (const r of rows) {
+      for (const r of scopedRows) {
         const cur = bySeq[r.seq];
         if (!cur || r.updatedSeq >= cur.updatedSeq) bySeq[r.seq] = r;
         if (r.updatedSeq > nextRev) nextRev = r.updatedSeq;
@@ -249,9 +277,16 @@ export const useStore = create<State>((set, get) => ({
       case 'rows':
         s.upsertRows(ev.botId, ev.generation, ev.rows);
         return;
-      case 'cleared':
-        set((st) => ({ transcripts: { ...st.transcripts, [ev.botId]: { generation: ev.generation, rev: 0, bySeq: {}, loaded: true, hasMore: false } } }));
+      case 'cleared': {
+        const activeMatterId = useLegalStore.getState().activeMatterId ?? null;
+        set((st) => ({
+          transcripts: {
+            ...st.transcripts,
+            [ev.botId]: { generation: ev.generation, rev: 0, matterId: activeMatterId, bySeq: {}, loaded: true, hasMore: false },
+          },
+        }));
         return;
+      }
       case 'live':
         set((st) => ({ live: { ...st.live, [ev.state.botId]: ev.state } }));
         return;

@@ -4494,6 +4494,77 @@ try {
       await new Promise((resolve) => mockMcp.close(resolve));
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // 42. PRIVACY-TIER AUTO-ROUTING TO VENICE PRIVATE ZDR DEEPSEEK UNRESTRICTED + MATTER ROW ISOLATION
+  // ---------------------------------------------------------------------------
+  await test('42. Privacy-tier auto-routing resolves Venice Private ZDR (deepseek-v4-1-flash-1214-unrestricted) when default route is codex-sub & /bots/:id/rows isolates matter transcripts', async () => {
+    const uAuto = 'usr_privacy_auto_route';
+    db.prepare('INSERT OR IGNORE INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(
+      uAuto,
+      'autoroute@firm.test',
+      'Auto Route Counsel',
+      now(),
+    );
+    const mZdr = matters.createMatter(uAuto, {
+      title: 'Criminal Defence ZDR Auto-Route Matter',
+      jurisdiction: 'ca-criminal',
+      privacyTier: 'zero_retention_cloud',
+    });
+
+    // Without any ZDR or local credential, resolvePrivacyCompliantRoute fails closed (null)
+    assert.equal(
+      await registry.resolvePrivacyCompliantRoute(uAuto, 'zero_retention_cloud', 'medium'),
+      null,
+      'Must fail closed when no ZDR or local credential exists',
+    );
+
+    // Register verified Venice Private ZDR credential -> auto-routes to deepseek-v4-1-flash-1214-unrestricted!
+    await registry.createCredential(uAuto, {
+      providerId: 'venice',
+      authMode: 'api_key',
+      label: 'Venice AI Private ZDR',
+      baseUrl: 'https://api.venice.ai/api/v1',
+      secret: 'venice-synthetic-test-key-000000',
+      zdrVerified: true,
+      disablePromptCache: true,
+    });
+    const autoRoute = await registry.resolvePrivacyCompliantRoute(uAuto, 'zero_retention_cloud', 'medium');
+    assert.ok(autoRoute, 'Must resolve Venice Private ZDR route automatically');
+    assert.equal(autoRoute.providerId, 'venice');
+    assert.equal(autoRoute.modelId, 'deepseek-v4-1-flash-1214-unrestricted');
+    assert.equal(matters.assertPrivacyTierModelRoute(uAuto, mZdr, autoRoute).allowed, true);
+
+    // Verify GET /bots/:id/rows?matterId= strictly isolates matter rows from General (matterId=null) rows
+    const testBot = createBot(userId, { name: 'Matter Isolation Bot', label: 'Isolation' });
+    store.appendRow(testBot.id, 'message', { type: 'message', role: 'user', text: 'GENERAL_CHAT_SECRET_ROW' });
+    const mIso = matters.createMatter(userId, {
+      title: 'Isolated New Criminal Case',
+      jurisdiction: 'ca-criminal',
+      privacyTier: 'zero_retention_cloud',
+    });
+    store.appendRow(testBot.id, 'message', { type: 'message', role: 'user', text: 'NEW_CASE_ONLY_ROW' }, { matterId: mIso.id });
+
+    const matRowsRes = await mainApi.fetch(
+      new Request(`http://local/bots/${encodeURIComponent(testBot.id)}/rows?matterId=${encodeURIComponent(mIso.id)}`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(matRowsRes.status, 200);
+    const matRowsBody = await matRowsRes.json();
+    assert.equal(matRowsBody.rows.length, 1);
+    assert.equal(matRowsBody.rows[0].body.text, 'NEW_CASE_ONLY_ROW');
+    assert.equal(matRowsBody.rows[0].matterId, mIso.id);
+
+    const genRowsRes = await mainApi.fetch(
+      new Request(`http://local/bots/${encodeURIComponent(testBot.id)}/rows`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    const genRowsBody = await genRowsRes.json();
+    assert.equal(genRowsBody.rows.length, 1);
+    assert.equal(genRowsBody.rows[0].body.text, 'GENERAL_CHAT_SECRET_ROW');
+  });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }
   try { db.close(); } catch { /* ignore */ }

@@ -156,18 +156,23 @@ export const api = {
   createBot: (b: Pick<Bot, 'name' | 'avatarShape' | 'avatarColor'>) => req<{ bot: Bot }>('POST', '/bots', b),
   pinBot: (id: string, pinned: boolean) => req<{ bot: Bot }>('PATCH', `/bots/${id}`, { pinned }),
   markRead: (id: string) => req<{ ok: true }>('POST', `/bots/${id}/read`),
-  rows: (id: string, opts: { beforeSeq?: number; afterRev?: number; generation?: number; limit?: number } = {}) => {
+  rows: (
+    id: string,
+    opts: { beforeSeq?: number; afterRev?: number; generation?: number; limit?: number; matterId?: string | null } = {},
+  ) => {
     const qs = new URLSearchParams();
     if (opts.beforeSeq !== undefined) qs.set('beforeSeq', String(opts.beforeSeq));
     if (opts.afterRev !== undefined) qs.set('afterRev', String(opts.afterRev));
     if (opts.generation !== undefined) qs.set('generation', String(opts.generation));
     if (opts.limit !== undefined) qs.set('limit', String(opts.limit));
+    if (opts.matterId) qs.set('matterId', opts.matterId);
     const q = qs.toString();
     return req<RowsResponse>('GET', `/bots/${id}/rows${q ? `?${q}` : ''}`);
   },
-  search: (q: string, botId?: string, limit = 30) => {
+  search: (q: string, botId?: string, limit = 30, matterId?: string | null) => {
     const qs = new URLSearchParams({ q, limit: String(limit) });
     if (botId) qs.set('botId', botId);
+    if (matterId) qs.set('matterId', matterId);
     return req<{ hits: SearchHit[] }>('GET', `/search?${qs.toString()}`);
   },
   send: (id: string, text: string, opts?: { matterId?: string | null }) =>

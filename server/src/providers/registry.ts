@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { db, now } from '../db.js';
-import { env } from '../env.js';
+import { env, isLoopbackUrl } from '../env.js';
 import { newId } from '../lib/ids.js';
 import { getRuntimeSettingOverride, isInstanceOwner } from '../runtime-settings.js';
 import {
@@ -97,11 +97,12 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = [
     authModes: ['api_key'],
     supportsLiveModels: true,
     curatedModels: [
-      { id: 'deepseek-v4-1-flash-1214-unrestricted', label: 'DeepSeek V4.1 Flash 1214 Unrestricted (Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 0.075, pricingOutputPerM: 0.3 },
-      { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro (Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 1.65, pricingOutputPerM: 3.301 },
+      { id: 'deepseek-v4-1-flash-1214-unrestricted', label: 'DeepSeek V4.1 Flash 1214 Unrestricted (Latest · Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 0.075, pricingOutputPerM: 0.3 },
+      { id: 'deepseek-v4-1-flash-uncensored', label: 'DeepSeek V4.1 Flash Unrestricted (Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 0.165, pricingOutputPerM: 0.66 },
+      { id: 'e2ee-deepseek-v4-1-flash-1017-abliterated', label: 'DeepSeek V4.1 Flash 1017 Abliterated (E2EE ZDR)', contextWindow: 1_000_000, pricingInputPerM: 0.1875, pricingOutputPerM: 0.75 },
+      { id: 'deepseek-v4-pro-0813', label: 'DeepSeek V4 Pro 0813 (Private ZDR)', contextWindow: 1_000_000, pricingInputPerM: 1.65, pricingOutputPerM: 4.95 },
       { id: 'deepseek-v4-1-flash-1214', label: 'DeepSeek V4.1 Flash 1214', contextWindow: 1_000_000, pricingInputPerM: 0.15, pricingOutputPerM: 0.6 },
-      { id: 'llama-3.3-70b', label: 'Llama 3.3 70B', contextWindow: 131_072, pricingInputPerM: 0.7, pricingOutputPerM: 2.8 },
-      { id: 'venice-uncensored', label: 'Venice Uncensored', contextWindow: 32_768, pricingInputPerM: 0.5, pricingOutputPerM: 2 },
+      { id: 'venice-uncensored-1-2', label: 'Venice Unrestricted 1.2', contextWindow: 128_000, pricingInputPerM: 0.1, pricingOutputPerM: 0.45 },
     ],
   },
   {
@@ -1021,5 +1022,66 @@ export async function resolveModelRoute(
   }
 
   if (explicitFallback) return explicitFallback;
+  return null;
+}
+
+/**
+ * Resolve a privacy-tier-compliant fallback route when a bot's default route (e.g., consumer CLI
+ * `codex-sub` / `claude-sub` on Chief of Staff) is blocked by an active legal matter's privacy tier.
+ * - `zero_retention_cloud`: prefers active `zdr_verified = 1` Venice AI (`deepseek-v4-1-flash-1214-unrestricted`),
+ *   then any other active `zdr_verified = 1` API credential, then loopback local Ollama (`custom`).
+ * - `strict_local`: selects an active loopback local (`127.0.0.1` / `localhost`) credential only.
+ */
+export async function resolvePrivacyCompliantRoute(
+  userId: string,
+  privacyTier: 'strict_local' | 'zero_retention_cloud' | 'standard_cloud',
+  effort?: string | null,
+): Promise<ResolvedModelRoute | null> {
+  const rows = db
+    .prepare(
+      "SELECT * FROM provider_credentials WHERE user_id=? AND auth_mode IN ('api_key','oauth') AND status<>'disabled' ORDER BY updated_at DESC",
+    )
+    .all(userId) as any[];
+
+  const isLoopbackCred = (r: any) =>
+    r.provider_id === 'custom' && typeof r.base_url === 'string' && isLoopbackUrl(r.base_url);
+
+  if (privacyTier === 'strict_local') {
+    const localCred = rows.find(isLoopbackCred);
+    if (!localCred) return null;
+    const localRoute = await buildApiRoute(userId, 'custom', 'qwen2.5:7b-crowdlens-legal-16k', effort).catch(() => null);
+    return localRoute ? { ...localRoute } : null;
+  }
+
+  if (privacyTier === 'zero_retention_cloud') {
+    // 1. Prefer verified Venice Private ZDR (`deepseek-v4-1-flash-1214-unrestricted`)
+    const veniceZdr = rows.find((r) => r.provider_id === 'venice' && Number(r.zdr_verified ?? 0) === 1);
+    const localCred = rows.find(isLoopbackCred);
+    const localFallback = localCred
+      ? await buildApiRoute(userId, 'custom', 'qwen2.5:7b-crowdlens-legal-16k', effort).catch(() => null)
+      : null;
+
+    if (veniceZdr) {
+      const primary = await buildApiRoute(userId, 'venice', 'deepseek-v4-1-flash-1214-unrestricted', effort).catch(
+        () => null,
+      );
+      if (primary) {
+        return { ...primary, ...(localFallback ? { fallback: localFallback } : {}) };
+      }
+    }
+
+    // 2. Any other active zdr_verified = 1 API credential
+    const otherZdr = rows.find((r) => !isLoopbackCred(r) && Number(r.zdr_verified ?? 0) === 1);
+    if (otherZdr) {
+      const primary = await buildApiRoute(userId, String(otherZdr.provider_id), null, effort).catch(() => null);
+      if (primary) {
+        return { ...primary, ...(localFallback ? { fallback: localFallback } : {}) };
+      }
+    }
+
+    // 3. Fall back to loopback local model if available
+    if (localFallback) return { ...localFallback };
+  }
+
   return null;
 }

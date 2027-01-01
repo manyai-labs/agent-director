@@ -33,7 +33,20 @@ export function ChatView() {
   const [toast, setToast] = useState<string | null>(null);
   const [everConnected, setEverConnected] = useState(sseConnected);
   const [bootGraceDone, setBootGraceDone] = useState(false);
-  const rows = useMemo(() => sortedRows(transcript), [transcript]);
+  const rows = useMemo(() => {
+    const targetMatter = activeMatterId ?? null;
+    return sortedRows(transcript).filter((r) => (r.matterId ?? null) === targetMatter);
+  }, [transcript, activeMatterId]);
+
+  // Reload isolated matter transcript whenever user switches active legal matter or bot
+  useEffect(() => {
+    if (!bot?.id) return;
+    const targetMatter = activeMatterId ?? null;
+    const cur = useStore.getState().transcripts[bot.id];
+    if (!cur?.loaded || (cur.matterId ?? null) !== targetMatter) {
+      useStore.getState().loadRows(bot.id).catch(console.error);
+    }
+  }, [bot?.id, activeMatterId]);
 
   useEffect(() => {
     if (sseConnected) setEverConnected(true);

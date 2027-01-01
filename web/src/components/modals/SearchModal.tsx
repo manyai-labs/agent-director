@@ -5,6 +5,7 @@ import { api } from '../../lib/api';
 import { relativeShort } from '../../lib/time';
 import { displayName, useStore } from '../../store';
 import { useConfigUI } from '../../configStore';
+import { useLegalStore } from '../../legalStore';
 import { Icon } from '../Icon';
 import { Modal } from './Modal';
 
@@ -16,6 +17,7 @@ export function SearchModal() {
   const bots = useStore((s) => s.bots);
   const setModal = useStore((s) => s.setModal);
   const selectBot = useStore((s) => s.selectBot);
+  const activeMatterId = useLegalStore((s) => s.activeMatterId);
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searching, setSearching] = useState(false);
@@ -43,13 +45,13 @@ export function SearchModal() {
     let alive = true;
     setSearching(true);
     const timer = setTimeout(() => {
-      api.search(trimmed, undefined, 25)
+      api.search(trimmed, undefined, 25, activeMatterId)
         .then((res) => { if (alive) setHits(res.hits); })
         .catch(() => { if (alive) setHits([]); })
         .finally(() => { if (alive) setSearching(false); });
     }, 180);
     return () => { alive = false; clearTimeout(timer); };
-  }, [q]);
+  }, [q, activeMatterId]);
 
   const entries = useMemo<Entry[]>(() => [
     ...botMatches.map((bot): Entry => ({ kind: 'bot', key: `bot:${bot.id}`, bot })),
