@@ -61,6 +61,7 @@ export function ensureLegalColumns(db: Database.Database) {
     addColumn(db, 'mcp_servers', 'env_ct', 'BLOB');
     addColumn(db, 'mcp_servers', 'timeout_ms', 'INTEGER NOT NULL DEFAULT 20000');
     addColumn(db, 'mcp_servers', 'read_only_tools_json', "TEXT NOT NULL DEFAULT '[]'");
+    addColumn(db, 'mcp_servers', 'tools_fingerprint_sha256', 'TEXT');
   }
 
   if (hasTable(db, 'skills')) {

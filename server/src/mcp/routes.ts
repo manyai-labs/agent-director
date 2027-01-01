@@ -10,6 +10,7 @@ import {
   getBotMcpServerIds,
   getMcpServerRow,
   installCanlawPreset,
+  installExternalCrmPreset,
   installGraphitiLegalPreset,
   listMcpServers,
   refreshMcpServerTools,
@@ -22,7 +23,7 @@ import {
   listMcpAccessTokens,
   revokeMcpAccessToken,
 } from './external.js';
-import { env } from '../env.js';
+import { env, isLoopbackUrl } from '../env.js';
 
 const envVarsSchema = z
   .record(z.string().min(1).max(128), z.string().max(4096))
@@ -91,6 +92,16 @@ const graphitiPresetSchema = z
     botIds: z.array(z.string().min(1).max(60)).max(50).optional(),
   })
   .optional();
+
+const crmPresetSchema = z.object({
+  preset: z.enum(['relaticle', 'twenty']),
+  url: z.string().trim().url().max(600),
+  authMode: z.enum(['none', 'bearer', 'api_key', 'header']).optional(),
+  authHeaderName: z.string().trim().max(60).optional(),
+  secret: z.string().max(4096).optional(),
+  timeoutMs: z.number().int().min(5_000).max(120_000).optional(),
+  botIds: z.array(z.string().min(1).max(60)).max(50).optional(),
+});
 
 const botAssignSchema = z.object({
   serverIds: z.array(z.string().min(1).max(60)).max(50),
@@ -195,6 +206,38 @@ mcpServersApi.post('/presets/graphiti-legal', async (c) => {
       actor: 'user',
       action: 'mcp_server:preset_graphiti_legal',
       detail: {
+        serverId: res.server.id,
+        slug: res.server.slug,
+        url: res.server.url,
+        created: res.created,
+        toolCount: res.server.toolCount,
+        ok: res.testResult.ok,
+      },
+    });
+    return c.json(
+      { ok: true, server: res.server, created: res.created, testResult: res.testResult },
+      res.created ? 201 : 200,
+    );
+  } catch (err: any) {
+    return c.json({ error: String(err?.message ?? err) }, 400);
+  }
+});
+
+// 1-click External BD CRM MCP Preset (Relaticle #1 / Twenty #2 — pre-retention non-privileged BD only)
+mcpServersApi.post('/presets/crm', async (c) => {
+  const user = c.get('user');
+  const body = crmPresetSchema.parse(await c.req.json());
+  if (isLoopbackUrl(body.url) && !canManageLocalStdio(user)) {
+    return c.json({ error: STDIO_FORBIDDEN_MSG }, 403);
+  }
+  try {
+    const res = await installExternalCrmPreset(user.id, body);
+    recordAudit({
+      userId: user.id,
+      actor: 'user',
+      action: 'mcp_server:preset_crm',
+      detail: {
+        preset: body.preset,
         serverId: res.server.id,
         slug: res.server.slug,
         url: res.server.url,

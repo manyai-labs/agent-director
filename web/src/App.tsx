@@ -18,6 +18,7 @@ const CreateMatterModal = lazy(() => import('./components/modals/CreateMatterMod
 const SearchModal = lazy(() => import('./components/modals/SearchModal').then((m) => ({ default: m.SearchModal })));
 const SrlOnboardingModal = lazy(() => import('./components/modals/SrlOnboardingModal').then((m) => ({ default: m.SrlOnboardingModal })));
 const TasksView = lazy(() => import('./components/config/TasksView').then((m) => ({ default: m.TasksView })));
+const LegalCrmView = lazy(() => import('./components/legal/crm/LegalCrmView').then((m) => ({ default: m.LegalCrmView })));
 
 class ErrorBoundary extends Component<{ children: ReactNode; label?: string; fullScreen?: boolean }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
@@ -44,8 +45,9 @@ class ErrorBoundary extends Component<{ children: ReactNode; label?: string; ful
   }
 }
 
-function parseHashRoute(hash: string): { view: 'tasks' } | { view: 'chat'; botId: string } | null {
+function parseHashRoute(hash: string): { view: 'tasks' } | { view: 'crm' } | { view: 'chat'; botId: string } | null {
   if (hash === '#/attention' || hash === '#/tasks') return { view: 'tasks' };
+  if (hash === '#/crm') return { view: 'crm' };
   if (hash.startsWith('#/bot/')) {
     try {
       const id = decodeURIComponent(hash.slice('#/bot/'.length)).trim();
@@ -77,8 +79,8 @@ function Shell() {
     const applyHash = () => {
       const parsed = parseHashRoute(window.location.hash);
       if (!parsed) return;
-      if (parsed.view === 'tasks') {
-        useConfigUI.getState().setView('tasks');
+      if (parsed.view === 'tasks' || parsed.view === 'crm') {
+        useConfigUI.getState().setView(parsed.view);
       } else {
         useConfigUI.getState().setView('chat');
         const cur = useStore.getState();
@@ -131,7 +133,14 @@ function Shell() {
 
   // Keep lightweight URL hash synced with selected view/bot
   useEffect(() => {
-    const nextHash = view === 'tasks' ? '#/attention' : selectedBotId ? `#/bot/${encodeURIComponent(selectedBotId)}` : '';
+    const nextHash =
+      view === 'tasks'
+        ? '#/attention'
+        : view === 'crm'
+          ? '#/crm'
+          : selectedBotId
+            ? `#/bot/${encodeURIComponent(selectedBotId)}`
+            : '';
     if (nextHash && window.location.hash !== nextHash) {
       window.history.replaceState(null, '', nextHash);
     }
@@ -170,10 +179,14 @@ function Shell() {
       {mobileSidebarOpen && (
         <div className="mobile-scrim mobile-scrim--sidebar" aria-hidden onClick={() => useStore.getState().set({ mobileSidebarOpen: false })} />
       )}
-      <ErrorBoundary label={view === 'tasks' ? 'Attention & Tasks' : 'Chat'}>
+      <ErrorBoundary label={view === 'tasks' ? 'Attention & Tasks' : view === 'crm' ? 'Legal CRM' : 'Chat'}>
         {view === 'tasks' ? (
           <Suspense fallback={<main className="main"><div className="cfg-empty">Loading…</div></main>}>
             <TasksView />
+          </Suspense>
+        ) : view === 'crm' ? (
+          <Suspense fallback={<main className="main"><div className="cfg-empty">Loading…</div></main>}>
+            <LegalCrmView />
           </Suspense>
         ) : <ChatView />}
       </ErrorBoundary>

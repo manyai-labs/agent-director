@@ -6,6 +6,7 @@ import { legalApi } from '../../../lib/legalApi';
 import { useStore } from '../../../store';
 import { ToolkitLogo } from '../../ToolkitLogo';
 import { ConfirmButton } from '../ui';
+import { ExternalCrmPresetCard } from './ExternalCrmPresetCard';
 import { PageHead } from './PageHead';
 
 export function AppsSection() {
@@ -430,6 +431,15 @@ export function AppsSection() {
           </div>
         </div>
         <div className="cfg-card p-4 space-y-3">
+          <ExternalCrmPresetCard
+            disabled={mcpBusy !== null}
+            onInstalled={(msg) => {
+              setError(null);
+              setNotice(msg);
+              load();
+            }}
+            onError={(msg) => setError(msg)}
+          />
           <div className="text-xs text-[var(--wb-ink-subtle)]">
             Connect any Streamable HTTP MCP server or owner-local Stdio MCP binary (no Composio key required). External MCP calls are SSRF-guarded, taint-3 fenced, and approval-gated via PolicyBroker.
           </div>

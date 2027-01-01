@@ -56,6 +56,7 @@ import {
   type CitationAuditInput,
   type PreFilingValidationResult,
 } from './validator.js';
+import { LEGAL_CRM_TOOLS } from './crm-tools.js';
 
 export interface LegalToolDef {
   name: string;
@@ -1523,4 +1524,5 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
       }
     },
   },
+  ...LEGAL_CRM_TOOLS,
 ];

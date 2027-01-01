@@ -1328,6 +1328,9 @@ routines:
     await appSet.locator('.app-settings__nav').getByRole('button', { name: 'Connected apps' }).click();
     await appSet.getByText(/Add CanLaw MCP|CanLaw/i).first().waitFor({ timeout: 5000 });
     await appSet.getByText(/Add Graphiti Legal Graph|Graphiti Legal Graph/i).first().waitFor({ timeout: 5000 });
+    await appSet.locator('[data-testid="crm-external-presets"]').waitFor({ timeout: 5000 });
+    await appSet.getByRole('button', { name: /\+ Add Relaticle BD CRM/i }).waitFor({ timeout: 3000 });
+    await appSet.getByRole('button', { name: /\+ Add Twenty BD CRM/i }).waitFor({ timeout: 3000 });
     await appSet.locator('.app-settings__nav').getByRole('button', { name: 'Model Providers' }).click();
     await appSet.getByLabel(/ZDR Verified/i).first().waitFor({ timeout: 5000 });
     await appSet.getByLabel(/Disable Prompt Cache/i).first().waitFor({ timeout: 5000 });
@@ -1338,6 +1341,90 @@ routines:
     await page.getByLabel('Active legal matter').selectOption('');
     await page.locator('.details').getByRole('tab', { name: 'Legal' }).waitFor({ state: 'detached', timeout: 5000 });
     assert.equal(await page.locator('main.chat').getByText('Strict Local').count(), 0, 'MatterBanner must hide when active matter is cleared in Lawyer mode');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 14. PHASE 7: NATIVE LEGAL CRM (#/crm), 2-STAGE CONFLICTS, ENCRYPTED KYC & MOBILE 390x844
+  // ---------------------------------------------------------------------------
+  await test('Legal CRM (#/crm): Org + Contact + 2-stage conflict check, Convert to Matter, encrypted KYC upload, recheck sweep & mobile 390x844', async () => {
+    await page.locator('[data-testid="sidebar-crm-btn"]').click();
+    const crmView = page.locator('[data-testid="legal-crm-view"]');
+    await crmView.waitFor({ timeout: 5000 });
+    assert.equal(await page.evaluate(() => window.location.hash), '#/crm');
+
+    // Contacts & Orgs tab
+    await crmView.locator('[data-testid="crm-tab-contacts"]').click();
+    const orgForm = crmView.locator('[data-testid="crm-create-org-form"]');
+    await orgForm.getByLabel('Organization name').fill('Northstar Holdings Inc.');
+    const orgRespP = page.waitForResponse((r) => r.url().endsWith('/api/legal/crm/organizations') && r.request().method() === 'POST');
+    await orgForm.getByRole('button', { name: /Add Org/i }).click();
+    assert.equal((await orgRespP).status(), 201);
+
+    const contactForm = crmView.locator('[data-testid="crm-create-contact-form"]');
+    await contactForm.getByLabel('Contact full name').fill('Claire Dubois');
+    await contactForm.getByLabel('Contact email').fill('claire.dubois@example.test');
+    await contactForm.getByLabel('Preferred language').selectOption('fr');
+    const ctRespP = page.waitForResponse((r) => r.url().endsWith('/api/legal/crm/contacts') && r.request().method() === 'POST');
+    await contactForm.getByRole('button', { name: /Save Contact/i }).click();
+    assert.equal((await ctRespP).status(), 201);
+    await crmView.getByText('Claire Dubois').waitFor({ timeout: 3000 });
+    await crmView.getByText('VERIFIED').first().waitFor({ timeout: 3000 });
+
+    // Intake Pipeline tab -> Stage 1 lead -> Conflict Check -> unlocks Stage 2 -> Convert to Matter
+    await crmView.locator('[data-testid="crm-tab-pipeline"]').click();
+    const leadForm = crmView.locator('[data-testid="crm-create-lead-form"]');
+    await leadForm.getByLabel('Lead title').fill('Commercial Lease Claim — Northstar');
+    await leadForm.getByLabel('Adverse party names').fill('Apex Landlord Corp.');
+    await leadForm.locator('#crm-incident-date').fill('2025-06-01');
+    const leadRespP = page.waitForResponse((r) => r.url().endsWith('/api/legal/crm/leads') && r.request().method() === 'POST');
+    await leadForm.getByRole('button', { name: /Open Stage 1 Lead/i }).click();
+    assert.equal((await leadRespP).status(), 201);
+
+    const leadCard = crmView.locator('[data-testid="crm-lead-card"]').first();
+    await leadCard.waitFor({ timeout: 5000 });
+    await leadCard.getByText(/Stage 2 confidential notes are locked/i).waitFor({ timeout: 3000 });
+
+    const confRespP = page.waitForResponse((r) => r.url().endsWith('/conflict-check') && r.request().method() === 'POST');
+    await leadCard.locator('[data-testid="crm-run-conflict-btn"]').click();
+    assert.equal((await confRespP).status(), 200);
+    await leadCard.getByText('Conflict Clear').waitFor({ timeout: 3000 });
+
+    const convRespP = page.waitForResponse((r) => r.url().endsWith('/convert') && r.request().method() === 'POST');
+    await leadCard.locator('[data-testid="crm-convert-lead-btn"]').click();
+    assert.equal((await convRespP).status(), 201);
+    await leadCard.getByText(/Converted \(mat_/i).waitFor({ timeout: 5000 });
+
+    // Engagements & KYC tab -> Generate Letter + Mark Verified + Upload Encrypted ID Scan
+    await crmView.locator('[data-testid="crm-tab-engagements"]').click();
+    const engForm = crmView.locator('[data-testid="crm-create-engagement-form"]');
+    await engForm.getByLabel('Scope summary').fill('Commercial lease dispute litigation representation.');
+    const engRespP = page.waitForResponse((r) => r.url().endsWith('/api/legal/crm/engagements') && r.request().method() === 'POST');
+    await engForm.getByRole('button', { name: /Create Letter & KYC/i }).click();
+    assert.equal((await engRespP).status(), 201);
+
+    const kycUploadP = page.waitForResponse((r) => r.url().endsWith('/kyc-artifact') && r.request().method() === 'POST');
+    await crmView.locator('[data-testid="crm-upload-kyc-input"]').first().setInputFiles({
+      name: 'synthetic_id_scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4\nSYNTHETIC_E2E_KYC_SCAN\n%%EOF'),
+    });
+    assert.equal((await kycUploadP).status(), 201);
+    await crmView.getByText(/Vault-Encrypted: synthetic_id_scan\.pdf/i).waitFor({ timeout: 5000 });
+
+    // Agent Rechecks tab -> Sweep Now
+    await crmView.locator('[data-testid="crm-tab-rechecks"]').click();
+    const sweepP = page.waitForResponse((r) => r.url().endsWith('/api/legal/crm/rechecks/sweep') && r.request().method() === 'POST');
+    await crmView.locator('[data-testid="crm-sweep-rechecks-btn"]').click();
+    assert.equal((await sweepP).status(), 200);
+
+    // Mobile 390x844 Legal CRM Responsive Check (zero horizontal overflow)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await crmView.waitFor({ timeout: 3000 });
+    const crmOverflowPx = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    assert.ok(crmOverflowPx <= 4, `Mobile 390x844 Legal CRM must not overflow horizontally, got +${crmOverflowPx}px`);
+    await page.setViewportSize({ width: 1440, height: 900 });
   });
 
   if (pageErrors.length > 0) {

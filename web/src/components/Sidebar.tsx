@@ -1,8 +1,8 @@
-import { memo, useCallback, useMemo, useState } from 'react';
-import { Scale } from 'lucide-react';
-import { useConfigUI } from '../configStore';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Briefcase, Scale } from 'lucide-react';
+import { useConfigUI, useVersion } from '../configStore';
 import { useLegalStore } from '../legalStore';
-import { formatJurisdictionLabel } from '../lib/legalApi';
+import { formatJurisdictionLabel, legalApi } from '../lib/legalApi';
 import { TasksIsland } from './config/TasksWidgets';
 import type { Bot } from '@shared/types';
 import { BotAvatarFor } from '../avatar/BotAvatar';
@@ -69,8 +69,22 @@ export function Sidebar() {
   const bots = useStore((s) => s.bots);
   const live = useStore((s) => s.live);
   const storeSelectedBotId = useStore((s) => s.selectedBotId);
-  const inTasks = useConfigUI((s) => s.view === 'tasks');
-  const selectedBotId = inTasks ? null : storeSelectedBotId; // nothing highlighted while the Tasks view is open
+  const view = useConfigUI((s) => s.view);
+  const crmVersion = useVersion('crm');
+  const selectedBotId = view !== 'chat' ? null : storeSelectedBotId; // nothing highlighted while Tasks or CRM view is open
+  const [crmBadge, setCrmBadge] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    legalApi
+      .getCrmSummary()
+      .then((res) => {
+        if (alive) setCrmBadge((res.uncheckedConflicts ?? 0) + (res.dueRechecks ?? 0));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [crmVersion]);
   const user = useStore((s) => s.user);
   const collapsed = useStore((s) => s.sidebarCollapsed);
   const set = useStore((s) => s.set);
@@ -172,6 +186,31 @@ export function Sidebar() {
       )}
 
       <div className="sidebar__scroll">
+        <div className={collapsed ? 'px-2 pb-1.5 flex justify-center' : 'px-3 pb-1.5'}>
+          <button
+            type="button"
+            data-testid="sidebar-crm-btn"
+            onClick={() => {
+              useConfigUI.getState().setView('crm');
+              set({ mobileSidebarOpen: false });
+            }}
+            aria-current={view === 'crm' ? 'page' : undefined}
+            title="Clients & Intake CRM"
+            className={`w-full flex items-center ${collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5'} rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+              view === 'crm'
+                ? 'border-[var(--wb-accent)] bg-[var(--wb-accent-soft,rgba(99,102,241,0.12))] text-[var(--wb-ink)]'
+                : 'border-[var(--wb-border)] bg-[var(--wb-panel)] text-[var(--wb-ink-muted)] hover:text-[var(--wb-ink)]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <Briefcase size={13} className="shrink-0" />
+              {!collapsed && <span className="truncate">Clients &amp; Intake</span>}
+            </span>
+            {!collapsed && crmBadge > 0 && (
+              <span className="wb-pill wb-pill--warn text-[10px] font-mono shrink-0">{crmBadge}</span>
+            )}
+          </button>
+        </div>
         <TasksIsland />
         {primary && (() => {
           const pRunning = !!live[primary.id]?.isRunning;

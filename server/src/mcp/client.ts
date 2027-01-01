@@ -9,6 +9,15 @@ import {
   GRAPHITI_READ_ONLY_TOOLS,
 } from './graphiti-guard.js';
 import {
+  computeToolsFingerprintSha256,
+  enforceCrmMcpGuard,
+  RELATICLE_BD_PRESET_SLUG,
+  RELATICLE_READ_ONLY_TOOLS,
+  TWENTY_BD_PRESET_SLUG,
+  TWENTY_READ_ONLY_TOOLS,
+} from './crm-mcp-guard.js';
+import { recordAudit } from '../policy/broker.js';
+import {
   decryptSecret,
   encryptSecret,
   maskSecret,
@@ -34,10 +43,15 @@ export {
   clampMcpTimeoutMs,
   closeStdioMcpServer,
   closeStdioMcpServers,
+  computeToolsFingerprintSha256,
   GRAPHITI_DEFAULT_TIMEOUT_MS,
   GRAPHITI_DEFAULT_URL,
   GRAPHITI_PRESET_SLUG,
   GRAPHITI_READ_ONLY_TOOLS,
+  RELATICLE_BD_PRESET_SLUG,
+  RELATICLE_READ_ONLY_TOOLS,
+  TWENTY_BD_PRESET_SLUG,
+  TWENTY_READ_ONLY_TOOLS,
 };
 
 /**
@@ -134,6 +148,7 @@ export interface McpServerRow {
   env_ct?: Buffer | null;
   timeout_ms?: number | null;
   read_only_tools_json?: string | null;
+  tools_fingerprint_sha256?: string | null;
 }
 
 export type ExtendedMcpServerSummary = McpServerSummary & {
@@ -143,6 +158,7 @@ export type ExtendedMcpServerSummary = McpServerSummary & {
   hasEnvVars: boolean;
   timeoutMs: number;
   readOnlyTools: string[];
+  toolsFingerprintSha256?: string | null;
 };
 
 export function slugifyMcpServer(raw: string): string {
@@ -313,6 +329,7 @@ export function toMcpServerSummary(row: McpServerRow): ExtendedMcpServerSummary 
       };
     }),
     toolsCachedAt: row.tools_cached_at ?? null,
+    toolsFingerprintSha256: row.tools_fingerprint_sha256 ?? null,
     lastError: row.last_error ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -393,8 +410,13 @@ function parseJsonRpcResponse(text: string, contentType: string, expectedId: num
   return parsed;
 }
 
-function allowGraphitiPresetLoopback(slug: string | null | undefined, url: string | null | undefined): boolean {
-  return Boolean(env.localOnly && slug === GRAPHITI_PRESET_SLUG && url && isLoopbackUrl(url));
+function allowPresetLoopback(slug: string | null | undefined, url: string | null | undefined): boolean {
+  return Boolean(
+    env.localOnly &&
+      (slug === GRAPHITI_PRESET_SLUG || slug === RELATICLE_BD_PRESET_SLUG) &&
+      url &&
+      isLoopbackUrl(url),
+  );
 }
 
 async function rpcPost(
@@ -543,7 +565,7 @@ export async function callRemoteMcpTool(
     );
   }
 
-  const allowLocal = allowGraphitiPresetLoopback(row.slug, row.url);
+  const allowLocal = allowPresetLoopback(row.slug, row.url);
   await validateExternalUrl(row.url, allowLocal ? { allowLocal: true } : undefined);
   const authHeaders = decryptServerAuthHeader(row);
   const sessionId = await initializeMcpSession(row.url, authHeaders, timeoutMs, allowLocal);
@@ -639,7 +661,7 @@ export async function createMcpServer(
     cleanUrl = cleanUrl || `stdio://${slug}`;
   } else {
     if (!cleanUrl) throw new Error('MCP server URL is required for HTTP transport.');
-    await validateExternalUrl(cleanUrl, allowGraphitiPresetLoopback(slug, cleanUrl) ? { allowLocal: true } : undefined);
+    await validateExternalUrl(cleanUrl, allowPresetLoopback(slug, cleanUrl) ? { allowLocal: true } : undefined);
   }
 
   const id = newId('mcp');
@@ -798,7 +820,7 @@ export async function updateMcpServer(
   } else {
     if (patch.url !== undefined || curTransport !== 'http') {
       if (!nextUrl) throw new Error('MCP server URL is required for HTTP transport.');
-      await validateExternalUrl(nextUrl, allowGraphitiPresetLoopback(cur.slug, nextUrl) ? { allowLocal: true } : undefined);
+      await validateExternalUrl(nextUrl, allowPresetLoopback(cur.slug, nextUrl) ? { allowLocal: true } : undefined);
     }
     if (curTransport === 'stdio') {
       nextCommand = null;
@@ -920,12 +942,40 @@ export async function refreshMcpServerTools(
       }));
     } else {
       const authHeaders = decryptServerAuthHeader(row);
-      tools = await fetchRemoteMcpTools(row.url, authHeaders, timeoutMs, allowGraphitiPresetLoopback(row.slug, row.url));
+      tools = await fetchRemoteMcpTools(row.url, authHeaders, timeoutMs, allowPresetLoopback(row.slug, row.url));
     }
     const ts = now();
-    db.prepare(
-      "UPDATE mcp_servers SET tools_cache_json=?, tools_cached_at=?, last_error=NULL, status=CASE WHEN status='error' THEN 'active' ELSE status END, updated_at=? WHERE id=?",
-    ).run(JSON.stringify(tools), ts, ts, row.id);
+    const nextFingerprint = computeToolsFingerprintSha256(tools);
+    const cols = getMcpTableColumns();
+    const hasFingerprintCol = cols.has('tools_fingerprint_sha256');
+    if (
+      hasFingerprintCol &&
+      row.tools_fingerprint_sha256 &&
+      row.tools_fingerprint_sha256 !== nextFingerprint
+    ) {
+      recordAudit({
+        userId,
+        actor: 'policy',
+        action: 'mcp_server:tool_fingerprint_changed',
+        detail: {
+          serverId: row.id,
+          slug: row.slug,
+          name: row.name,
+          previousFingerprint: row.tools_fingerprint_sha256,
+          nextFingerprint,
+          toolCount: tools.length,
+        },
+      });
+    }
+    if (hasFingerprintCol) {
+      db.prepare(
+        "UPDATE mcp_servers SET tools_cache_json=?, tools_cached_at=?, tools_fingerprint_sha256=?, last_error=NULL, status=CASE WHEN status='error' THEN 'active' ELSE status END, updated_at=? WHERE id=?",
+      ).run(JSON.stringify(tools), ts, nextFingerprint, ts, row.id);
+    } else {
+      db.prepare(
+        "UPDATE mcp_servers SET tools_cache_json=?, tools_cached_at=?, last_error=NULL, status=CASE WHEN status='error' THEN 'active' ELSE status END, updated_at=? WHERE id=?",
+      ).run(JSON.stringify(tools), ts, ts, row.id);
+    }
     return { ok: true, latencyMs: Date.now() - t0, tools };
   } catch (err: any) {
     const msg = String(err?.message ?? err).slice(0, 400);
@@ -1101,6 +1151,104 @@ export async function installGraphitiLegalPreset(
   return { server, created, testResult };
 }
 
+/**
+ * 1-click External Business-Development CRM MCP Preset (Stage 2 Optional Bridge).
+ * - `relaticle` (#1): Self-hosted or cloud Relaticle Streamable HTTP MCP (irrevocable AGPLv3 §7 MCP exception).
+ * - `twenty` (#2): Twenty CRM MCP (strictly for non-privileged `standard_cloud` marketing/BD leads).
+ * Hard server-side containment (`enforceCrmMcpGuard`) blocks privileged, R. 30.1, Crown disclosure,
+ * publication-ban, and By-Law 7.1 KYC payloads from leaving Chief of Staff.
+ */
+export async function installExternalCrmPreset(
+  userId: string,
+  opts: {
+    preset: 'relaticle' | 'twenty';
+    url: string;
+    authMode?: 'none' | 'bearer' | 'api_key' | 'header';
+    authHeaderName?: string;
+    secret?: string;
+    timeoutMs?: number;
+    botIds?: string[];
+  },
+): Promise<{
+  server: ExtendedMcpServerSummary;
+  created: boolean;
+  testResult: { ok: boolean; latencyMs: number; toolCount: number; error?: string };
+}> {
+  const url = opts.url.trim();
+  if (!url) throw new Error('External CRM MCP URL is required.');
+  const isRelaticle = opts.preset === 'relaticle';
+  const slug = isRelaticle ? RELATICLE_BD_PRESET_SLUG : TWENTY_BD_PRESET_SLUG;
+  const name = isRelaticle
+    ? 'Relaticle BD CRM (Pre-Retention Only)'
+    : 'Twenty BD CRM (Standard Cloud Only)';
+  const readOnlyTools = isRelaticle ? [...RELATICLE_READ_ONLY_TOOLS] : [...TWENTY_READ_ONLY_TOOLS];
+  const timeoutMs = clampMcpTimeoutMs(opts.timeoutMs ?? 25_000);
+  const authMode = opts.authMode ?? (opts.secret?.trim() ? 'bearer' : 'none');
+
+  const existing = getMcpServerRow(userId, slug);
+  let server: ExtendedMcpServerSummary;
+  let created = false;
+  let testResult: { ok: boolean; latencyMs: number; toolCount: number; error?: string };
+
+  if (existing) {
+    const updated = await updateMcpServer(userId, existing.id, {
+      name,
+      transport: 'http',
+      url,
+      authMode,
+      ...(opts.authHeaderName ? { authHeaderName: opts.authHeaderName } : {}),
+      ...(opts.secret !== undefined ? { secret: opts.secret } : {}),
+      timeoutMs,
+      readOnlyTools,
+      status: 'active',
+    });
+    if (!updated) throw new Error(`Failed to update ${name}.`);
+    const refreshed = await refreshMcpServerTools(userId, existing.id);
+    server = toMcpServerSummary(db.prepare('SELECT * FROM mcp_servers WHERE id=?').get(existing.id) as McpServerRow);
+    testResult = {
+      ok: refreshed.ok,
+      latencyMs: refreshed.latencyMs,
+      toolCount: refreshed.tools.length,
+      ...(refreshed.error ? { error: refreshed.error } : {}),
+    };
+  } else {
+    const t0 = Date.now();
+    server = await createMcpServer(userId, {
+      name,
+      slug,
+      transport: 'http',
+      url,
+      authMode,
+      ...(opts.authHeaderName ? { authHeaderName: opts.authHeaderName } : {}),
+      ...(opts.secret ? { secret: opts.secret } : {}),
+      timeoutMs,
+      readOnlyTools,
+    });
+    created = true;
+    testResult = {
+      ok: !server.lastError && server.toolCount > 0,
+      latencyMs: Date.now() - t0,
+      toolCount: server.toolCount,
+      ...(server.lastError ? { error: server.lastError } : {}),
+    };
+  }
+
+  if (Array.isArray(opts.botIds) && opts.botIds.length > 0) {
+    for (const botId of opts.botIds) {
+      const ownedBot = db
+        .prepare('SELECT id FROM bots WHERE id=? AND user_id=?')
+        .get(botId, userId) as { id: string } | undefined;
+      if (!ownedBot) continue;
+      const currentIds = getBotMcpServerIds(ownedBot.id);
+      if (!currentIds.includes(server.id)) {
+        setBotMcpServerIds(userId, ownedBot.id, [...currentIds, server.id]);
+      }
+    }
+  }
+
+  return { server, created, testResult };
+}
+
 export function getBotMcpServerIds(botId: string): string[] {
   return (
     db
@@ -1218,8 +1366,24 @@ export async function runExternalMcpTool(
       ok: false,
     };
   }
+  const crmWall = enforceCrmMcpGuard({
+    server,
+    toolName: match.name,
+    args: wall.args,
+    matterId: ctx?.matterId ?? null,
+    userId,
+    botId,
+    runId: ctx?.runId ?? null,
+  });
+  if (!crmWall.ok) {
+    return {
+      output: crmWall.error,
+      summary: `${server.name}: blocked by legal CRM ethical wall`,
+      ok: false,
+    };
+  }
   try {
-    const res = await callRemoteMcpTool(server, match.name, wall.args);
+    const res = await callRemoteMcpTool(server, match.name, crmWall.args);
     return {
       output: res.output,
       summary: res.ok ? `${server.name}: ${match.name}` : `${server.name}: failed`,

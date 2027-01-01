@@ -589,97 +589,315 @@ export interface ConflictMatch {
   matchedMatterTitle: string;
   matchedPartyName: string;
   matchedPartyRole: string;
+  matchSource?: 'matter_party' | 'crm_lead' | 'crm_declined_lead' | 'crm_org_affiliate';
+  blindRedacted?: boolean;
   severity: 'conflict_detected' | 'potential_match';
   reason: string;
 }
 
 export interface ConflictCheckResult {
-  status: 'clear' | 'potential_match' | 'conflict_detected';
+  status: 'clear' | 'potential_match' | 'conflict_detected' | 'blind_escalated';
   checkedAt: number;
+  blindHitCount: number;
   matches: ConflictMatch[];
 }
 
+function formsCollide(candForms: string[], existingForms: string[]): boolean {
+  for (const cf of candForms) {
+    for (const ef of existingForms) {
+      if (cf === ef) return true;
+      if (cf.split(' ').length >= 2 && ef.split(' ').length >= 2 && (cf.includes(ef) || ef.includes(cf))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function collectCorporateAffiliateForms(seedForms: string[]): { extraForms: string[]; orgMap: Map<string, string> } {
+  const orgMap = new Map<string, string>();
+  const extraSet = new Set<string>();
+  try {
+    const orgs = db
+      .prepare('SELECT id, name, normalized_name, parent_org_id FROM crm_organizations')
+      .all() as { id: string; name: string; normalized_name: string; parent_org_id: string | null }[];
+    if (orgs.length === 0) return { extraForms: [], orgMap };
+    const byId = new Map(orgs.map((o) => [o.id, o]));
+    const childrenByParent = new Map<string, typeof orgs>();
+    for (const o of orgs) {
+      if (o.parent_org_id) {
+        const arr = childrenByParent.get(o.parent_org_id) ?? [];
+        arr.push(o);
+        childrenByParent.set(o.parent_org_id, arr);
+      }
+    }
+    const matchedIds = new Set<string>();
+    for (const o of orgs) {
+      if (o.normalized_name && formsCollide(seedForms, [o.normalized_name])) {
+        matchedIds.add(o.id);
+      }
+    }
+    // Traverse parent & child corporate affiliates up to 3 hops
+    const frontier = [...matchedIds];
+    for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+      const next: string[] = [];
+      for (const oid of frontier) {
+        const cur = byId.get(oid);
+        if (!cur) continue;
+        if (cur.parent_org_id && !matchedIds.has(cur.parent_org_id)) {
+          matchedIds.add(cur.parent_org_id);
+          next.push(cur.parent_org_id);
+        }
+        for (const ch of childrenByParent.get(oid) ?? []) {
+          if (!matchedIds.has(ch.id)) {
+            matchedIds.add(ch.id);
+            next.push(ch.id);
+          }
+        }
+      }
+      frontier.splice(0, frontier.length, ...next);
+    }
+    for (const oid of matchedIds) {
+      const o = byId.get(oid);
+      if (o && o.normalized_name && !seedForms.includes(o.normalized_name)) {
+        extraSet.add(o.normalized_name);
+        orgMap.set(o.normalized_name, o.name);
+      }
+    }
+  } catch {
+    /* crm_organizations may not exist on legacy pre-011 DBs */
+  }
+  return { extraForms: [...extraSet], orgMap };
+}
+
+/**
+ * Firm-Wide Blind Conflict Check (FLSC Model Code r. 3.4-1 / MacDonald Estate v. Martin).
+ *
+ * Searches across:
+ * 1. ALL firm matters (`matter_parties`), redacting details into a blind collision alert whenever
+ *    the caller has no access or is `screened_out` on the colliding matter (preventing ethical-wall leaks).
+ * 2. ALL CRM leads (`crm_leads` + linked `crm_contacts`), including `declined` prospects permanently
+ *    retained in the firm-wide conflict index.
+ * 3. Corporate parent/subsidiary affiliate trees (`crm_organizations.parent_org_id`, up to 3 hops).
+ */
 export function checkMatterConflicts(
   userId: string,
   input: {
     matterId?: string;
+    excludeLeadId?: string;
     candidateParties: { role: string; fullName: string; aliases?: string[] }[];
   },
 ): ConflictCheckResult {
   const ts = now();
   const existingRows = db
     .prepare(
-      `SELECT mp.*, m.matter_number, m.title AS matter_title, m.status AS matter_status
+      `SELECT mp.*, m.user_id AS matter_owner_id, m.matter_number, m.title AS matter_title, m.status AS matter_status
        FROM matter_parties mp
        JOIN matters m ON m.id = mp.matter_id
-       WHERE m.user_id = ? AND (? IS NULL OR m.id <> ?)`,
+       WHERE (? IS NULL OR m.id <> ?)`,
     )
-    .all(userId, input.matterId ?? null, input.matterId ?? null) as any[];
+    .all(input.matterId ?? null, input.matterId ?? null) as any[];
+
+  const leadRows = (() => {
+    try {
+      return db
+        .prepare(
+          `SELECT l.id, l.user_id, l.title, l.stage, l.adverse_parties_json, l.converted_matter_id,
+                  c.full_name AS contact_name, c.normalized_name AS contact_norm, c.aliases_json AS contact_aliases
+           FROM crm_leads l
+           LEFT JOIN crm_contacts c ON c.id = l.contact_id
+           WHERE (? IS NULL OR l.id <> ?)`,
+        )
+        .all(input.excludeLeadId ?? null, input.excludeLeadId ?? null) as any[];
+    } catch {
+      return [];
+    }
+  })();
 
   const matches: ConflictMatch[] = [];
+  let blindHitCount = 0;
 
   for (const cand of input.candidateParties) {
-    const candForms = [cand.fullName, ...(cand.aliases ?? [])]
+    const baseForms = [cand.fullName, ...(cand.aliases ?? [])]
       .map(normalizePartyName)
       .filter((s) => s.length >= 2);
-    if (!candForms.length) continue;
+    if (!baseForms.length) continue;
 
+    const { extraForms, orgMap } = collectCorporateAffiliateForms(baseForms);
+    const allCandForms = [...baseForms, ...extraForms];
+
+    // 1. Check ALL firm matters (with blind ethical-wall redaction when caller lacks access / is screened_out)
     for (const row of existingRows) {
       let rowAliases: string[] = [];
       try {
         const p = JSON.parse(row.aliases_json ?? '[]');
         if (Array.isArray(p)) rowAliases = p.map(String);
-      } catch { /* empty */ }
-      const existingForms = [String(row.normalized_name ?? ''), ...rowAliases.map(normalizePartyName)].filter((s) => s.length >= 2);
-
-      let matched = false;
-      for (const cf of candForms) {
-        for (const ef of existingForms) {
-          if (cf === ef) {
-            matched = true;
-            break;
-          }
-          // Multi-word substring check (e.g. "acme holdings" vs "acme holdings ontario")
-          if (cf.split(' ').length >= 2 && ef.split(' ').length >= 2 && (cf.includes(ef) || ef.includes(cf))) {
-            matched = true;
-            break;
-          }
-        }
-        if (matched) break;
+      } catch {
+        /* empty */
       }
+      const existingForms = [String(row.normalized_name ?? ''), ...rowAliases.map(normalizePartyName)].filter(
+        (s) => s.length >= 2,
+      );
 
-      if (matched) {
-        const adverse = isAdversePair(cand.role, String(row.role));
+      if (!formsCollide(allCandForms, existingForms)) continue;
+
+      const matchedMatterId = String(row.matter_id);
+      const callerRole = resolveMatterRole(userId, matchedMatterId);
+      const canSeeMatter = callerRole !== null;
+      const viaAffiliate = !formsCollide(baseForms, existingForms);
+      const affiliateLabel = viaAffiliate
+        ? [...orgMap.entries()].find(([norm]) => formsCollide([norm], existingForms))?.[1] ?? 'Corporate Affiliate'
+        : null;
+
+      if (!canSeeMatter) {
+        blindHitCount++;
         matches.push({
           candidateName: cand.fullName,
           candidateRole: cand.role,
-          matchedMatterId: String(row.matter_id),
-          matchedMatterNumber: String(row.matter_number ?? ''),
-          matchedMatterTitle: String(row.matter_title ?? ''),
-          matchedPartyName: String(row.full_name),
-          matchedPartyRole: String(row.role),
-          severity: adverse ? 'conflict_detected' : 'potential_match',
-          reason: adverse
-            ? `Adverse party collision with existing matter ${row.matter_number || row.matter_id} (${row.role}). Review ethical wall / MacDonald Estate obligations before proceeding.`
-            : `Same party appears in existing matter ${row.matter_number || row.matter_id} (${row.role}).`,
+          matchedMatterId: 'REDACTED',
+          matchedMatterNumber: 'RESTRICTED',
+          matchedMatterTitle: 'Restricted Firm Matter (Ethical Wall)',
+          matchedPartyName: 'REDACTED',
+          matchedPartyRole: 'restricted',
+          matchSource: viaAffiliate ? 'crm_org_affiliate' : 'matter_party',
+          blindRedacted: true,
+          severity: 'conflict_detected',
+          reason:
+            'Blind firm-wide conflict hit on a restricted/screened firm matter. Do NOT gather further confidential facts; escalate immediately to the firm Conflict Officer under MacDonald Estate v. Martin.',
         });
+        recordLegalAudit({
+          userId,
+          matterId: input.matterId ?? null,
+          actor: 'policy',
+          action: 'legal:blind_conflict_hit',
+          detail: {
+            candidateRole: cand.role,
+            collidingMatterId: matchedMatterId,
+            viaAffiliate,
+          },
+        });
+        continue;
+      }
+
+      const adverse = isAdversePair(cand.role, String(row.role));
+      matches.push({
+        candidateName: cand.fullName,
+        candidateRole: cand.role,
+        matchedMatterId,
+        matchedMatterNumber: String(row.matter_number ?? ''),
+        matchedMatterTitle: String(row.matter_title ?? ''),
+        matchedPartyName: String(row.full_name),
+        matchedPartyRole: String(row.role),
+        matchSource: viaAffiliate ? 'crm_org_affiliate' : 'matter_party',
+        blindRedacted: false,
+        severity: adverse ? 'conflict_detected' : 'potential_match',
+        reason: adverse
+          ? `Adverse party collision${affiliateLabel ? ` via corporate affiliate (${affiliateLabel})` : ''} with existing matter ${row.matter_number || matchedMatterId} (${row.role}). Review ethical wall / MacDonald Estate obligations before proceeding.`
+          : `Same party${affiliateLabel ? ` (via corporate affiliate ${affiliateLabel})` : ''} appears in existing matter ${row.matter_number || matchedMatterId} (${row.role}).`,
+      });
+    }
+
+    // 2. Check ALL CRM leads (including DECLINED prospects permanently indexed for conflicts)
+    for (const lr of leadRows) {
+      if (input.matterId && lr.converted_matter_id === input.matterId) continue;
+      const isDeclined = lr.stage === 'declined' || lr.stage === 'closed_lost';
+      const leadEntries: { name: string; role: string; norm: string[] }[] = [];
+
+      if (lr.contact_name) {
+        let cAliases: string[] = [];
+        try {
+          const p = JSON.parse(lr.contact_aliases ?? '[]');
+          if (Array.isArray(p)) cAliases = p.map(String);
+        } catch {
+          /* ignore */
+        }
+        leadEntries.push({
+          name: String(lr.contact_name),
+          role: 'client',
+          norm: [String(lr.contact_norm || normalizePartyName(String(lr.contact_name))), ...cAliases.map(normalizePartyName)].filter(
+            (s) => s.length >= 2,
+          ),
+        });
+      }
+
+      try {
+        const adv = JSON.parse(lr.adverse_parties_json ?? '[]');
+        if (Array.isArray(adv)) {
+          for (const a of adv) {
+            const fullName = typeof a === 'string' ? a : String(a?.fullName ?? a?.name ?? '');
+            const role = typeof a === 'string' ? 'opposing_party' : String(a?.role ?? 'opposing_party');
+            const norm = normalizePartyName(fullName);
+            if (norm.length >= 2) leadEntries.push({ name: fullName, role, norm: [norm] });
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+
+      const callerOwnsLead = String(lr.user_id) === userId;
+      for (const entry of leadEntries) {
+        if (!formsCollide(allCandForms, entry.norm)) continue;
+        if (!callerOwnsLead) {
+          blindHitCount++;
+          matches.push({
+            candidateName: cand.fullName,
+            candidateRole: cand.role,
+            matchedMatterId: 'REDACTED',
+            matchedMatterNumber: isDeclined ? 'DECLINED-LEAD' : 'FIRM-LEAD',
+            matchedMatterTitle: isDeclined
+              ? 'Restricted Declined Firm Inquiry (Conflict Index)'
+              : 'Restricted Firm Inquiry (Ethical Wall)',
+            matchedPartyName: 'REDACTED',
+            matchedPartyRole: 'restricted',
+            matchSource: isDeclined ? 'crm_declined_lead' : 'crm_lead',
+            blindRedacted: true,
+            severity: 'conflict_detected',
+            reason: `Blind firm-wide conflict hit against ${isDeclined ? 'a declined prospect inquiry' : 'another lawyer’s active inquiry'}. Escalate to the Conflict Officer before receiving confidential information.`,
+          });
+          recordLegalAudit({
+            userId,
+            matterId: input.matterId ?? null,
+            actor: 'policy',
+            action: 'legal:blind_conflict_hit',
+            detail: { collidingLeadId: String(lr.id), isDeclined },
+          });
+        } else {
+          const adverse = isAdversePair(cand.role, entry.role);
+          matches.push({
+            candidateName: cand.fullName,
+            candidateRole: cand.role,
+            matchedMatterId: String(lr.id),
+            matchedMatterNumber: isDeclined ? 'DECLINED-INQUIRY' : 'CRM-LEAD',
+            matchedMatterTitle: String(lr.title ?? 'CRM Inquiry'),
+            matchedPartyName: entry.name,
+            matchedPartyRole: entry.role,
+            matchSource: isDeclined ? 'crm_declined_lead' : 'crm_lead',
+            blindRedacted: false,
+            severity: adverse || isDeclined ? 'conflict_detected' : 'potential_match',
+            reason: isDeclined
+              ? `Collision with previously declined inquiry "${lr.title}" (${entry.role}). Verify whether confidential prospective-client information creates a MacDonald Estate disqualification.`
+              : `Collision with active CRM inquiry "${lr.title}" (${entry.role}).`,
+          });
+        }
       }
     }
   }
 
-  const status: ConflictCheckResult['status'] = matches.some((m) => m.severity === 'conflict_detected')
-    ? 'conflict_detected'
-    : matches.length > 0
-      ? 'potential_match'
-      : 'clear';
+  const status: ConflictCheckResult['status'] =
+    blindHitCount > 0
+      ? 'blind_escalated'
+      : matches.some((m) => m.severity === 'conflict_detected')
+        ? 'conflict_detected'
+        : matches.length > 0
+          ? 'potential_match'
+          : 'clear';
 
-  if (input.matterId) {
-    db.prepare('UPDATE matters SET conflict_status=?, conflict_checked_at=?, updated_at=? WHERE id=? AND user_id=?').run(
+  if (input.matterId && hasMatterPermission(userId, input.matterId, 'write_evidence')) {
+    db.prepare('UPDATE matters SET conflict_status=?, conflict_checked_at=?, updated_at=? WHERE id=?').run(
       status,
       ts,
       ts,
       input.matterId,
-      userId,
     );
   }
 
@@ -690,13 +908,14 @@ export function checkMatterConflicts(
     action: 'legal:conflict_check',
     detail: {
       status,
+      blindHitCount,
       candidateCount: input.candidateParties.length,
       matchCount: matches.length,
-      matchedMatterIds: [...new Set(matches.map((m) => m.matchedMatterId))],
+      matchedMatterIds: [...new Set(matches.filter((m) => !m.blindRedacted).map((m) => m.matchedMatterId))],
     },
   });
 
-  return { status, checkedAt: ts, matches };
+  return { status, checkedAt: ts, blindHitCount, matches };
 }
 
 // ---------- Append-Only Chain-of-Custody Evidence Storage (0444 + SHA-256) ----------

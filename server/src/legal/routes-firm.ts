@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AuthVars } from '../lib/auth.js';
 import {
+  ByLaw71KycRequiredError,
   computeTrustReconciliation,
   exportMatterInvoiceDocx,
   exportMatterInvoicePdf,
@@ -41,6 +42,7 @@ const trustEntrySchema = z.object({
   payeeOrPayor: z.string().trim().max(120).optional(),
   description: z.string().trim().min(1).max(300),
   entryDate: z.string().trim().max(16).optional(),
+  isFinancialTransaction: z.boolean().optional(),
 });
 
 firmRoutes.get('/matters/:id/trust-ledger', (c) => {
@@ -71,9 +73,10 @@ firmRoutes.post('/matters/:id/trust-ledger', async (c) => {
       payeeOrPayor: body.payeeOrPayor,
       description: body.description,
       entryDate: body.entryDate,
+      isFinancialTransaction: body.isFinancialTransaction,
     });
     const ledger = getMatterTrustLedger(user.id, matterId);
-    return c.json({ ok: true, entry, ledger }, 201);
+    return c.json({ ok: true, entry, ledger, kycWarning: entry.kycWarning ?? null }, 201);
   } catch (err: any) {
     if (err instanceof TrustOverdraftError) {
       return c.json(
@@ -85,6 +88,9 @@ firmRoutes.post('/matters/:id/trust-ledger', async (c) => {
         },
         422,
       );
+    }
+    if (err instanceof ByLaw71KycRequiredError) {
+      return c.json({ ok: false, code: err.code, error: err.message }, 422);
     }
     return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
   }

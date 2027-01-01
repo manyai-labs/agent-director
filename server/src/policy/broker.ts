@@ -76,6 +76,8 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'legal_quote_check',
   'build_rule4061_schedules',
   'screen_hostile_evidence',
+  'crm_search_contacts_leads',
+  'crm_run_blind_conflict_check',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
@@ -84,6 +86,11 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'assemble_court_document',
   'bundle_motion_record',
   'record_time_entry',
+  'crm_upsert_contact_or_lead',
+  'crm_schedule_recheck',
+  'crm_log_touchpoint',
+  'crm_draft_client_update',
+  'crm_prepare_legal_letter',
   'send_to_bot',
   'post_to_group',
   'delegate_task',
@@ -342,7 +349,7 @@ export interface BrokerDecision {
 function categoryForTool(toolKey: string): ApprovalCategory {
   const lower = toolKey.toLowerCase();
   if (lower.startsWith('mcp__')) return 'mcp';
-  if (lower === 'assemble_court_document') return 'draft';
+  if (lower === 'assemble_court_document' || lower === 'crm_draft_client_update' || lower === 'crm_prepare_legal_letter') return 'draft';
   if (lower === 'sandbox_exec' || lower === 'save_file' || lower === 'record_time_entry') return 'shell';
   if (lower.startsWith('browser_')) return 'browser';
   if (
@@ -466,6 +473,11 @@ export function evaluatePolicy(opts: {
       save_file: 'save a file to its workspace',
       assemble_court_document: 'assemble a court document draft and run pre-filing validation',
       record_time_entry: 'record a time entry on the active legal matter',
+      crm_upsert_contact_or_lead: 'create or update a Legal CRM contact or Conflict-First lead',
+      crm_schedule_recheck: 'schedule a future Legal CRM follow-up recheck',
+      crm_log_touchpoint: 'log an internal Legal CRM touchpoint',
+      crm_draft_client_update: 'publish a lawyer-approved plain-English status update to the Client Portal',
+      crm_prepare_legal_letter: 'prepare an Engagement, Non-Engagement, or Closing legal letter',
       send_to_bot: 'message another teammate bot',
       post_to_group: 'post a message to a group chat',
       delegate_task: 'delegate a structured task to another teammate bot',
@@ -483,14 +495,16 @@ export function evaluatePolicy(opts: {
       browser_screenshot: 'capture a browser/desktop screenshot',
       memory_save: 'save a new long-term memory',
     };
+    const draft = resolved.mode === 'ask' ? inspectDraftCard(lower, opts.args) : null;
     return {
       decision: resolved.mode,
       key: lower,
-      category: categoryForTool(lower),
+      category: draft ? 'draft' : categoryForTool(lower),
       title: titleMap[lower] ?? lower,
       asks: resolved.mode === 'ask' ? [lower] : [],
       taintEscalated: resolved.taintEscalated,
       reason: resolved.taintEscalated ? 'Escalated to approval because this run read untrusted external data.' : undefined,
+      ...(draft ? { draft } : {}),
     };
   }
 
@@ -642,6 +656,38 @@ export const DRAFT_ALLOWLIST: ReadonlyMap<string, DraftSpec> = new Map([
       subjectKeys: ['owner'],
       bodyKeys: ['body', 'comment'],
       allowedDisplayedKeys: new Set(['owner', 'repo', 'issue_number', 'body', 'comment']),
+    },
+  ],
+  [
+    'CRM_DRAFT_CLIENT_UPDATE',
+    {
+      channel: 'message',
+      toKeys: ['to'],
+      subjectKeys: ['subject'],
+      bodyKeys: ['body'],
+      allowedDisplayedKeys: new Set(['to', 'subject', 'body', 'matter_id', 'contact_id', 'lead_id']),
+    },
+  ],
+  [
+    'CRM_PREPARE_LEGAL_LETTER',
+    {
+      channel: 'message',
+      toKeys: ['to'],
+      subjectKeys: ['subject'],
+      bodyKeys: ['body'],
+      allowedDisplayedKeys: new Set([
+        'to',
+        'subject',
+        'body',
+        'letter_type',
+        'retainer_structure',
+        'lead_id',
+        'matter_id',
+        'contact_id',
+        'hourly_rate_cad',
+        'retainer_target_cad',
+        'evergreen_floor_cad',
+      ]),
     },
   ],
 ]);

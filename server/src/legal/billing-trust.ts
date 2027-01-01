@@ -116,6 +116,17 @@ export class TrustOverdraftError extends Error {
   }
 }
 
+export class ByLaw71KycRequiredError extends Error {
+  statusCode = 422;
+  code = 'bylaw_7_1_kyc_required';
+  constructor(message?: string) {
+    super(
+      message ||
+        'Blocked by LSO By-Law 7.1 Part III: non-exempt financial trust transactions require verified Client ID and documented Source of Funds before receiving, paying, or transferring funds.',
+    );
+  }
+}
+
 export function cadToCents(amountCad: number): number {
   if (!Number.isFinite(amountCad)) throw new Error('Invalid CAD amount.');
   return Math.round(amountCad * 100);
@@ -226,13 +237,47 @@ export function recordTrustLedgerEntry(opts: {
   payeeOrPayor?: string;
   description: string;
   entryDate?: string;
-}): TrustLedgerEntry {
+  isFinancialTransaction?: boolean;
+}): TrustLedgerEntry & { kycWarning?: string | null } {
   const matter = getMatter(opts.userId, opts.matterId);
   if (!matter) throw new Error('Matter not found.');
   const amountCents = cadToCents(opts.amountCad);
   if (amountCents <= 0) throw new Error('Trust ledger amount must be greater than $0.00.');
   const desc = opts.description.trim().slice(0, 300);
   if (!desc) throw new Error('Trust ledger entry description is required.');
+
+  // Tiered LSO By-Law 7.1 Compliance Gate:
+  // - Non-exempt financial transactions (settlement/closing/3rd-party funds): HARD BLOCK (422) without verified KYC + Source of Funds.
+  // - Standard legal-fee/disbursement retainers (s. 22(3)(b) exempt from Part III verification): warn if basic Identification missing.
+  let kycWarning: string | null = null;
+  let linkedEngagement: any = null;
+  try {
+    linkedEngagement = db
+      .prepare('SELECT * FROM crm_engagements_kyc WHERE matter_id=? ORDER BY updated_at DESC LIMIT 1')
+      .get(matter.id) as any;
+  } catch {
+    linkedEngagement = null;
+  }
+
+  if (opts.isFinancialTransaction) {
+    const hasVerifiedKyc = Boolean(linkedEngagement?.kyc_verified_at);
+    const hasSourceOfFunds = Boolean(String(linkedEngagement?.source_of_funds_note || '').trim());
+    if (!hasVerifiedKyc || !hasSourceOfFunds) {
+      recordLegalAudit({
+        userId: opts.userId,
+        matterId: matter.id,
+        actor: 'policy',
+        action: 'legal:bylaw_7_1_financial_tx_blocked',
+        detail: { hasVerifiedKyc, hasSourceOfFunds, entryType: opts.entryType, amountCents },
+      });
+      throw new ByLaw71KycRequiredError(
+        `Blocked by LSO By-Law 7.1 Part III: non-exempt financial trust transaction requires ${!hasVerifiedKyc ? 'verified Client ID' : ''}${!hasVerifiedKyc && !hasSourceOfFunds ? ' and ' : ''}${!hasSourceOfFunds ? 'documented Source of Funds' : ''} on the matter engagement record.`,
+      );
+    }
+  } else if (linkedEngagement && !linkedEngagement.kyc_identification_complete && !linkedEngagement.kyc_verified_at) {
+    kycWarning =
+      'LSO By-Law 7.1 Notice: Legal-fee retainer is exempt from Part III ID verification (s. 22(3)(b)), but basic Client Identification (address & occupation) is still incomplete on the Engagement record.';
+  }
 
   const id = newId('trs');
   const ts = now();
@@ -263,6 +308,38 @@ export function recordTrustLedgerEntry(opts: {
       entryDate,
       ts,
     );
+
+    // Auto-enqueue evergreen trust retainer replenishment recheck if balance dips below floor
+    const floorCents = Number(linkedEngagement?.evergreen_floor_cents ?? 0);
+    if (opts.entryType !== 'retainer_deposit' && floorCents > 0 && nextBalance < floorCents) {
+      try {
+        const exists = db
+          .prepare(
+            "SELECT 1 FROM crm_recheck_queue WHERE matter_id=? AND recheck_kind='low_trust_retainer' AND status='pending'",
+          )
+          .get(matter.id);
+        if (!exists) {
+          db.prepare(
+            `INSERT INTO crm_recheck_queue(
+               id, user_id, lead_id, matter_id, contact_id, recheck_kind, reason, run_after_ms, status, created_at, updated_at
+             ) VALUES (?,?,?,?,?,'low_trust_retainer',?,?,'pending',?,?)`,
+          ).run(
+            newId('rck'),
+            opts.userId,
+            linkedEngagement?.lead_id ?? null,
+            matter.id,
+            linkedEngagement?.contact_id ?? null,
+            `Trust balance (${fmtCents(nextBalance)}) fell below evergreen floor (${fmtCents(floorCents)}). Draft a By-Law 9 retainer replenishment request.`,
+            ts,
+            ts,
+            ts,
+          );
+        }
+      } catch {
+        /* crm_recheck_queue may not exist on pre-011 test DBs */
+      }
+    }
+
     return db.prepare('SELECT * FROM matter_trust_ledger WHERE id=?').get(id);
   }).immediate();
 
@@ -271,9 +348,15 @@ export function recordTrustLedgerEntry(opts: {
     matterId: matter.id,
     actor: 'user',
     action: 'legal:trust_ledger_recorded',
-    detail: { entryId: id, entryType: opts.entryType, amountCents },
+    detail: {
+      entryId: id,
+      entryType: opts.entryType,
+      amountCents,
+      isFinancialTransaction: Boolean(opts.isFinancialTransaction),
+      kycWarning: Boolean(kycWarning),
+    },
   });
-  return toTrustEntry(inserted);
+  return { ...toTrustEntry(inserted), ...(kycWarning ? { kycWarning } : {}) };
 }
 
 export function listMatterInvoices(userId: string, matterId: string): MatterInvoice[] {

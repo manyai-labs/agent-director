@@ -11,7 +11,7 @@ export type AppSection = 'general' | 'providers' | 'notifications' | 'computer' 
 interface ConfigUI {
   botSettings: { botId: string; tab: BotSettingsTab } | null;
   appSettings: AppSection | null;
-  view: 'chat' | 'tasks';
+  view: 'chat' | 'tasks' | 'crm';
   theme: Theme;
   /** Bumped by server events (tasks, memories) so open views refetch. Keys: 'tasks', 'memories:<botId>'. */
   versions: Record<string, number>;
@@ -19,7 +19,7 @@ interface ConfigUI {
   closeBotSettings(): void;
   openAppSettings(section?: AppSection): void;
   closeAppSettings(): void;
-  setView(v: 'chat' | 'tasks'): void;
+  setView(v: 'chat' | 'tasks' | 'crm'): void;
   setTheme(t: Theme): void;
   bump(key: string): void;
 }

@@ -86,22 +86,29 @@ export function vaultAad(userId: string, providerId: string, keyId = DEFAULT_KEY
 }
 
 export function encryptSecret(plaintext: string, aad: string, keyId = DEFAULT_KEY_ID): EncryptedBlob {
+  return encryptBytes(Buffer.from(plaintext, 'utf8'), aad, keyId);
+}
+
+export function decryptSecret(blob: EncryptedBlob, aad: string): string {
+  return decryptBytes(blob, aad).toString('utf8');
+}
+
+export function encryptBytes(plaintext: Buffer, aad: string, keyId = DEFAULT_KEY_ID): EncryptedBlob {
   const key = getVaultMasterKey(keyId);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv(ALGO, key, iv);
   cipher.setAAD(Buffer.from(aad, 'utf8'));
-  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
   return { keyId, iv, tag, ciphertext };
 }
 
-export function decryptSecret(blob: EncryptedBlob, aad: string): string {
+export function decryptBytes(blob: EncryptedBlob, aad: string): Buffer {
   const key = getVaultMasterKey(blob.keyId || DEFAULT_KEY_ID);
   const decipher = crypto.createDecipheriv(ALGO, key, blob.iv);
   decipher.setAAD(Buffer.from(aad, 'utf8'));
   decipher.setAuthTag(blob.tag);
-  const out = Buffer.concat([decipher.update(blob.ciphertext), decipher.final()]);
-  return out.toString('utf8');
+  return Buffer.concat([decipher.update(blob.ciphertext), decipher.final()]);
 }
 
 /** Redacted display hint for API keys (e.g. `sk-...4f9a`), never leaking full secret. */

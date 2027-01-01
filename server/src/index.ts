@@ -32,6 +32,7 @@ import { mcpServersApi } from './mcp/routes.js';
 import { closeStdioMcpServers } from './mcp/stdio-client.js';
 import { legalApi } from './legal/routes.js';
 import { sweepCourtDeadlineAlerts } from './legal/deadline-alerts.js';
+import { sweepCrmRechecks } from './legal/crm-rechecks.js';
 import { catalogApi } from './catalog/routes.js';
 import { initCatalogAutoSync, stopCatalogAutoSync } from './catalog/sync.js';
 import { initEngines } from './engine.js';
@@ -87,15 +88,18 @@ app.use('*', async (c, next) => {
 const payloadTooLarge = (c: { json: (data: unknown, status: 413, headers: Record<string, string>) => Response }) =>
   c.json({ error: 'Payload too large' }, 413, { Connection: 'close' });
 const sttBodyLimit = bodyLimit({ maxSize: 25 * 1024 * 1024, onError: payloadTooLarge });
+const kycBodyLimit = bodyLimit({ maxSize: 10 * 1024 * 1024, onError: payloadTooLarge });
 const largeUploadGuard = streamingContentLengthGuard(env.maxUploadBytes + 2 * 1024 * 1024);
 const approveBodyLimit = bodyLimit({ maxSize: 64 * 1024, onError: payloadTooLarge });
 const defaultBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024, onError: payloadTooLarge });
 app.use('/api/voice/stt', sttBodyLimit);
+app.use('/api/legal/crm/engagements/:id/kyc-artifact', kycBodyLimit);
 app.use('/api/legal/matters/:id/evidence', largeUploadGuard);
 app.use('/api/bots/:id/files/upload', largeUploadGuard);
 app.use('/api/*', async (c, next) => {
   if (
     c.req.path === '/api/voice/stt' ||
+    /^\/api\/legal\/crm\/engagements\/[^/]+\/kyc-artifact$/.test(c.req.path) ||
     /^\/api\/bots\/[^/]+\/files\/upload$/.test(c.req.path) ||
     /^\/api\/legal\/matters\/[^/]+\/evidence$/.test(c.req.path)
   ) {
@@ -189,6 +193,8 @@ if (compatEnv('NO_SCHEDULER') !== '1') {
   setInterval(() => sweepOverdueDelegations(), 60_000).unref();
   setTimeout(() => void sweepCourtDeadlineAlerts().catch(() => {}), 30_000).unref();
   setInterval(() => void sweepCourtDeadlineAlerts().catch(() => {}), 60 * 60_000).unref();
+  setTimeout(() => void sweepCrmRechecks().catch(() => {}), 45_000).unref();
+  setInterval(() => void sweepCrmRechecks().catch(() => {}), 15 * 60_000).unref();
 } else console.log('[bothq] scheduler disabled (BOTHQ_NO_SCHEDULER=1)');
 const idleHandle = startIdleWatcher({
   isBotBusy,

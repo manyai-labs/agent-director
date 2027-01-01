@@ -28,6 +28,7 @@ export interface LegalSkillPack {
 export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly string[]>> = {
   'legal-director': [
     'legal-case-coach',
+    'legal-intake-kyc-conflicts',
     'adversarial-legal-council',
     'ca-on-civil-motion-factum',
     'ca-on-family-motion',
@@ -39,6 +40,9 @@ export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly str
     'ca-on-small-claims',
     'ca-on-tribunals-ltb-hrto',
     'us-fed-motion-brief',
+  ],
+  'legal-intake-coordinator': [
+    'legal-intake-kyc-conflicts',
   ],
   'canlii-researcher': [
     'canlii-research-noting-up',

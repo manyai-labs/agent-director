@@ -17,6 +17,7 @@ workspace_modes:
 privacy_default: strict_local
 skill_packs:
   - legal-case-coach
+  - legal-intake-kyc-conflicts
   - adversarial-legal-council
   - ca-on-civil-motion-factum
   - ca-on-family-motion

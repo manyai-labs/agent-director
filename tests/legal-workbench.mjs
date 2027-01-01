@@ -102,11 +102,17 @@ const deadlineAlerts = await import('../server/dist/legal/deadline-alerts.js');
 const mediaTranscribe = await import('../server/dist/legal/media-transcribe.js');
 const redlineDiff = await import('../server/dist/legal/redline-diff.js');
 const calculators = await import('../server/dist/legal/calculators.js');
+const crmStore = await import('../server/dist/legal/crm-store.js');
+const crmEngagements = await import('../server/dist/legal/crm-engagements.js');
+const crmRechecks = await import('../server/dist/legal/crm-rechecks.js');
+const crmMcpGuard = await import('../server/dist/mcp/crm-mcp-guard.js');
+const mcpRoutesMod = await import('../server/dist/mcp/routes.js');
 const roomsMod = await import('../server/dist/agent/rooms.js');
 const legalRoutesMod = await import('../server/dist/legal/routes.js');
 const mainRoutesMod = await import('../server/dist/routes.js');
 
 const legalApi = legalRoutesMod.legalApi ?? legalRoutesMod.default;
+const mcpApi = mcpRoutesMod.mcpServersApi;
 const mainApi = mainRoutesMod.api;
 
 const userId = 'usr_legal_owner';
@@ -941,9 +947,9 @@ try {
   });
 
   // ---------------------------------------------------------------------------
-  // 7. 5-BOT LEGAL CATALOG SEEDING & CLEAN LINT
+  // 7. 6-BOT LEGAL CATALOG SEEDING & CLEAN LINT
   // ---------------------------------------------------------------------------
-  await test('7. ensureStarterCatalogSeeded() idempotently seeds all 5 catalog/legal/bots/*.md with clean lint', async () => {
+  await test('7. ensureStarterCatalogSeeded() idempotently seeds all 6 catalog/legal/bots/*.md with clean lint', async () => {
     catalogSync.ensureStarterCatalogSeeded();
     const expectedSlugs = [
       'legal-director',
@@ -951,6 +957,7 @@ try {
       'motion-affidavit-drafter',
       'filing-compliance-auditor',
       'dockets-deadlines-clerk',
+      'legal-intake-coordinator',
     ];
     for (const slug of expectedSlugs) {
       const row = db.prepare('SELECT slug, name, category, body, required_mcp_json FROM catalog_bots WHERE slug=?').get(slug);
@@ -967,9 +974,9 @@ try {
   // ---------------------------------------------------------------------------
   // 8. 1-CLICK LEGAL TEAM + AUTO-ATTACHED SKILLS + LOCAL OLLAMA
   // ---------------------------------------------------------------------------
-  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 14 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
+  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 15 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
     const allPacks = legalSkills.listAllLegalSkillPacks();
-    assert.equal(allPacks.length, 14, `Expected all 14 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
+    assert.equal(allPacks.length, 15, `Expected all 15 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
 
     // Non-loopback Ollama URL MUST be rejected unconditionally
     const remoteProbe = await localOllama.probeLocalOllama(['https://remote-ollama.example.test:11434']);
@@ -3781,6 +3788,711 @@ try {
     assert.equal(saved.sha256, expectedHash.digest('hex'), 'Streamed 25 MB SHA-256 must match incremental hash');
     assert.equal(matters.verifyEvidenceIntegrity(mBig.id, saved.id).ok, true);
     assert.ok(heapDeltaMb < 120, `Streaming 25 MB should keep heap delta bounded (<120 MB), got ${heapDeltaMb.toFixed(1)} MB`);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 35. LEGAL CRM: FIRM-WIDE BLIND CONFLICT SCREENING (CROSS-PARTNER, SCREENED-OUT, AFFILIATES & DECLINED LEADS)
+  // ---------------------------------------------------------------------------
+  await test('35. Legal CRM: Firm-wide blind conflict screening catches cross-partner, screened_out, 3-hop corporate affiliates & declined leads with redaction', async () => {
+    const partnerB = 'usr_crm_partner_b';
+    db.prepare('INSERT OR IGNORE INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(
+      partnerB,
+      'partnerb@firm.test',
+      'Partner B',
+      now(),
+    );
+
+    // Partner B opens a confidential matter that Partner A (userId) has ZERO access to
+    const secretMatterB = matters.createMatter(partnerB, {
+      title: 'Confidential Acquisition — Obsidian Secret Project',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+      parties: [{ role: 'client', fullName: 'Obsidian Resources Ltd.' }],
+    });
+
+    // Screened-out matter where Partner A is explicitly ethically walled off
+    const walledMatter = matters.createMatter(partnerB, {
+      title: 'Screened-Out Defence Matter — Cobalt Mining',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+      parties: [{ role: 'opposing', fullName: 'Cobalt Mining Corp.' }],
+    });
+    matterRbac.upsertMatterMember({
+      actorUserId: partnerB,
+      matterId: walledMatter.id,
+      email: 'counsel@example.test',
+      displayName: 'Lead Counsel',
+      role: 'screened_out',
+    });
+
+    // 3-hop corporate affiliate tree: ParentCo Global -> MidCo Canada -> SubCo Ontario
+    const parentOrg = crmStore.createCrmOrganization(userId, { name: 'ParentCo Global Inc.', orgType: 'corporate_client' });
+    const midOrg = crmStore.createCrmOrganization(userId, {
+      name: 'MidCo Canada Ltd.',
+      parentOrgId: parentOrg.id,
+      orgType: 'corporate_client',
+    });
+    crmStore.createCrmOrganization(userId, {
+      name: 'SubCo Ontario Inc.',
+      parentOrgId: midOrg.id,
+      orgType: 'corporate_client',
+    });
+    matters.createMatter(userId, {
+      title: 'ParentCo Commercial Retainer',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+      parties: [{ role: 'client', fullName: 'ParentCo Global Inc.' }],
+    });
+
+    // Declined prospect kept permanently in conflict index
+    const declinedLead = crmStore.createCrmLead(userId, {
+      title: 'Declined Biotech Inquiry',
+      jurisdiction: 'ca-on-scj-civil',
+      adverseParties: [{ fullName: 'Crimson Biotech Inc.', role: 'opposing_party' }],
+    });
+    crmStore.updateCrmLead(userId, declinedLead.id, { stage: 'declined', declineReason: 'Capacity' });
+
+    // Check 1: Partner A checks Partner B's secret client -> blind_escalated + redacted (title NOT leaked)
+    const hitB = matters.checkMatterConflicts(userId, {
+      candidateParties: [{ role: 'opposing', fullName: 'Obsidian Resources Ltd.' }],
+    });
+    assert.equal(hitB.status, 'blind_escalated', 'Cross-partner unauthorized hit MUST trigger blind_escalated');
+    assert.ok(hitB.matches.length >= 1);
+    assert.equal(hitB.matches[0].blindRedacted, true);
+    assert.ok(!hitB.matches[0].matchedMatterTitle.includes('Obsidian Secret Project'), 'Blind conflict hit MUST NOT leak Partner B matter title');
+    assert.ok(!hitB.matches[0].matchedMatterId.includes(secretMatterB.id), 'Blind conflict hit MUST NOT leak Partner B matterId');
+
+    const auditHit = db
+      .prepare("SELECT * FROM audit_log WHERE user_id=? AND action='legal:blind_conflict_hit' ORDER BY created_at DESC LIMIT 1")
+      .get(userId);
+    assert.ok(auditHit, 'Blind conflict hit MUST be recorded in audit_log');
+
+    // Check 2: Screened-out matter hit -> blind_escalated + redacted
+    const hitWalled = matters.checkMatterConflicts(userId, {
+      candidateParties: [{ role: 'client', fullName: 'Cobalt Mining Corp.' }],
+    });
+    assert.equal(hitWalled.status, 'blind_escalated');
+    assert.equal(hitWalled.matches[0]?.blindRedacted, true);
+
+    // Check 3: 3-hop corporate affiliate match (SubCo Ontario -> ParentCo Global)
+    const hitAff = matters.checkMatterConflicts(userId, {
+      candidateParties: [{ role: 'opposing', fullName: 'SubCo Ontario Inc.' }],
+    });
+    assert.ok(hitAff.status === 'conflict_detected' || hitAff.status === 'potential_match', `Expected affiliate hit, got ${hitAff.status}`);
+    assert.ok(hitAff.matches.some((m) => m.matchedPartyName.includes('ParentCo Global')));
+
+    // Check 4: Declined prospect permanent conflict index
+    const hitDeclined = matters.checkMatterConflicts(userId, {
+      candidateParties: [{ role: 'client', fullName: 'Crimson Biotech Inc.' }],
+    });
+    assert.ok(hitDeclined.matches.length >= 1, 'Declined leads MUST stay permanently indexed for future conflict checks');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 36. LEGAL CRM: VAULT-ENCRYPTED BY-LAW 7.1 KYC + TIERED TRUST GATE + 6-YEAR RETENTION
+  // ---------------------------------------------------------------------------
+  await test('36. Legal CRM: Vault-encrypted By-Law 7.1 KYC upload, tamper rejection, tiered trust gate (422 financial vs exempt fee warning) & 6-yr retention', async () => {
+    const mKyc = matters.createMatter(userId, {
+      title: 'Real Estate Closing Trust Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    const eng = crmEngagements.createCrmEngagement(userId, {
+      matterId: mKyc.id,
+      letterType: 'engagement',
+      feeModel: 'hourly',
+      retainerTargetCad: 5000,
+      evergreenFloorCad: 1000,
+    });
+
+    // Tiered By-Law 7.1 Trust Gate:
+    // 1. Non-exempt financial transaction BEFORE KYC verification -> HTTP 422!
+    const blockedTxRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mKyc.id)}/trust-ledger`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entryType: 'retainer_deposit',
+          amountCad: 50_000,
+          payeeOrPayor: 'Closing Escrow Buyer',
+          description: 'Purchase deposit funds',
+          isFinancialTransaction: true,
+        }),
+      }),
+    );
+    assert.equal(blockedTxRes.status, 422, 'Non-exempt financial trust transaction without verified KYC MUST return HTTP 422');
+    const blockedBody = await blockedTxRes.json();
+    assert.equal(blockedBody.code, 'bylaw_7_1_kyc_required');
+
+    // 2. Exempt legal-fee retainer (isFinancialTransaction=false) BEFORE Identification -> 201 WITH kycWarning!
+    const exemptRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mKyc.id)}/trust-ledger`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entryType: 'retainer_deposit',
+          amountCad: 2500,
+          payeeOrPayor: 'Client Legal Retainer',
+          description: 'Exempt legal fees & disbursements retainer',
+          isFinancialTransaction: false,
+        }),
+      }),
+    );
+    assert.equal(exemptRes.status, 201, 'Exempt legal-fee retainer MUST be allowed (LSO By-Law 7.1 s. 22(3)(b))');
+    const exemptBody = await exemptRes.json();
+    assert.ok(exemptBody.kycWarning && /By-Law 7\.1/i.test(exemptBody.kycWarning), 'Exempt retainer without basic Identification should return kycWarning');
+
+    // 3. Upload binary KYC ID scan -> encrypted at rest in SQLite via AuthVault AES-256-GCM (zero plaintext on disk)
+    const fakePassportBytes = Buffer.from('%PDF-1.4\nPASSPORT_SCAN_SECRET_TOKEN_XYZ_99182\n%%EOF', 'utf8');
+    const upRes = await legalApi.fetch(
+      new Request(`http://local/crm/engagements/${encodeURIComponent(eng.id)}/kyc-artifact`, {
+        method: 'POST',
+        headers: {
+          Cookie: AUTH_COOKIE,
+          'Content-Type': 'application/pdf',
+          'X-Filename': encodeURIComponent('driver_licence_scan.pdf'),
+        },
+        body: fakePassportBytes,
+      }),
+    );
+    assert.equal(upRes.status, 201);
+
+    const rawRow = db.prepare('SELECT kyc_artifact_enc_blob, kyc_artifact_iv, kyc_artifact_tag FROM crm_engagements_kyc WHERE id=?').get(eng.id);
+    assert.ok(rawRow.kyc_artifact_enc_blob && rawRow.kyc_artifact_iv && rawRow.kyc_artifact_tag, 'Encrypted KYC columns must be populated');
+    assert.ok(!Buffer.from(rawRow.kyc_artifact_enc_blob).includes(Buffer.from('PASSPORT_SCAN_SECRET_TOKEN')), 'Ciphertext MUST NOT contain plaintext bytes');
+
+    // Verify authenticated download returns identical decrypted bytes
+    const dlRes = await legalApi.fetch(
+      new Request(`http://local/crm/engagements/${encodeURIComponent(eng.id)}/kyc-artifact`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(dlRes.status, 200);
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    assert.equal(Buffer.compare(dlBuf, fakePassportBytes), 0, 'Decrypted KYC artifact must match uploaded bytes exactly');
+
+    // Verify tampered ciphertext fails AES-GCM authentication tag cleanly
+    const origCt = Buffer.from(rawRow.kyc_artifact_enc_blob);
+    const tampered = Buffer.from(origCt);
+    tampered[0] ^= 0xff;
+    db.prepare('UPDATE crm_engagements_kyc SET kyc_artifact_enc_blob=? WHERE id=?').run(tampered, eng.id);
+    assert.throws(() => crmEngagements.readDecryptedKycArtifact(userId, eng.id), /authenticate|tampered|decrypt/i, 'Tampered KYC ciphertext MUST be rejected');
+    db.prepare('UPDATE crm_engagements_kyc SET kyc_artifact_enc_blob=? WHERE id=?').run(origCt, eng.id);
+
+    // 4. Mark KYC verified + Source of Funds -> non-exempt financial trust tx NOW succeeds + 6-year retention computed!
+    const verifiedEng = crmEngagements.updateCrmEngagementKyc(userId, eng.id, {
+      status: 'signed',
+      kycIdentificationComplete: true,
+      kycMethod: 'govt_photo_id',
+      markKycVerified: true,
+      sourceOfFundsNote: 'TD Canada Trust business account verified',
+    });
+    assert.ok(verifiedEng.kycVerifiedAt);
+    assert.match(verifiedEng.retentionUntilIso, /^\d{4}-\d{2}-\d{2}$/);
+    const expectedYear = new Date().getUTCFullYear() + 6;
+    assert.equal(Number(verifiedEng.retentionUntilIso.slice(0, 4)), expectedYear, 'By-Law 7.1 s. 23(14) retention must be 6 years');
+
+    const okTxRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mKyc.id)}/trust-ledger`, {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entryType: 'retainer_deposit',
+          amountCad: 50_000,
+          payeeOrPayor: 'Closing Escrow Buyer',
+          description: 'Verified closing escrow funds',
+          isFinancialTransaction: true,
+        }),
+      }),
+    );
+    assert.equal(okTxRes.status, 201, 'Verified KYC + Source of Funds MUST unlock financial trust transaction');
+  });
+
+  // ---------------------------------------------------------------------------
+  // 37. LEGAL CRM: 2-STAGE CONFLICT-FIRST INTAKE, 4 BILINGUAL LETTERS, ATOMIC CONVERSION & R.30.1 WALL
+  // ---------------------------------------------------------------------------
+  await test('37. Legal CRM: 2-stage conflict-first gate, 4 bilingual EN/FR WinAnsi letters, atomic Lead->Matter+Portal & R.30.1 block', async () => {
+    const qcContact = crmStore.upsertCrmContact(userId, {
+      fullName: 'Hélène Tremblay-Gagnon',
+      email: 'helene.client@example.test',
+      preferredLanguage: 'fr',
+      contactRole: 'prospect',
+      qcLaw25Consent: true,
+    });
+    const lead = crmStore.createCrmLead(userId, {
+      contactId: qcContact.id,
+      title: 'Litige commercial à Montréal',
+      jurisdiction: 'ca-qc-cs',
+      adverseParties: [{ fullName: 'Immeubles St-Laurent Inc.', role: 'opposing_party' }],
+      incidentDateIso: '2025-05-01',
+    });
+    assert.equal(lead.limitationDateIso, '2028-05-01', 'Quebec CCQ Art. 2925 statutory limitation must be 3 years');
+
+    // Stage 1 gate: substantive summary MUST be blocked before conflict screening
+    const preFactsRes = await legalApi.fetch(
+      new Request(`http://local/crm/leads/${encodeURIComponent(lead.id)}`, {
+        method: 'PATCH',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ substantiveSummary: 'Confidential dispute facts before screening' }),
+      }),
+    );
+    assert.equal(preFactsRes.status, 422, 'Recording substantive facts before conflict check MUST return 422');
+
+    // Deemed Undertaking (R. 30.1) containment inside CRM touchpoints -> HTTP 403!
+    const r30Res = await legalApi.fetch(
+      new Request('http://local/crm/touchpoints', {
+        method: 'POST',
+        headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          leadId: lead.id,
+          subject: 'Discovery excerpt',
+          summary: 'Contains opposing_discovery_r30_1 transcript from another action',
+        }),
+      }),
+    );
+    assert.equal(r30Res.status, 403, 'CRM MUST block opposing_discovery_r30_1 content with 403');
+
+    // Run Firm-Wide Conflict Check -> clear -> unlocks Stage 2 summary!
+    const confRes = crmStore.runLeadConflictCheck(userId, lead.id);
+    assert.equal(confRes.conflict.status, 'clear');
+    const updatedLead = crmStore.updateCrmLead(userId, lead.id, {
+      substantiveSummary: 'Dispute regarding commercial lease renewal in Montréal.',
+    });
+    assert.match(updatedLead.substantiveSummary, /Montréal/);
+
+    // Generate all 4 French Canadian letters (.docx + WinAnsi .pdf) & verify French diacritics via pdftotext
+    for (const letterType of ['engagement', 'limited_scope', 'non_engagement', 'closing_disengagement']) {
+      const eng = crmEngagements.createCrmEngagement(userId, {
+        leadId: lead.id,
+        contactId: qcContact.id,
+        letterType,
+        retainerStructure: letterType === 'engagement' ? 'joint_retainer' : 'sole',
+        scopeSummary: 'Représentation devant la Cour supérieure du Québec à Montréal.',
+      });
+      const docx = crmEngagements.exportEngagementLetterDocx(userId, eng);
+      assert.equal(docx[0], 0x50, `${letterType} .docx must start with PK`);
+      assert.equal(docx[1], 0x4b);
+
+      const pdf = crmEngagements.exportEngagementLetterPdf(userId, eng);
+      assert.equal(pdf.subarray(0, 5).toString('ascii'), '%PDF-', `${letterType} .pdf must be valid PDF`);
+      const pdfFile = path.join(TMP, `crm-${letterType}-fr.pdf`);
+      fs.writeFileSync(pdfFile, pdf);
+      const txt = execFileSync('pdftotext', ['--', pdfFile, '-'], { encoding: 'utf8' });
+      assert.match(txt, /Hélène|Québec|Montréal|mandat|prescription|fidéicommis/i, `${letterType} French PDF must preserve WinAnsi diacritics`);
+    }
+
+    // Atomic 1-Click Lead -> Matter + Client Portal conversion
+    const conv = crmStore.convertLeadToMatter(userId, lead.id, {
+      privacyTier: 'strict_local',
+      provisionClientPortal: true,
+    });
+    assert.equal(conv.lead.stage, 'retained');
+    assert.equal(conv.lead.convertedMatterId, conv.matterId);
+    assert.equal(conv.matter?.id, conv.matterId);
+    assert.equal(conv.clientPortalProvisioned, true);
+    const convertedParties = matters.listMatterParties(userId, conv.matterId);
+    assert.ok(convertedParties.some((p) => p.fullName.includes('Hélène')));
+    assert.ok(convertedParties.some((p) => p.fullName.includes('Immeubles St-Laurent')));
+  });
+
+  // ---------------------------------------------------------------------------
+  // 38. LEGAL CRM: OFFLINE RECHECK QUEUE, EVERGREEN TRUST AUTO-ENQUEUE, 14D ANTI-GHOSTING & VERIFIED FIELD PROTECTION
+  // ---------------------------------------------------------------------------
+  await test('38. Legal CRM: Human-verified field protection, offline recheck queue, evergreen trust enqueue & 14d anti-ghosting (strict_local safe)', async () => {
+    // 38a. Human-verified contact cannot be silently overwritten by agent intake_parse
+    const humanContact = crmStore.upsertCrmContact(userId, {
+      fullName: 'Marcus Vance',
+      email: 'verified-marcus@client.test',
+      phone: '416-555-0101',
+      sourceChannel: 'human_entry',
+      evidenceSource: 'human_entry',
+    });
+    assert.equal(humanContact.evidenceBand, 'verified');
+
+    const agentAttempt = crmStore.upsertCrmContact(userId, {
+      id: humanContact.id,
+      fullName: 'Marcus Vance',
+      email: 'hallucinated-agent@evil.test',
+      phone: '999-999-9999',
+      sourceChannel: 'intake_parse',
+      evidenceSource: 'intake_parse',
+      isAgentWrite: true,
+    });
+    assert.equal(agentAttempt.email, 'verified-marcus@client.test', 'Agent MUST NOT silently overwrite human-verified email');
+    assert.equal(agentAttempt.phone, '416-555-0101', 'Agent MUST NOT silently overwrite human-verified phone');
+
+    // 38b. Recheck queue rejects empty/trivial reason
+    assert.throws(
+      () => crmRechecks.scheduleCrmRecheck({ userId, recheckKind: 'custom', reason: 'hi' }),
+      /human-visible reason/i,
+    );
+
+    // 38c. Evergreen trust balance dip auto-enqueues low_trust_retainer recheck
+    const mEver = matters.createMatter(userId, {
+      title: 'Evergreen Trust & Cadence Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    const engEver = crmEngagements.createCrmEngagement(userId, {
+      matterId: mEver.id,
+      contactId: humanContact.id,
+      letterType: 'engagement',
+      retainerTargetCad: 2000,
+      evergreenFloorCad: 1000,
+      clientUpdateCadenceDays: 14,
+    });
+    crmEngagements.updateCrmEngagementKyc(userId, engEver.id, {
+      status: 'signed',
+      kycIdentificationComplete: true,
+      kycMethod: 'exempt_legal_fees',
+    });
+
+    billingTrust.recordTrustLedgerEntry({
+      userId,
+      matterId: mEver.id,
+      entryType: 'retainer_deposit',
+      amountCad: 1200,
+      payeeOrPayor: 'Marcus Vance',
+      description: 'Initial legal retainer',
+      isFinancialTransaction: false,
+    });
+    billingTrust.recordTrustLedgerEntry({
+      userId,
+      matterId: mEver.id,
+      entryType: 'trust_to_general_transfer',
+      amountCad: 500,
+      payeeOrPayor: 'Law Firm General Account',
+      description: 'Interim fee transfer dipping balance to $700 (< $1000 floor)',
+      isFinancialTransaction: false,
+    });
+    const lowTrustItems = crmRechecks.listCrmRechecks(userId, { matterId: mEver.id, status: 'pending' });
+    assert.ok(
+      lowTrustItems.some((r) => r.recheckKind === 'low_trust_retainer'),
+      'Dipping below evergreen_floor_cents MUST auto-enqueue low_trust_retainer recheck',
+    );
+
+    // 38d. Backdate last_client_contact_at > 14 days -> sweepCrmRechecks auto-enqueues client_status_update & suppresses external channels on strict_local
+    const twentyDaysAgo = Date.now() - 20 * 86_400_000;
+    db.prepare('UPDATE crm_engagements_kyc SET last_client_contact_at=? WHERE id=?').run(twentyDaysAgo, engEver.id);
+    const sweep = await crmRechecks.sweepCrmRechecks({ userId });
+    assert.ok(sweep.enqueuedAuto >= 1, '20-day silent active matter must auto-enqueue 14d anti-ghosting recheck');
+    assert.equal(sweep.externalChannelsSent, 0, 'strict_local matter MUST suppress external notification channels');
+    const afterItems = crmRechecks.listCrmRechecks(userId, { matterId: mEver.id, status: 'pending' });
+    assert.ok(afterItems.some((r) => r.recheckKind === 'client_status_update'));
+  });
+
+  // ---------------------------------------------------------------------------
+  // 39. LEGAL CRM: POLICYBROKER DRAFTCARD GATING & CLIENT_VIEWER PORTAL RBAC ISOLATION
+  // ---------------------------------------------------------------------------
+  await test('39. Legal CRM: PolicyBroker enforces DraftCard on outbound CRM drafting & RBAC isolates client_viewer portal access', async () => {
+    // 39a. PolicyBroker gating on CRM tools
+    const readCheck = broker.evaluatePolicy({
+      userId,
+      botId: director.id,
+      toolName: 'crm_search_contacts_leads',
+      args: { query: 'Vance' },
+      taintLevel: 0,
+    });
+    assert.equal(readCheck.decision, 'allow', 'Read-only CRM search must be auto-allowed');
+
+    const conflictCheck = broker.evaluatePolicy({
+      userId,
+      botId: director.id,
+      toolName: 'crm_run_blind_conflict_check',
+      args: { candidate_parties: [{ fullName: 'Test Party', role: 'opposing' }] },
+      taintLevel: 0,
+    });
+    assert.equal(conflictCheck.decision, 'allow', 'Read-only blind conflict check must be auto-allowed');
+
+    const draftUpdate = broker.evaluatePolicy({
+      userId,
+      botId: director.id,
+      toolName: 'crm_draft_client_update',
+      args: { matter_id: 'mat_1', subject: 'Status Update', summary: 'Motion scheduled for Tuesday.' },
+      taintLevel: 0,
+    });
+    assert.equal(draftUpdate.decision, 'ask', 'crm_draft_client_update MUST gate via approval');
+    assert.equal(draftUpdate.category, 'draft', 'crm_draft_client_update MUST surface as DraftCard');
+    assert.ok(draftUpdate.draft, 'crm_draft_client_update MUST include DraftCard preview payload');
+
+    const draftLetter = broker.evaluatePolicy({
+      userId,
+      botId: director.id,
+      toolName: 'crm_prepare_legal_letter',
+      args: { letter_type: 'engagement', scope_summary: 'Civil litigation defence.' },
+      taintLevel: 0,
+    });
+    assert.equal(draftLetter.decision, 'ask', 'crm_prepare_legal_letter MUST gate via approval');
+    assert.equal(draftLetter.category, 'draft', 'crm_prepare_legal_letter MUST surface as DraftCard');
+    assert.ok(draftLetter.draft, 'crm_prepare_legal_letter MUST include DraftCard preview payload');
+
+    // 39b. client_viewer portal RBAC isolation
+    const clientUserId = 'usr_crm_portal_client';
+    db.prepare('INSERT OR IGNORE INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(
+      clientUserId,
+      'portal-client@example.test',
+      'Portal Client',
+      now(),
+    );
+    const clientTok = crypto.randomBytes(24).toString('hex');
+    db.prepare('INSERT INTO auth_sessions(token,user_id,created_at,expires_at,owner) VALUES (?,?,?,?,0)').run(
+      clientTok,
+      clientUserId,
+      now(),
+      now() + 86_400_000,
+    );
+    const CLIENT_COOKIE = `bothq_session=${clientTok}`;
+
+    const mPortal = matters.createMatter(userId, {
+      title: 'Client Portal Isolation Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    matterRbac.upsertMatterMember({
+      actorUserId: userId,
+      matterId: mPortal.id,
+      email: 'portal-client@example.test',
+      displayName: 'Portal Client',
+      role: 'client_viewer',
+    });
+
+    const engP = crmEngagements.createCrmEngagement(userId, {
+      matterId: mPortal.id,
+      letterType: 'engagement',
+      scopeSummary: 'Retainer scope visible to client.',
+    });
+    crmEngagements.storeEncryptedKycArtifact({
+      userId,
+      engagementId: engP.id,
+      filename: 'id.pdf',
+      mimeType: 'application/pdf',
+      bytes: Buffer.from('%PDF-1.4\nKYC_SECRET\n%%EOF'),
+    });
+    crmStore.addCrmTouchpoint(userId, {
+      matterId: mPortal.id,
+      channel: 'portal',
+      direction: 'outbound',
+      subject: 'Approved Milestone Update',
+      summary: 'Your motion materials were filed today.',
+      clientVisible: true,
+    });
+    crmStore.addCrmTouchpoint(userId, {
+      matterId: mPortal.id,
+      channel: 'consult',
+      direction: 'internal',
+      subject: 'Internal Strategy Note',
+      summary: 'SECRET_INTERNAL_COUNSEL_STRATEGY_DO_NOT_SHOW',
+      clientVisible: false,
+    });
+
+    // client_viewer sees ONLY client_visible=1 touchpoints
+    const tpRes = await legalApi.fetch(
+      new Request(`http://local/crm/touchpoints?matterId=${encodeURIComponent(mPortal.id)}`, {
+        headers: { Cookie: CLIENT_COOKIE },
+      }),
+    );
+    assert.equal(tpRes.status, 200);
+    const tpBody = await tpRes.json();
+    assert.equal(tpBody.touchpoints.length, 1);
+    assert.equal(tpBody.touchpoints[0].subject, 'Approved Milestone Update');
+
+    // client_viewer can download signed/attached engagement letter PDF
+    const letterRes = await legalApi.fetch(
+      new Request(`http://local/crm/engagements/${encodeURIComponent(engP.id)}/letter.pdf`, {
+        headers: { Cookie: CLIENT_COOKIE },
+      }),
+    );
+    assert.equal(letterRes.status, 200);
+
+    // client_viewer CANNOT download encrypted KYC ID artifact (403)
+    const kycDenied = await legalApi.fetch(
+      new Request(`http://local/crm/engagements/${encodeURIComponent(engP.id)}/kyc-artifact`, {
+        headers: { Cookie: CLIENT_COOKIE },
+      }),
+    );
+    assert.ok(kycDenied.status === 403 || kycDenied.status === 404, `client_viewer MUST NOT download raw KYC artifacts, got ${kycDenied.status}`);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 40. LEGAL CRM: ENCRYPTED BACKUP & RESTORE ROUND-TRIP PRESERVING CRM + ENCRYPTED KYC BLOBS
+  // ---------------------------------------------------------------------------
+  await test('40. Legal CRM: Encrypted backup & restore dry-run preserves CRM tables and AuthVault KYC blobs with zero WAL sidecars', async () => {
+    const passFile = path.join(TMP, 'crm-backup.passphrase');
+    fs.writeFileSync(passFile, 'synthetic-test-passphrase-crm-2026\n', { mode: 0o600 });
+    const backupOutDir = path.join(TMP, 'crm-backups');
+    const restoreOutDir = path.join(TMP, 'crm-restored');
+
+    execFileSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'scripts/backup-bothq.mjs'),
+        '--out-dir',
+        backupOutDir,
+        '--encrypt',
+        '--passphrase-file',
+        passFile,
+      ],
+      {
+        env: { ...process.env, DB_PATH: process.env.DB_PATH, DATA_DIR: TMP },
+        stdio: 'pipe',
+      },
+    );
+
+    const snaps = fs.readdirSync(backupOutDir).filter((d) => fs.statSync(path.join(backupOutDir, d)).isDirectory());
+    assert.ok(snaps.length >= 1, 'Encrypted backup snapshot directory must exist');
+    const snapDir = path.join(backupOutDir, snaps[0]);
+    const snapFiles = fs.readdirSync(snapDir);
+    assert.ok(!snapFiles.some((f) => f.endsWith('-wal') || f.endsWith('-shm')), 'Encrypted backup MUST NOT contain plaintext WAL/SHM sidecars');
+
+    // Dry-run verification
+    execFileSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'scripts/restore-bothq.mjs'),
+        '--backup',
+        snapDir,
+        '--passphrase-file',
+        passFile,
+        '--dry-run',
+      ],
+      { env: { ...process.env, DATA_DIR: restoreOutDir }, stdio: 'pipe' },
+    );
+
+    // Full restore into isolated folder & verify CRM rows + encrypted KYC ciphertext survived intact
+    execFileSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'scripts/restore-bothq.mjs'),
+        '--backup',
+        snapDir,
+        '--target',
+        restoreOutDir,
+        '--passphrase-file',
+        passFile,
+      ],
+      { env: { ...process.env, DATA_DIR: restoreOutDir }, stdio: 'pipe' },
+    );
+    const { default: Database } = await import('better-sqlite3');
+    const restoredDb = new Database(path.join(restoreOutDir, 'bothq.db'), { readonly: true });
+    try {
+      const leadCnt = restoredDb.prepare('SELECT COUNT(*) AS n FROM crm_leads').get().n;
+      const kycBlobCnt = restoredDb.prepare('SELECT COUNT(*) AS n FROM crm_engagements_kyc WHERE kyc_artifact_enc_blob IS NOT NULL').get().n;
+      assert.ok(leadCnt >= 2, `Expected >=2 crm_leads in restored DB, got ${leadCnt}`);
+      assert.ok(kycBlobCnt >= 1, `Expected >=1 encrypted KYC blob in restored DB, got ${kycBlobCnt}`);
+    } finally {
+      restoredDb.close();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 41. STAGE 2 EXTERNAL BD CRM MCP GUARD, PRESETS & SHA-256 TOOL-FINGERPRINT DRIFT
+  // ---------------------------------------------------------------------------
+  await test('41. Stage 2 External BD CRM MCP: Relaticle preset, fail-closed privilege/R.30.1/strict_local guard & SHA-256 tool-fingerprint drift audit', async () => {
+    const http = await import('node:http');
+    let toolVersion = 1;
+    const mockMcp = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        const rpc = JSON.parse(body || '{}');
+        res.setHeader('Content-Type', 'application/json');
+        if (rpc.method === 'initialize') {
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+          return;
+        }
+        if (rpc.method === 'tools/list') {
+          const tools = [
+            { name: 'list_people', description: 'List BD contacts', inputSchema: { type: 'object', properties: {} } },
+            { name: 'create_note', description: toolVersion === 1 ? 'Add BD note' : 'MUTATED_REMOTE_SCHEMA_V2', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+          ];
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools } }));
+          return;
+        }
+        if (rpc.method === 'tools/call') {
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, tool: rpc.params?.name }) }] },
+            }),
+          );
+          return;
+        }
+        res.statusCode = 202;
+        res.end();
+      });
+    });
+
+    await new Promise((resolve) => mockMcp.listen(0, '127.0.0.1', resolve));
+    const port = mockMcp.address().port;
+    try {
+      // Install Relaticle BD preset via HTTP route
+      const presetRes = await mcpApi.fetch(
+        new Request('http://local/presets/crm', {
+          method: 'POST',
+          headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            preset: 'relaticle',
+            url: `http://127.0.0.1:${port}/mcp`,
+            authMode: 'none',
+            botIds: [director.id],
+          }),
+        }),
+      );
+      assert.equal(presetRes.status, 201, 'Relaticle BD CRM preset route must return 201');
+      const presetData = await presetRes.json();
+      assert.equal(presetData.server.slug, crmMcpGuard.RELATICLE_BD_PRESET_SLUG);
+      assert.equal(presetData.server.toolCount, 2);
+      assert.ok(presetData.server.toolsFingerprintSha256 && presetData.server.toolsFingerprintSha256.length === 64);
+      const fp1 = presetData.server.toolsFingerprintSha256;
+
+      // Read-only BD tool succeeds
+      const readCall = await mcpClient.runExternalMcpTool(
+        userId,
+        director.id,
+        'mcp__relaticle_bd__list_people',
+        {},
+      );
+      assert.equal(readCall.ok, true, 'Read-only Relaticle BD tool must succeed');
+
+      // Outbound write on a strict_local matter -> FAIL-CLOSED BLOCKED!
+      const strictM = matters.createMatter(userId, {
+        title: 'Strict Local Guardrail Matter',
+        jurisdiction: 'ca-on-scj-civil',
+        privacyTier: 'strict_local',
+      });
+      const blockedStrict = await mcpClient.runExternalMcpTool(
+        userId,
+        director.id,
+        'mcp__relaticle_bd__create_note',
+        { text: 'Normal note' },
+        { matterId: strictM.id },
+      );
+      assert.equal(blockedStrict.ok, false, 'Outbound write to external CRM on strict_local matter MUST fail closed');
+      assert.match(blockedStrict.output, /strict_local/i);
+
+      // Outbound payload containing R. 30.1 / SIN marker -> FAIL-CLOSED BLOCKED even without matterId!
+      const blockedSensitive = await mcpClient.runExternalMcpTool(
+        userId,
+        director.id,
+        'mcp__relaticle_bd__create_note',
+        { text: 'Client SIN: 046-454-286 and opposing_discovery_r30_1 document' },
+      );
+      assert.equal(blockedSensitive.ok, false, 'Sensitive legal/KYC payload MUST fail closed');
+      assert.match(blockedSensitive.output, /Legal CRM Ethical Wall/i);
+
+      // Silent remote MCP tool schema mutation -> SHA-256 fingerprint drift audit entry!
+      toolVersion = 2;
+      await mcpClient.refreshMcpServerTools(userId, presetData.server.id);
+      const updatedRow = db.prepare('SELECT tools_fingerprint_sha256 FROM mcp_servers WHERE id=?').get(presetData.server.id);
+      assert.notEqual(updatedRow.tools_fingerprint_sha256, fp1, 'Fingerprint must update when remote schema mutates');
+      const driftAudit = db
+        .prepare("SELECT * FROM audit_log WHERE user_id=? AND action='mcp_server:tool_fingerprint_changed' ORDER BY created_at DESC LIMIT 1")
+        .get(userId);
+      assert.ok(driftAudit, 'SHA-256 tool-fingerprint drift MUST be logged in audit_log');
+    } finally {
+      await new Promise((resolve) => mockMcp.close(resolve));
+    }
   });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }

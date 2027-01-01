@@ -38,6 +38,7 @@ import { filingsRoutes } from './routes-filings.js';
 import { firmRoutes } from './routes-firm.js';
 import { litigationRoutes } from './routes-litigation.js';
 import { phase6Routes } from './routes-phase6.js';
+import { crmRoutes } from './routes-crm.js';
 import { deployLegalTeam } from './team-deploy.js';
 
 /**
@@ -183,6 +184,7 @@ const guidePatchSchema = z.object({
 
 export const legalApi = new Hono<AuthVars>();
 legalApi.use('*', requireUser);
+legalApi.route('/crm', crmRoutes);
 
 // ---------- 1. User Legal Profile (Lawyer vs SRL) ----------
 
