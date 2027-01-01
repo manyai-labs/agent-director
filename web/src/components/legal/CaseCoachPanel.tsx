@@ -54,11 +54,29 @@ const SCOPE_LABELS: Record<CaseGuideStep['scope'], string> = {
   off_app: 'Off-App (Real World)',
 };
 
-const OFF_APP_SUBSTEPS: { key: 'commission' | 'serve' | 'file_portal'; label: string }[] = [
-  { key: 'commission', label: 'Affidavit sworn/affirmed before commissioner/notary & exhibits endorsed' },
-  { key: 'serve', label: 'Served opposing party per court rules & completed Proof / Affidavit of Service' },
-  { key: 'file_portal', label: 'Uploaded final filing to court e-filing portal & filed confirmation' },
-];
+function offAppSubstepsForJurisdiction(
+  jurisdiction: string,
+): { key: 'commission' | 'serve' | 'file_portal'; label: string }[] {
+  if (jurisdiction === 'ca-on-tribunals') {
+    return [
+      { key: 'commission', label: 'Signed Tribunal Declaration / Statement of Truth (no commissioner required for standard LTB/HRTO forms)' },
+      { key: 'serve', label: 'Served opposing party per LTB/HRTO rules & completed Certificate of Service' },
+      { key: 'file_portal', label: 'Submitted application & evidence on Tribunals Ontario Portal and saved confirmation' },
+    ];
+  }
+  if (jurisdiction === 'us-fed-frcp') {
+    return [
+      { key: 'commission', label: 'Signed unsworn declaration under penalty of perjury (28 U.S.C. § 1746) — no notary required' },
+      { key: 'serve', label: 'Served opposing counsel/party per FRCP Rule 5 & completed Certificate of Service' },
+      { key: 'file_portal', label: 'Filed final PDF via CM/ECF or Clerk of Court and saved NEF receipt' },
+    ];
+  }
+  return [
+    { key: 'commission', label: 'Affidavit sworn/affirmed before commissioner/notary & exhibits endorsed' },
+    { key: 'serve', label: 'Served opposing party per court rules & completed Proof / Affidavit of Service' },
+    { key: 'file_portal', label: 'Uploaded final filing to court e-filing portal & filed confirmation' },
+  ];
+}
 
 export function CaseCoachPanel({
   matter,
@@ -190,8 +208,8 @@ export function CaseCoachPanel({
 
   return (
     <div className="details__sections space-y-3" data-testid="case-coach-panel">
-      {/* Live Legal MCP & Court-Deadline Alert Status Strip */}
-      <McpHealthStrip />
+      {/* Live Legal MCP & Court-Deadline Alert Status Strip (Lawyer Mode) */}
+      {workspaceMode === 'lawyer' && <McpHealthStrip />}
 
       {/* Header: Proceeding Track + Live Progress */}
       <section className="panel-card p-3 space-y-2.5 text-xs">
@@ -406,7 +424,7 @@ export function CaseCoachPanel({
                         <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--wb-ink-subtle)]">
                           Track Off-App Completion
                         </div>
-                        {OFF_APP_SUBSTEPS.map((sub) => {
+                        {offAppSubstepsForJurisdiction(matter.jurisdiction).map((sub) => {
                           const checked = Boolean(guide.manualSteps[sub.key]);
                           return (
                             <label
@@ -496,10 +514,7 @@ export function CaseCoachPanel({
         )}
       </section>
 
-      {/* Deterministic Legal Draft Redline Diff & Tracked Export */}
-      <RedlineDiffSection matterId={matter.id} />
-
-      {/* Portable Encrypted Single-Matter Transfer (.matter.enc) */}
+      {/* Portable Encrypted Single-Matter Export (.matter.enc — share cleanly with duty counsel / lawyer) */}
       <MatterArchiveSection
         matterId={matter.id}
         matterTitle={matter.title}
@@ -508,8 +523,13 @@ export function CaseCoachPanel({
         }}
       />
 
-      {/* Multi-User Firm RBAC & MacDonald Estate Ethical Wall (Lawyer Mode) */}
-      {workspaceMode === 'lawyer' && <MatterAccessSection matterId={matter.id} />}
+      {/* Lawyer Mode: Redline Diff & Multi-User RBAC */}
+      {workspaceMode === 'lawyer' && (
+        <>
+          <RedlineDiffSection matterId={matter.id} />
+          <MatterAccessSection matterId={matter.id} />
+        </>
+      )}
 
       <div className="rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2.5 text-[11px] text-[var(--wb-ink-muted)] flex items-start gap-2">
         <Gavel size={14} className="shrink-0 mt-0.5" />
@@ -527,6 +547,10 @@ export function CaseCoachPanel({
           onCompleted={(res) => {
             useLegalStore.getState().addMatter(res.matter, true);
             void loadGuide();
+          }}
+          onLaunchAction={(action) => {
+            if (nextStep) onAction(action, nextStep);
+            else if (guide.steps[0]) onAction(action, guide.steps[0]);
           }}
         />
       )}

@@ -58,6 +58,7 @@ import {
 } from './validator.js';
 import { LEGAL_CRM_TOOLS } from './crm-tools.js';
 import { LEGAL_DISCLOSURE_TOOLS } from './disclosure-tools.js';
+import { LEGAL_EXTENDED_TOOLS } from './tools-extended.js';
 
 export interface LegalToolDef {
   name: string;
@@ -759,8 +760,8 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   additionalProperties: false,
 });
 
-function resolveScopedMatter(ctx: ToolCtx, explicitMatterId?: unknown): Matter | null {
-  const activeRunMatter = lookupRunMatterId(ctx.runId);
+export function resolveScopedMatter(ctx: ToolCtx, explicitMatterId?: unknown): Matter | null {
+  const activeRunMatter = lookupRunMatterId(ctx.runId) || (ctx.matterId?.trim() || null);
   const requested = typeof explicitMatterId === 'string' && explicitMatterId.trim() ? explicitMatterId.trim() : null;
   // Ethical wall: if the run is already bound to a matter, forbid switching to another matter mid-run!
   if (activeRunMatter && requested && requested !== activeRunMatter) {
@@ -1527,4 +1528,5 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
   },
   ...LEGAL_CRM_TOOLS,
   ...LEGAL_DISCLOSURE_TOOLS,
+  ...LEGAL_EXTENDED_TOOLS,
 ];

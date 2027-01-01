@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -7,7 +7,9 @@ import {
   Copy,
   ExternalLink,
   RefreshCw,
+  Search,
   ShieldAlert,
+  Upload,
 } from 'lucide-react';
 import {
   isSafeExternalUrl,
@@ -37,13 +39,73 @@ export function CitationsTab({
   const [copiedSchedules, setCopiedSchedules] = useState(false);
   const [installingCanlaw, setInstallingCanlaw] = useState(false);
   const [canlawNotice, setCanlawNotice] = useState<string | null>(null);
+  const [researchInput, setResearchInput] = useState('');
+  const [researchBusy, setResearchBusy] = useState(false);
+  const [researchNote, setResearchNote] = useState<string | null>(null);
+  const [uploadingCite, setUploadingCite] = useState<string | null>(null);
+  const authorityInputRef = useRef<HTMLInputElement>(null);
+  const pendingUploadRef = useRef<{ citation: string; canliiUrl?: string | null } | null>(null);
 
   useEffect(() => {
     setSchedulesOpen(false);
     setSchedulesData(null);
     setSchedulesError(null);
     setCanlawNotice(null);
+    setResearchNote(null);
   }, [matterId]);
+
+  const handleResearch = async (
+    action: 'verify_citation' | 'read_case' | 'note_up' | 'search_case_law',
+    explicitCitation?: string,
+  ) => {
+    const val = (explicitCitation ?? researchInput).trim();
+    if (!val || researchBusy) return;
+    setResearchBusy(true);
+    setResearchNote(null);
+    try {
+      const res = await legalApi.researchCitation(matterId, {
+        action,
+        ...(action === 'search_case_law' ? { query: val } : { citation: val }),
+      });
+      setResearchNote(
+        res.capturedCount > 0
+          ? `CanLaw (${action}): captured ${res.capturedCount} authority record(s).`
+          : res.ok
+            ? `CanLaw (${action}) completed.`
+            : 'CanLaw returned no verified authority.',
+      );
+      await onRefresh();
+    } catch (err) {
+      setResearchNote((err as Error).message || 'CanLaw citation research failed.');
+    } finally {
+      setResearchBusy(false);
+    }
+  };
+
+  const triggerAuthorityPdfUpload = (citation: string, canliiUrl?: string | null) => {
+    pendingUploadRef.current = { citation, canliiUrl };
+    authorityInputRef.current?.click();
+  };
+
+  const handleAuthorityPdfChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const target = pendingUploadRef.current;
+    pendingUploadRef.current = null;
+    if (!file || !target) return;
+    const cite = target.citation.trim() || file.name.replace(/\.pdf$/i, '');
+    setUploadingCite(cite);
+    setResearchNote(null);
+    try {
+      await legalApi.uploadAuthorityPdf(matterId, file, cite, target.canliiUrl);
+      setResearchNote(`Uploaded official PDF for "${cite}" — upgraded to FULL_TEXT verification.`);
+      await onRefresh();
+    } catch (err) {
+      setResearchNote((err as Error).message || 'Could not upload official CanLII PDF.');
+    } finally {
+      setUploadingCite(null);
+    }
+  };
 
   const loadSchedules = useCallback(async () => {
     setSchedulesLoading(true);
@@ -297,6 +359,84 @@ export function CitationsTab({
           </div>
         )}
 
+        <div className="panel-card p-2.5 space-y-2 text-xs" data-testid="canlaw-direct-research-bar">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--wb-ink)] inline-flex items-center gap-1.5">
+              <Search size={12} />
+              <span>1-Click CanLII / A2AJ Research &amp; PDF Upgrade</span>
+            </span>
+            <button
+              type="button"
+              className="link-btn link-btn--small inline-flex items-center gap-1"
+              disabled={Boolean(uploadingCite)}
+              onClick={() => triggerAuthorityPdfUpload(researchInput.trim() || 'Uploaded Authority')}
+              title="Upload an official CanLII PDF judgment to unlock full-text quote verification"
+            >
+              <Upload size={11} />
+              <span>Upload CanLII PDF</span>
+            </button>
+          </div>
+          <input
+            ref={authorityInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            onChange={(e) => void handleAuthorityPdfChosen(e)}
+          />
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              className="text-input flex-1 text-xs"
+              placeholder="Citation or query (e.g., 2019 SCC 65 or 2024 ONSC 1234)"
+              value={researchInput}
+              onChange={(e) => setResearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleResearch('verify_citation');
+                }
+              }}
+            />
+          </div>
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+              disabled={researchBusy || !researchInput.trim()}
+              onClick={() => void handleResearch('verify_citation')}
+            >
+              Verify
+            </button>
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+              disabled={researchBusy || !researchInput.trim()}
+              onClick={() => void handleResearch('read_case')}
+            >
+              Full Text
+            </button>
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+              disabled={researchBusy || !researchInput.trim()}
+              onClick={() => void handleResearch('note_up')}
+            >
+              Note-Up
+            </button>
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+              disabled={researchBusy || !researchInput.trim()}
+              onClick={() => void handleResearch('search_case_law')}
+            >
+              Search
+            </button>
+          </div>
+          {researchNote && (
+            <div className="text-[11px] text-[var(--wb-ink-muted)]">{researchNote}</div>
+          )}
+        </div>
+
         <div className="flex flex-wrap gap-1 px-1">
           {(
             [
@@ -429,6 +569,38 @@ export function CitationsTab({
                         {c.treatmentStatus.toUpperCase()}
                       </span>
                     )}
+                    {(isMetadataOnly || isUnverified) && (
+                      <button
+                        type="button"
+                        className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                        disabled={Boolean(uploadingCite)}
+                        onClick={() =>
+                          triggerAuthorityPdfUpload(
+                            c.canonicalCitation || c.rawCitation,
+                            c.canliiUrl,
+                          )
+                        }
+                        title="Upload official CanLII PDF to upgrade this authority to FULL_TEXT"
+                      >
+                        <Upload size={10} />
+                        <span>
+                          {uploadingCite === (c.canonicalCitation || c.rawCitation)
+                            ? 'Uploading…'
+                            : 'Upload CanLII PDF'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink-muted)]"
+                      disabled={researchBusy}
+                      onClick={() =>
+                        void handleResearch('note_up', c.canonicalCitation || c.rawCitation)
+                      }
+                      title="Re-check subsequent judicial treatment via CanLaw"
+                    >
+                      Note-Up
+                    </button>
                   </div>
 
                   {c.pinpointParagraphs?.length > 0 && (

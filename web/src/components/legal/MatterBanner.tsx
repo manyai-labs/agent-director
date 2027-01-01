@@ -4,18 +4,21 @@ import {
   Briefcase,
   ChevronDown,
   Lock,
+  Pencil,
   Plus,
   Scale,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
+import { useLegalStore } from '../../legalStore';
 import {
   formatJurisdictionLabel,
   type JurisdictionSummary,
   type Matter,
   type WorkspaceMode,
 } from '../../lib/legalApi';
+import { EditMatterModal } from './EditMatterModal';
 
 export interface MatterBannerProps {
   matters: Matter[];
@@ -51,6 +54,7 @@ export function MatterBanner({
   onOpenSrlNotice,
 }: MatterBannerProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const activeMatter = useMemo(
@@ -209,6 +213,18 @@ export function MatterBanner({
           </div>
 
           {/* Privacy Tier & Status Badges */}
+          {activeMatter && (
+            <button
+              type="button"
+              className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink-muted)]"
+              onClick={() => setEditOpen(true)}
+              data-testid="edit-matter-btn"
+              title="Edit matter title, court file number, parties, or legal hold"
+            >
+              <Pencil size={10} />
+              <span>Edit</span>
+            </button>
+          )}
           {privacyBadge && (
             <span className={privacyBadge.cls} title={privacyBadge.title}>
               {privacyBadge.icon}
@@ -306,6 +322,19 @@ export function MatterBanner({
             </button>
           )}
         </div>
+      )}
+      {editOpen && activeMatter && (
+        <EditMatterModal
+          matter={activeMatter}
+          onClose={() => setEditOpen(false)}
+          onUpdated={() => {
+            void useLegalStore.getState().loadLegalContext();
+          }}
+          onDeleted={(deletedId) => {
+            if (activeMatterId === deletedId) onSelectMatter(null);
+            void useLegalStore.getState().loadLegalContext();
+          }}
+        />
       )}
     </div>
   );

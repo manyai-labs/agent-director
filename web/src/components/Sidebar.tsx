@@ -113,6 +113,7 @@ export function Sidebar() {
   const setModal = useStore((s) => s.setModal);
   const matters = useLegalStore((s) => s.matters);
   const activeMatterId = useLegalStore((s) => s.activeMatterId);
+  const workspaceMode = useLegalStore((s) => s.profile?.workspaceMode ?? 'lawyer');
   const jurisdictions = useLegalStore((s) => s.jurisdictions);
   const selectMatter = useLegalStore((s) => s.selectMatter);
   const setCreateMatterOpen = useLegalStore((s) => s.setCreateMatterOpen);
@@ -186,31 +187,33 @@ export function Sidebar() {
       )}
 
       <div className="sidebar__scroll">
-        <div className={collapsed ? 'px-2 pb-1.5 flex justify-center' : 'px-3 pb-1.5'}>
-          <button
-            type="button"
-            data-testid="sidebar-crm-btn"
-            onClick={() => {
-              useConfigUI.getState().setView('crm');
-              set({ mobileSidebarOpen: false });
-            }}
-            aria-current={view === 'crm' ? 'page' : undefined}
-            title="Clients & Intake CRM"
-            className={`w-full flex items-center ${collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5'} rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
-              view === 'crm'
-                ? 'border-[var(--wb-accent)] bg-[var(--wb-accent-soft,rgba(99,102,241,0.12))] text-[var(--wb-ink)]'
-                : 'border-[var(--wb-border)] bg-[var(--wb-panel)] text-[var(--wb-ink-muted)] hover:text-[var(--wb-ink)]'
-            }`}
-          >
-            <span className="inline-flex items-center gap-1.5 min-w-0">
-              <Briefcase size={13} className="shrink-0" />
-              {!collapsed && <span className="truncate">Clients &amp; Intake</span>}
-            </span>
-            {!collapsed && crmBadge > 0 && (
-              <span className="wb-pill wb-pill--warn text-[10px] font-mono shrink-0">{crmBadge}</span>
-            )}
-          </button>
-        </div>
+        {workspaceMode !== 'srl' && (
+          <div className={collapsed ? 'px-2 pb-1.5 flex justify-center' : 'px-3 pb-1.5'}>
+            <button
+              type="button"
+              data-testid="sidebar-crm-btn"
+              onClick={() => {
+                useConfigUI.getState().setView('crm');
+                set({ mobileSidebarOpen: false });
+              }}
+              aria-current={view === 'crm' ? 'page' : undefined}
+              title="Clients & Intake CRM"
+              className={`w-full flex items-center ${collapsed ? 'justify-center p-2' : 'justify-between gap-2 px-2.5 py-1.5'} rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                view === 'crm'
+                  ? 'border-[var(--wb-accent)] bg-[var(--wb-accent-soft,rgba(99,102,241,0.12))] text-[var(--wb-ink)]'
+                  : 'border-[var(--wb-border)] bg-[var(--wb-panel)] text-[var(--wb-ink-muted)] hover:text-[var(--wb-ink)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <Briefcase size={13} className="shrink-0" />
+                {!collapsed && <span className="truncate">Clients &amp; Intake</span>}
+              </span>
+              {!collapsed && crmBadge > 0 && (
+                <span className="wb-pill wb-pill--warn text-[10px] font-mono shrink-0">{crmBadge}</span>
+              )}
+            </button>
+          </div>
+        )}
         <TasksIsland />
         {primary && (() => {
           const pRunning = !!live[primary.id]?.isRunning;

@@ -179,6 +179,30 @@ export function PostAssemblyView({
               body={assembledCard}
               hideInlinePreview
               onAttested={onAttested}
+              onUploadAuthorityPdf={() => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.accept = 'application/pdf,.pdf';
+                input.onchange = async () => {
+                  const file = input.files?.[0];
+                  if (!file) return;
+                  const metaCite =
+                    Array.isArray(assembledCard.citationAudit)
+                      ? assembledCard.citationAudit.find((c) => c.status === 'metadata_only')
+                      : null;
+                  const cite =
+                    metaCite?.canonicalCitation ||
+                    metaCite?.citation ||
+                    file.name.replace(/\.pdf$/i, '');
+                  try {
+                    await legalApi.uploadAuthorityPdf(matterId, file, cite, metaCite?.canliiUrl);
+                    onError(null);
+                  } catch (err) {
+                    onError((err as Error).message || 'Could not upload CanLII PDF.');
+                  }
+                };
+                input.click();
+              }}
             />
           </div>
         </div>

@@ -53,7 +53,7 @@ Under `O. Reg. 384/24` and `O. Reg. 275/26` (effective Sept 1, 2026), **every fa
 
 - **JSO / OCPP:** Max **30 MB/file** (100 MB/submission). Searchable OCR PDF (≥ 300 DPI), zero encryption/JS/XFA, embedded fonts, synchronized `/PageLabels`.
 - **Case Center:** Max **500 pages / 2 GB per PDF** (split volumes with **Level-1 bookmarks**); **Factums MUST also be uploaded in Word (`.docx`) format**; follow Standard Document Naming Protocol (`[Doc Type] - [Party Role] - [Name] - [DD-MMM-YYYY]`).
-- **Deadlines (`Rule 3.01` excludes weekends & Ontario court holidays when period < 7 days):**
+- **Deadlines (`Rule 3.01(1)(b)` excludes weekends & Ontario court holidays when period ≤ 7 days):**
   - Moving party's Notice of Motion (Form 37A), Motion Record & Factum: **≥ 7 days** before hearing (`Rules 37.07(6), 37.10(1)`).
   - Responding party's Motion Record & Factum: **≥ 4 days** before hearing (`Rule 37.10(3)`).
   - Confirmation of Motion (**Form 37B**): **by 2:00 p.m., 5 days before hearing** (`Rule 37.10.1`, mandatory conferral; confirm regional Toronto 10-day/30-day practice directions).

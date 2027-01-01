@@ -15,6 +15,9 @@ workspace_modes:
   - srl
 privacy_default: strict_local
 skill_packs:
+  - legal-disclosure-folder-intake
+  - legal-evidence-ocr-redaction-bates
+  - legal-costs-trust-calculators
   - ca-on-civil-motion-factum
   - ca-on-family-motion
   - ca-fc-motion-memo

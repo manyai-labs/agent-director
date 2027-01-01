@@ -32,7 +32,7 @@ Use this playbook for chambers applications, responses, and supporting affidavit
 
 ## 3. Strict Business-Day Timelines (`Rule 8-1` & `Rule 1-1(1)`)
 
-Unlike Ontario's `< 7 days` rule, BC Chambers timelines are counted strictly in **business days** (excluding Saturdays, Sundays, and BC court holidays):
+Unlike Ontario Civil's `≤ 7 days` rule (`R. 3.01(1)(b)`), BC Chambers timelines are counted strictly in **business days** (excluding Saturdays, Sundays, and BC court holidays):
 - **Standard Application (Form 32 + Form 109):** File and serve at least **8 business days** before the hearing (`Rule 8-1(7)`).
 - **Summary Trial Application (`Rule 9-7`):** File and serve at least **12 business days** before the hearing (`Rule 8-1(7)(a)`).
 - **Application Response (Form 33):** File and serve within **5 business days** after service of Form 32 (`Rule 8-1(9)`), or 8 business days for Rule 9-7.

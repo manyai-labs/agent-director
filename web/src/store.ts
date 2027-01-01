@@ -281,7 +281,23 @@ export const useStore = create<State>((set, get) => ({
             (r) =>
               r.body.type === 'tool-call' &&
               r.body.status === 'done' &&
-              (r.body.name === 'populate_matter_from_intake' || r.body.name === 'link_disclosure_folder'),
+              [
+                'populate_matter_from_intake',
+                'link_disclosure_folder',
+                'promote_disclosure_exhibit',
+                'save_matter_deadline',
+                'update_matter_record',
+                'update_case_guide_step',
+                'apply_srl_guided_intake',
+                'fill_official_form',
+                'redact_exhibit_pdf',
+                'bates_stamp_exhibits',
+                'ocr_evidence',
+                'transcribe_media_evidence',
+                'crm_convert_lead_to_matter',
+                'draft_matter_invoice',
+                'promote_to_precedent',
+              ].includes(r.body.name),
           )
         ) {
           useLegalStore.getState().loadLegalContext().catch(() => {});

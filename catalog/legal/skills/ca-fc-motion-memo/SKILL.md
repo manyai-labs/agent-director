@@ -36,11 +36,11 @@ The Federal Court expressly affirms there is **no adverse inference** from trans
 - **Form 359:** Notice of Motion (`Rule 359`).
 - **Form 80A:** Affidavit (`Rule 80`; use Forms `80B`/`80C` where an interpreter is required).
 - **Form 146A / 146B:** Affidavit of Service / Solicitor's Certificate of Service (`Rule 146`).
-- **Strict Personal Knowledge (`Rule 81(1)`):** Federal Court affidavits MUST be confined to facts within the **personal knowledge** of the deponent. Statements on information and belief are generally inadmissible on applications and final dispositions (and attract adverse inference under `Rule 81(2)` even where permitted on interlocutory motions). Flag any hearsay phrasing (`I am informed`, `I am advised`, `I believe`) as a blocking/high-severity evidentiary defect.
+- **Personal Knowledge vs. Interlocutory Motions (`Rule 81(1)`):** Federal Court affidavits MUST be confined to facts within the **personal knowledge** of the deponent on applications (including judicial reviews), summary judgment/trial motions, and final dispositions. On ordinary interlocutory motions only, statements on information and belief may be included with named grounds, though `Rule 81(2)` permits an adverse inference if a firsthand witness was available. Flag any unattributed hearsay or hearsay on an application as a blocking defect.
 
 ## 4. E-Filing Portal & Deadlines
 
 - **Portal Requirements:** Unlocked PDF only, **≤ 100 MB** per upload (~500 pages; split into Volumes if larger), searchable OCR text on every page, **Level-1 bookmarks at every tab and exhibit**, hyperlinked TOC, and hyperlinked CanLII / neutral citations (`YYYY FC #`, `YYYY FCA #`, `YYYY SCC #`).
-- **Rule 369 Written Motions:** Respondent serves & files responding motion record within **10 days** of service (`Rule 369(2)`); moving party serves & files reply within **4 days** (`Rule 369(3)`).
-- **Rule 6 Time Computation:** Periods `< 7 days` exclude Saturdays, Sundays, and holidays. **Seasonal Recess (`Rule 6(2)`):** December 21 through January 7 is excluded from computation of time — always check the deterministic deadline engine when timelines cross December/January.
+- **Oral & Written Motions (`Rules 364, 365, 369`):** Oral motion moving record ≥ **3 days** before hearing (`R. 364(3)`); oral responding record by 2:00 p.m. **2 days** before hearing (`R. 365(1)(a)`). Written motions (`R. 369`): responding record within **10 days** of service (`R. 369(2)`); reply within **4 days** (`R. 369(3)`).
+- **Rule 6 Time Computation:** Under `Rule 6(2)`, periods `< 7 days` exclude Saturdays, Sundays, and holidays. Under **Seasonal Recess (`Rule 6(3)`)**, December 21 through January 7 is excluded from computation of time — always use `compute_court_deadline` when timelines cross December/January.
 - **Human Verification Gate:** Every authority must be verified via `canlaw` MCP (`read_case` + `case_treatment`) and attested by a human before filing.

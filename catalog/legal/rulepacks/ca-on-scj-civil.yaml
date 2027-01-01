@@ -175,7 +175,7 @@ deadlines:
       cutoff_time: null
       rule_ref: "Rules 37.07(6), 37.10(1), 3.01(1)"
       conferral_required: false
-      notes: "Must be served at least 7 days before the hearing (calendar days; rolls back to prior business day if landing on weekend/holiday)."
+      notes: "Must be served at least 7 days before the hearing (Rule 3.01(1)(b) excludes Saturdays, Sundays, and Ontario court holidays when the prescribed period is 7 days or less)."
     - id: moving_factum
       label: "Serve and file Moving Party's Factum (with Rule 4.06.1 Certificate)"
       trigger: hearing_date

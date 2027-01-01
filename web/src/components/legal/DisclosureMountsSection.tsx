@@ -1,11 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderLock, FolderPlus, RefreshCw, ShieldAlert, Unlink } from 'lucide-react';
+import {
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Folder,
+  FolderLock,
+  FolderOpen,
+  FolderPlus,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Unlink,
+  Upload,
+} from 'lucide-react';
+import { api } from '../../lib/api';
 import {
   SOURCE_ORIGIN_META,
   legalApi,
   type MatterDisclosureMount,
   type SourceOrigin,
 } from '../../lib/legalApi';
+import { useStore } from '../../store';
 import { formatBytes } from '../config/ui';
 
 export interface DisclosureMountsSectionProps {
@@ -13,6 +29,9 @@ export interface DisclosureMountsSectionProps {
   jurisdiction: string;
   onChanged?: () => void;
 }
+
+type BrowseState = Awaited<ReturnType<typeof legalApi.browseLocalFolders>>;
+type MountFilesState = Awaited<ReturnType<typeof legalApi.listDisclosureFiles>>;
 
 export function DisclosureMountsSection({
   matterId,
@@ -25,6 +44,7 @@ export function DisclosureMountsSection({
   const [mounts, setMounts] = useState<MatterDisclosureMount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [hostPath, setHostPath] = useState('');
   const [label, setLabel] = useState('');
@@ -32,6 +52,18 @@ export function DisclosureMountsSection({
   const [pubBanNote, setPubBanNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [detachingId, setDetachingId] = useState<string | null>(null);
+
+  // Interactive safe local folder picker
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerData, setPickerData] = useState<BrowseState | null>(null);
+
+  // Per-mount expandable file browser
+  const [expandedMountId, setExpandedMountId] = useState<string | null>(null);
+  const [mountFiles, setMountFiles] = useState<MountFilesState | null>(null);
+  const [mountFilesBusy, setMountFilesBusy] = useState(false);
+  const [promotingRelPath, setPromotingRelPath] = useState<string | null>(null);
+  const [autoFillingMountId, setAutoFillingMountId] = useState<string | null>(null);
 
   const loadMounts = useCallback(async () => {
     setLoading(true);
@@ -51,9 +83,85 @@ export function DisclosureMountsSection({
     setHostPath('');
     setLabel('');
     setPubBanNote('');
+    setNotice(null);
+    setPickerOpen(false);
+    setExpandedMountId(null);
+    setMountFiles(null);
     setSourceOrigin(jurisdiction === 'ca-criminal' ? 'crown_disclosure' : 'opposing_discovery_r30_1');
     void loadMounts();
   }, [matterId, jurisdiction, loadMounts]);
+
+  const loadLocalFolderPicker = async (dir?: string) => {
+    setPickerBusy(true);
+    setError(null);
+    try {
+      const res = await legalApi.browseLocalFolders(dir);
+      setPickerData(res);
+      setPickerOpen(true);
+    } catch (err) {
+      setError((err as Error).message || 'Could not browse local folders.');
+    } finally {
+      setPickerBusy(false);
+    }
+  };
+
+  const loadMountFiles = async (mountId: string, subPath = '') => {
+    setMountFilesBusy(true);
+    setError(null);
+    try {
+      const res = await legalApi.listDisclosureFiles(matterId, mountId, subPath, 150);
+      setExpandedMountId(mountId);
+      setMountFiles(res);
+    } catch (err) {
+      setError((err as Error).message || 'Could not list files inside disclosure folder.');
+    } finally {
+      setMountFilesBusy(false);
+    }
+  };
+
+  const handlePromoteFile = async (mountId: string, relPath: string) => {
+    if (promotingRelPath) return;
+    setPromotingRelPath(relPath);
+    setError(null);
+    setNotice(null);
+    try {
+      await legalApi.promoteDisclosureFile(matterId, mountId, { relPath });
+      setNotice(`Promoted "${relPath}" into immutable 0444 SHA-256 Matter Evidence.`);
+      onChanged?.();
+    } catch (err) {
+      setError((err as Error).message || 'Could not promote file to evidence.');
+    } finally {
+      setPromotingRelPath(null);
+    }
+  };
+
+  const handleAutoFillWithAi = async (mount: MatterDisclosureMount) => {
+    if (autoFillingMountId) return;
+    setAutoFillingMountId(mount.id);
+    setError(null);
+    try {
+      const store = useStore.getState();
+      const target =
+        store.bots.find((b) => b.id === store.selectedBotId) ??
+        store.bots.find((b) => /legal director/i.test(b.name)) ??
+        store.bots[0];
+      if (!target) {
+        setError('No active bot available to run folder auto-intake.');
+        return;
+      }
+      if (store.selectedBotId !== target.id) store.selectBot(target.id);
+      await api.send(
+        target.id,
+        `Inspect the read-only linked folder "${mount.label}" (${mount.hostPath}) using list_disclosure_files, search_disclosure, and read_disclosure_file. Extract court details, all parties, deadlines, and key pleadings, then call populate_matter_from_intake once so I can approve everything in one click.`,
+        { matterId },
+      );
+      setNotice(`Sent folder auto-intake instruction for "${mount.label}" to ${target.name}.`);
+    } catch (err) {
+      setError((err as Error).message || 'Could not trigger AI folder auto-intake.');
+    } finally {
+      setAutoFillingMountId(null);
+    }
+  };
 
   const handleAttach = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +179,7 @@ export function DisclosureMountsSection({
       setLabel('');
       setPubBanNote('');
       setShowForm(false);
+      setPickerOpen(false);
       await loadMounts();
       onChanged?.();
     } catch (err) {
@@ -86,6 +195,10 @@ export function DisclosureMountsSection({
     setError(null);
     try {
       await legalApi.detachDisclosureMount(matterId, mount.id);
+      if (expandedMountId === mount.id) {
+        setExpandedMountId(null);
+        setMountFiles(null);
+      }
       await loadMounts();
       onChanged?.();
     } catch (err) {
@@ -129,6 +242,11 @@ export function DisclosureMountsSection({
           {error}
         </div>
       )}
+      {notice && (
+        <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)] px-2.5 py-1.5 text-[11px]">
+          {notice}
+        </div>
+      )}
 
       {showForm && (
         <form onSubmit={handleAttach} className="panel-card p-3 space-y-2 text-xs">
@@ -138,10 +256,24 @@ export function DisclosureMountsSection({
             into immutable SHA-256 exhibits—without copying the full folder.
           </div>
 
-          <label className="block space-y-1">
-            <span className="text-[11px] font-medium text-[var(--wb-ink-muted)]">
-              Local Folder Path (absolute)
-            </span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--wb-ink-muted)]">
+                Local Folder Path (absolute)
+              </span>
+              <button
+                type="button"
+                className="link-btn link-btn--small inline-flex items-center gap-1 text-[11px]"
+                disabled={pickerBusy}
+                onClick={() =>
+                  pickerOpen ? setPickerOpen(false) : void loadLocalFolderPicker(hostPath.trim() || undefined)
+                }
+                data-testid="browse-local-folders-btn"
+              >
+                <FolderOpen size={11} />
+                <span>{pickerBusy ? 'Loading…' : pickerOpen ? 'Hide Browser' : 'Browse Folders'}</span>
+              </button>
+            </div>
             <input
               type="text"
               required
@@ -151,7 +283,80 @@ export function DisclosureMountsSection({
               className="w-full rounded-lg border border-[var(--wb-border)] bg-[var(--wb-panel)] px-2.5 py-1.5 text-xs font-mono text-[var(--wb-ink)]"
               data-testid="disclosure-mount-path-input"
             />
-          </label>
+          </div>
+
+          {pickerOpen && pickerData && (
+            <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2 space-y-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1">
+                {pickerData.quickRoots.map((qr) => (
+                  <button
+                    key={qr.path}
+                    type="button"
+                    className="wb-pill cursor-pointer hover:border-[var(--wb-ink)]"
+                    onClick={() => void loadLocalFolderPicker(qr.path)}
+                  >
+                    {qr.label}
+                  </button>
+                ))}
+                {pickerData.parentDir && (
+                  <button
+                    type="button"
+                    className="wb-pill cursor-pointer hover:border-[var(--wb-ink)]"
+                    onClick={() => void loadLocalFolderPicker(pickerData.parentDir!)}
+                  >
+                    <ArrowUp size={10} />
+                    <span>Up</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--wb-ink-subtle)]">
+                <span className="truncate">{pickerData.currentDir}</span>
+                {pickerData.canMountCurrent && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm text-[10.5px] shrink-0"
+                    onClick={() => {
+                      setHostPath(pickerData.currentDir);
+                      setPickerOpen(false);
+                    }}
+                  >
+                    Select This Folder
+                  </button>
+                )}
+              </div>
+              <div className="max-h-36 overflow-y-auto divide-y divide-[var(--wb-border)] rounded border border-[var(--wb-border)] bg-[var(--wb-panel)]">
+                {pickerData.folders.length === 0 ? (
+                  <div className="px-2 py-1.5 text-[var(--wb-ink-subtle)]">No subfolders here.</div>
+                ) : (
+                  pickerData.folders.map((f) => (
+                    <div key={f.path} className="px-2 py-1 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1.5 text-left text-[var(--wb-ink)] hover:underline truncate cursor-pointer min-w-0"
+                        onClick={() => void loadLocalFolderPicker(f.path)}
+                      >
+                        <Folder size={11} className="shrink-0 text-[var(--wb-ink-muted)]" />
+                        <span className="truncate">{f.name}</span>
+                      </button>
+                      {f.canMount && (
+                        <button
+                          type="button"
+                          className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] shrink-0"
+                          onClick={() => {
+                            setHostPath(f.path);
+                            if (!label.trim()) setLabel(f.name);
+                            setPickerOpen(false);
+                          }}
+                        >
+                          Use
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-1">
@@ -220,9 +425,8 @@ export function DisclosureMountsSection({
 
       {!loading && mounts.length === 0 && !showForm && (
         <div className="rounded-lg border border-dashed border-[var(--wb-border)] px-3 py-2 text-[11px] text-[var(--wb-ink-subtle)]">
-          No local disclosure folders linked. Click <strong>Link Folder</strong> to give bots
-          read-only search &amp; inspection access to large disclosure sets (e.g. multi-GB Crown
-          disclosure) without uploading everything into the vault.
+          No local disclosure folders linked. Click <strong>Link Folder</strong> to browse and give
+          bots read-only access to large case or Crown disclosure sets without duplicating files.
         </div>
       )}
 
@@ -233,6 +437,7 @@ export function DisclosureMountsSection({
             const originPillClass = originMeta.restricted
               ? 'bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)]'
               : 'bg-[var(--wb-ok-bg)] text-[var(--wb-ok-ink)]';
+            const isExpanded = expandedMountId === m.id;
             return (
               <div
                 key={m.id}
@@ -275,6 +480,94 @@ export function DisclosureMountsSection({
                 <div className="rounded bg-[var(--wb-panel-muted)] border border-[var(--wb-border)] px-2 py-1 font-mono text-[10.5px] text-[var(--wb-ink-muted)] truncate">
                   {m.hostPath}
                 </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                    disabled={!m.available || mountFilesBusy}
+                    onClick={() =>
+                      isExpanded ? setExpandedMountId(null) : void loadMountFiles(m.id, '')
+                    }
+                  >
+                    {isExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                    <span>{isExpanded ? 'Hide Files' : 'Browse Files'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                    disabled={!m.available || autoFillingMountId === m.id}
+                    onClick={() => void handleAutoFillWithAi(m)}
+                    title="Ask AI to inspect this folder and auto-populate court details, parties, deadlines & conflicts"
+                  >
+                    <Sparkles size={10} />
+                    <span>
+                      {autoFillingMountId === m.id ? 'Starting…' : 'Auto-Fill Matter with AI'}
+                    </span>
+                  </button>
+                </div>
+
+                {isExpanded && mountFiles && (
+                  <div className="rounded-lg border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-[var(--wb-ink-subtle)]">
+                      <span className="truncate">/{mountFiles.subPath || ''}</span>
+                      {mountFiles.subPath && (
+                        <button
+                          type="button"
+                          className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] shrink-0"
+                          onClick={() => {
+                            const parts = mountFiles.subPath.split('/').filter(Boolean);
+                            parts.pop();
+                            void loadMountFiles(m.id, parts.join('/'));
+                          }}
+                        >
+                          <ArrowUp size={10} />
+                          <span>Up</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-48 overflow-y-auto divide-y divide-[var(--wb-border)] rounded border border-[var(--wb-border)] bg-[var(--wb-panel)]">
+                      {mountFiles.entries.length === 0 ? (
+                        <div className="px-2 py-1.5 text-[var(--wb-ink-subtle)]">Folder is empty.</div>
+                      ) : (
+                        mountFiles.entries.map((ent) => (
+                          <div key={ent.relPath} className="px-2 py-1 flex items-center justify-between gap-2">
+                            {ent.kind === 'dir' ? (
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1.5 text-left text-[var(--wb-ink)] hover:underline truncate cursor-pointer min-w-0"
+                                onClick={() => void loadMountFiles(m.id, ent.relPath)}
+                              >
+                                <Folder size={11} className="shrink-0 text-[var(--wb-ink-muted)]" />
+                                <span className="truncate">{ent.name}/</span>
+                              </button>
+                            ) : (
+                              <>
+                                <span className="inline-flex items-center gap-1.5 truncate min-w-0 text-[var(--wb-ink)]">
+                                  <FileText size={11} className="shrink-0 text-[var(--wb-ink-subtle)]" />
+                                  <span className="truncate" title={ent.relPath}>{ent.name}</span>
+                                  <span className="text-[10px] text-[var(--wb-ink-subtle)] shrink-0">
+                                    ({formatBytes(ent.sizeBytes ?? 0)})
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] shrink-0"
+                                  disabled={promotingRelPath === ent.relPath}
+                                  onClick={() => void handlePromoteFile(m.id, ent.relPath)}
+                                  title="Copy into immutable 0444 SHA-256 Matter Evidence"
+                                >
+                                  <Upload size={10} />
+                                  <span>{promotingRelPath === ent.relPath ? 'Copying…' : 'Promote'}</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {m.publicationBan?.note && (
                   <div className="rounded-md bg-[var(--wb-danger-bg)] text-[var(--wb-danger-ink)] px-2 py-1 text-[11px]">

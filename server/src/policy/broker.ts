@@ -81,6 +81,19 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'list_disclosure_files',
   'search_disclosure',
   'read_disclosure_file',
+  'calculate_legal_financials',
+  'list_official_forms',
+  'inspect_official_form',
+  'get_case_guide',
+  'search_firm_precedents',
+  'build_evidence_timeline',
+  'find_contradictions',
+  'generate_hearing_prep',
+  'generate_costs_outline',
+  'diff_document_versions',
+  'get_trust_and_billing_summary',
+  'crm_get_engagement_kyc_status',
+  'preview_portal_package',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
@@ -97,6 +110,18 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'link_disclosure_folder',
   'populate_matter_from_intake',
   'promote_disclosure_exhibit',
+  'update_case_guide_step',
+  'ocr_evidence',
+  'transcribe_media_evidence',
+  'fill_official_form',
+  'promote_to_precedent',
+  'redact_exhibit_pdf',
+  'bates_stamp_exhibits',
+  'draft_matter_invoice',
+  'apply_srl_guided_intake',
+  'crm_convert_lead_to_matter',
+  'save_matter_deadline',
+  'update_matter_record',
   'send_to_bot',
   'post_to_group',
   'delegate_task',
@@ -392,6 +417,9 @@ export function defaultModeForTool(toolKey: string): PolicyMode {
     lower === 'assemble_court_document' ||
     lower === 'record_time_entry' ||
     lower === 'promote_disclosure_exhibit' ||
+    lower === 'update_case_guide_step' ||
+    lower === 'ocr_evidence' ||
+    lower === 'transcribe_media_evidence' ||
     lower === 'send_to_bot' ||
     lower === 'post_to_group' ||
     lower === 'delegate_task' ||
@@ -490,6 +518,18 @@ export function evaluatePolicy(opts: {
       link_disclosure_folder: 'link a local host disclosure/case folder READ-ONLY to the active legal matter',
       populate_matter_from_intake: 'auto-populate the active matter (court details, parties, deadlines, conflict check, CRM client & key exhibits)',
       promote_disclosure_exhibit: 'copy a selected disclosure document into immutable matter Evidence (0444 SHA-256)',
+      update_case_guide_step: 'update the Case Coach proceeding track or checklist step',
+      ocr_evidence: 'run offline 300 DPI OCR on a matter exhibit',
+      transcribe_media_evidence: 'transcribe or attach a transcript for an audio/video exhibit',
+      fill_official_form: 'fill an official court form and run 3-layer Pre-Filing Validation',
+      promote_to_precedent: 'scrub client identifiers and promote a draft into the Firm Precedent Library',
+      redact_exhibit_pdf: 'permanently burn-in redact PII from a PDF exhibit (preserving 0444 original)',
+      bates_stamp_exhibits: 'stamp sequential Bates numbers onto PDF exhibits and build an index CSV',
+      draft_matter_invoice: 'issue a Statement of Account invoice for the active legal matter',
+      apply_srl_guided_intake: 'set up a plain-English SRL case folder, parties, deadlines, and starter draft',
+      crm_convert_lead_to_matter: 'convert a conflict-cleared CRM lead into an active legal matter & Client Portal',
+      save_matter_deadline: 'add or update a court deadline on the active legal matter',
+      update_matter_record: 'add a party or update metadata on the active legal matter',
       crm_upsert_contact_or_lead: 'create or update a Legal CRM contact or Conflict-First lead',
       crm_schedule_recheck: 'schedule a future Legal CRM follow-up recheck',
       crm_log_touchpoint: 'log an internal Legal CRM touchpoint',

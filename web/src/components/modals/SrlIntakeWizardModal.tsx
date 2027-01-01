@@ -1,5 +1,19 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Plus, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  FilePlus2,
+  MessageSquare,
+  Plus,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { api } from '../../lib/api';
+import { useStore } from '../../store';
 import { Modal } from './Modal';
 import {
   DEFAULT_JURISDICTIONS,
@@ -13,6 +27,7 @@ export interface SrlIntakeWizardModalProps {
   matter?: Matter | null;
   onClose: () => void;
   onCompleted: (result: SrlIntakeResult) => void;
+  onLaunchAction?: (action: 'open_builder' | 'upload_evidence') => void;
 }
 
 const SITUATION_CARDS: {
@@ -65,7 +80,19 @@ const SITUATION_CARDS: {
   },
 ];
 
-export function SrlIntakeWizardModal({ matter, onClose, onCompleted }: SrlIntakeWizardModalProps) {
+const QUICK_REGIONS: { label: string; jurisdictionId: string }[] = [
+  { label: 'BC Supreme Court', jurisdictionId: 'ca-bc-sc' },
+  { label: 'Alberta King’s Bench', jurisdictionId: 'ca-ab-kb' },
+  { label: 'Québec Cour supérieure', jurisdictionId: 'ca-qc-cs' },
+  { label: 'US Federal (FRCP)', jurisdictionId: 'us-fed-frcp' },
+];
+
+export function SrlIntakeWizardModal({
+  matter,
+  onClose,
+  onCompleted,
+  onLaunchAction,
+}: SrlIntakeWizardModalProps) {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [situation, setSituation] = useState<SrlSituationCategory>('small_claims');
   const [jurisdictionId, setJurisdictionId] = useState<string>(matter?.jurisdiction || 'ca-on-small-claims');
@@ -189,7 +216,56 @@ export function SrlIntakeWizardModal({ matter, onClose, onCompleted }: SrlIntake
                 ))}
               </ol>
             </div>
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {onLaunchAction && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm text-xs"
+                    onClick={() => {
+                      onClose();
+                      onLaunchAction('upload_evidence');
+                    }}
+                  >
+                    <Upload size={12} />
+                    <span>Upload Evidence</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm text-xs"
+                    onClick={() => {
+                      onClose();
+                      onLaunchAction('open_builder');
+                    }}
+                  >
+                    <FilePlus2 size={12} />
+                    <span>Open Starter Form</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm text-xs"
+                onClick={async () => {
+                  const store = useStore.getState();
+                  const target =
+                    store.bots.find((b) => b.id === store.selectedBotId) ??
+                    store.bots.find((b) => /legal director/i.test(b.name)) ??
+                    store.bots[0];
+                  if (target) {
+                    if (store.selectedBotId !== target.id) store.selectBot(target.id);
+                    await api.send(
+                      target.id,
+                      `I just completed Guided Case Setup for "${result.matter.title}". Please review my starter draft (${result.starterDraftRelPath}) and deadlines, and walk me through my very first step in plain English.`,
+                      { matterId: result.matter.id },
+                    );
+                  }
+                  onClose();
+                }}
+              >
+                <MessageSquare size={12} />
+                <span>Start Coaching in Chat</span>
+              </button>
               <button type="button" className="btn btn--primary btn--sm" onClick={onClose}>
                 Open Case Guide
               </button>
@@ -213,6 +289,24 @@ export function SrlIntakeWizardModal({ matter, onClose, onCompleted }: SrlIntake
                   <div className="text-[11px] text-[var(--wb-ink-subtle)] mt-0.5 leading-snug">
                     {card.desc}
                   </div>
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-[var(--wb-ink-subtle)]">Outside Ontario? Quick pick:</span>
+              {QUICK_REGIONS.map((r) => (
+                <button
+                  key={r.jurisdictionId}
+                  type="button"
+                  className={`wb-pill cursor-pointer hover:border-[var(--wb-ink)] ${
+                    jurisdictionId === r.jurisdictionId ? 'border-[var(--wb-ink)] font-semibold text-[var(--wb-ink)]' : ''
+                  }`}
+                  onClick={() => {
+                    setSituation('civil_motion');
+                    setJurisdictionId(r.jurisdictionId);
+                  }}
+                >
+                  {r.label}
                 </button>
               ))}
             </div>
@@ -447,7 +541,11 @@ export function SrlIntakeWizardModal({ matter, onClose, onCompleted }: SrlIntake
               <button
                 type="button"
                 className="btn btn--primary btn--sm"
-                disabled={step === 2 && myFullName.trim().length < 2}
+                disabled={
+                  (step === 2 && myFullName.trim().length < 2) ||
+                  (step === 3 &&
+                    (summaryPlainEnglish.trim().length < 5 || reliefSought.trim().length < 3))
+                }
                 onClick={() => setStep((s) => (s + 1) as 1 | 2 | 3 | 4)}
               >
                 <span>Next</span>
@@ -457,7 +555,12 @@ export function SrlIntakeWizardModal({ matter, onClose, onCompleted }: SrlIntake
               <button
                 type="button"
                 className="btn btn--primary btn--sm"
-                disabled={submitting || myFullName.trim().length < 2}
+                disabled={
+                  submitting ||
+                  myFullName.trim().length < 2 ||
+                  summaryPlainEnglish.trim().length < 5 ||
+                  reliefSought.trim().length < 3
+                }
                 onClick={() => void handleSubmit()}
                 data-testid="srl-intake-submit-btn"
               >

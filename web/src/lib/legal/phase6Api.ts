@@ -351,4 +351,138 @@ export const legalPhase6Api = {
       payload,
     );
   },
+
+  listDisclosureFiles(
+    matterId: string,
+    mountId: string,
+    subPath = '',
+    limit = 120,
+  ): Promise<{
+    ok: true;
+    mount: MatterDisclosureMount;
+    subPath: string;
+    entries: { name: string; relPath: string; kind: 'dir' | 'file'; sizeBytes?: number }[];
+    truncated: boolean;
+  }> {
+    const qs = new URLSearchParams();
+    if (subPath) qs.set('subPath', subPath);
+    qs.set('limit', String(limit));
+    return apiJson(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts/${encodeURIComponent(mountId)}/files?${qs.toString()}`,
+    );
+  },
+
+  browseLocalFolders(dir?: string): Promise<{
+    ok: true;
+    currentDir: string;
+    parentDir: string | null;
+    canMountCurrent: boolean;
+    quickRoots: { label: string; path: string }[];
+    folders: { name: string; path: string; canMount: boolean }[];
+  }> {
+    const qs = dir ? `?dir=${encodeURIComponent(dir)}` : '';
+    return apiJson('GET', `/legal/local-folders${qs}`);
+  },
+
+  researchCitation(
+    matterId: string,
+    payload: {
+      action:
+        | 'verify_citation'
+        | 'read_case'
+        | 'note_up'
+        | 'case_treatment'
+        | 'search_case_law'
+        | 'verify_authorities';
+      citation?: string;
+      query?: string;
+      court?: string;
+      text?: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    action: string;
+    result: unknown;
+    capturedCount: number;
+    citations: import('./types-core').MatterCitation[];
+  }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/citations/research`, payload);
+  },
+
+  getCanlawUsage(): Promise<{ ok: true; available: boolean; usage: Record<string, unknown> | null }> {
+    return apiJson('GET', '/legal/canlaw-usage');
+  },
+
+  listMatterDrafts(
+    matterId: string,
+  ): Promise<{ ok: true; drafts: { name: string; relPath: string; size: number; modifiedAt: number }[] }> {
+    return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}/drafts`);
+  },
+
+  readMatterDraft(
+    matterId: string,
+    filename: string,
+  ): Promise<{ ok: true; filename: string; path: string; size: number; truncated: boolean; content: string }> {
+    return apiJson(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/drafts/${encodeURIComponent(filename)}`,
+    );
+  },
+
+  getAlertsSummary(): Promise<{
+    ok: true;
+    totalCount: number;
+    overdueCount: number;
+    criticalCount: number;
+    deadlines: {
+      id: string;
+      matterId: string;
+      matterTitle: string;
+      title: string;
+      dueAt: number;
+      ruleRef: string;
+      daysUntil: number;
+      severity: 'overdue' | 'critical' | 'upcoming';
+    }[];
+    pendingAttestations: {
+      checkId: string;
+      matterId: string;
+      matterTitle: string;
+      formCode: string;
+      verdict: string;
+      createdAt: number;
+    }[];
+    dueRechecks: {
+      id: string;
+      matterId: string | null;
+      leadId: string | null;
+      recheckKind: string;
+      reason: string;
+      runAfterMs: number;
+    }[];
+  }> {
+    return apiJson('GET', '/legal/alerts-summary');
+  },
+
+  async uploadClientPortalDocument(
+    matterId: string,
+    file: File,
+    label?: string,
+  ): Promise<{ ok: true; evidence: MatterEvidence }> {
+    const res = await fetch(`/api/legal/matters/${encodeURIComponent(matterId)}/client-upload`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Legal-Filename': encodeURIComponent(file.name),
+        'X-Legal-Mime-Type': file.type || 'application/octet-stream',
+        ...(label ? { 'X-Legal-Exhibit-Label': encodeURIComponent(label) } : {}),
+      },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || `Upload failed (HTTP ${res.status})`);
+    return data;
+  },
 };

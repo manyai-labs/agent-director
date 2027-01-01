@@ -14,9 +14,12 @@ export interface SrlOnboardingModalProps {
 const REFERRAL_LINKS = [
   { label: 'Legal Aid Ontario', href: 'https://www.legalaid.on.ca' },
   { label: 'Pro Bono Ontario', href: 'https://www.probonoontario.org' },
-  { label: 'Steps to Justice', href: 'https://stepstojustice.ca' },
+  { label: 'Steps to Justice (CLEO)', href: 'https://stepstojustice.ca' },
   { label: 'Legal Aid BC', href: 'https://legalaid.bc.ca' },
   { label: 'Legal Aid Alberta', href: 'https://www.legalaid.ab.ca' },
+  { label: 'Éducaloi (Québec)', href: 'https://educaloi.qc.ca' },
+  { label: 'Aide juridique Québec', href: 'https://www.csj.qc.ca' },
+  { label: 'Federal Court SRL Guide', href: 'https://www.fct-cf.gc.ca/en/pages/representing-yourself' },
 ];
 
 export function SrlOnboardingModal({ onAccepted, onCancel, required = false }: SrlOnboardingModalProps) {

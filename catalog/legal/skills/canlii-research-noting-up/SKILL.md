@@ -27,11 +27,11 @@ Research produces **verified primary authorities**, never recalled citations. Ev
 ## 3. Full-Text Coverage & Fail-Closed `METADATA_ONLY` Honesty
 
 Understand exact API coverage boundaries:
-- **A2AJ Full Text:** Covers `SCC`, `ONCA`, `FC`, `FCA`, `TCC`, BC and NS courts, federal tribunals, and federal/provincial statutes — **does NOT provide full judgment text for `ONSC`, `ONSCDC`, or `ONCJ`**.
-- **CanLII API:** Provides metadata and citator (`get_case`, `note_up`, `case_citations`, `recent_decisions`) across all Canadian courts including `ONSC`, `ONSCDC`, and `ONCJ`, without raw judgment full text.
+- **A2AJ Full Text:** Covers `SCC`, `ONCA`, `FC`, `FCA`, `TCC`, `BCCA`, `BCSC`, `NSCA`, `NSSC`, federal/provincial tribunals (`CHRT`, `SST`, `ONHRTO`, `RAD`, `RPD`, etc.), and federal/provincial statutes — **does NOT provide full judgment text for `ONSC`, `ONSCDC`, `ONCJ`, `ABKB`, `ABCA`, `QCCS`, `QCCA`, or `BCPC`**.
+- **CanLII API:** Provides metadata and citator (`get_case`, `note_up`, `case_citations`, `recent_decisions`) across all Canadian courts including `ONSC`, `ONCJ`, `ABKB`, `ABCA`, `QCCS`, `QCCA`, and `BCPC`, without raw judgment full text.
 - **Mandatory Fail-Closed Rule (ON Rule 4.06.1(2.1)–(2.2) / O. Reg. 275/26):**
   - When full judgment text is retrieved via A2AJ (`read_case`) or an official CanLII PDF uploaded into `evidence/authorities/`, set `verificationDepth = "full_text"` and verify every verbatim quote character-for-character against the cached text.
-  - When ONLY metadata/citator records exist (e.g., an `ONSC` decision without an uploaded official PDF), set `verificationDepth = "metadata_only"`, supply the exact CanLII URL, and **HARD-BLOCK verbatim quotations and unverified pinpoints** until a human uploads and verifies the official CanLII judgment PDF.
+  - When ONLY metadata/citator records exist (e.g., an `ONSC`, `ABKB`, `QCCS`, or `BCPC` decision without an uploaded official PDF), set `verificationDepth = "metadata_only"`, supply the exact CanLII URL, and **HARD-BLOCK verbatim quotations and unverified pinpoints** until a human uploads and verifies the official CanLII judgment PDF. Never treat `unverifiable` or `repealed` outputs as verified.
 
 ## 4. Mandatory Noting-Up & Verification Ledger
 

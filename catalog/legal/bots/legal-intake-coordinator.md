@@ -18,6 +18,8 @@ workspace_modes:
 privacy_default: strict_local
 skill_packs:
   - legal-intake-kyc-conflicts
+  - legal-disclosure-folder-intake
+  - legal-srl-hearing-settlement-prep
 ---
 
 # Legal Intake & Client-Care Coordinator

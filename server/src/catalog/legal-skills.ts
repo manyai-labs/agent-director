@@ -29,6 +29,11 @@ export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly str
   'legal-director': [
     'legal-case-coach',
     'legal-intake-kyc-conflicts',
+    'legal-disclosure-folder-intake',
+    'legal-evidence-ocr-redaction-bates',
+    'legal-contradictions-cross-exam',
+    'legal-costs-trust-calculators',
+    'legal-srl-hearing-settlement-prep',
     'adversarial-legal-council',
     'ca-on-civil-motion-factum',
     'ca-on-family-motion',
@@ -43,12 +48,16 @@ export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly str
   ],
   'legal-intake-coordinator': [
     'legal-intake-kyc-conflicts',
+    'legal-disclosure-folder-intake',
+    'legal-srl-hearing-settlement-prep',
   ],
   'canlii-researcher': [
     'canlii-research-noting-up',
   ],
   'motion-affidavit-drafter': [
     'affidavit-integrity-commissioning',
+    'legal-contradictions-cross-exam',
+    'legal-costs-trust-calculators',
     'ca-on-civil-motion-factum',
     'ca-on-family-motion',
     'ca-fc-motion-memo',
@@ -63,6 +72,7 @@ export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly str
   'filing-compliance-auditor': [
     'affidavit-integrity-commissioning',
     'canlii-research-noting-up',
+    'legal-evidence-ocr-redaction-bates',
     'ca-on-civil-motion-factum',
     'ca-on-family-motion',
     'ca-fc-motion-memo',
@@ -75,6 +85,9 @@ export const DEFAULT_LEGAL_BOT_SKILL_PACKS: Readonly<Record<string, readonly str
     'us-fed-motion-brief',
   ],
   'dockets-deadlines-clerk': [
+    'legal-disclosure-folder-intake',
+    'legal-evidence-ocr-redaction-bates',
+    'legal-costs-trust-calculators',
     'ca-on-civil-motion-factum',
     'ca-on-family-motion',
     'ca-fc-motion-memo',

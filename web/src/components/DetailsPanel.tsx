@@ -273,11 +273,16 @@ export function DetailsPanel() {
     }
   }, [bot?.kind, tab]);
 
+  const prevMatterIdRef = useRef<string | null>(activeMatter?.id ?? null);
   useEffect(() => {
-    if (!activeMatter && tab === 'legal') {
+    const curId = activeMatter?.id ?? null;
+    if (!curId && tab === 'legal') {
       setTab('activity');
+    } else if (curId && curId !== prevMatterIdRef.current) {
+      setTab('legal');
     }
-  }, [activeMatter, tab]);
+    prevMatterIdRef.current = curId;
+  }, [activeMatter?.id, tab]);
 
   useEffect(() => {
     let alive = true;

@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileSearch,
   FileText,
+  Mic,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -25,6 +26,7 @@ import {
 import { formatBytes } from '../config/ui';
 import { BatesStampDrawer } from './BatesStampDrawer';
 import { DisclosureMountsSection } from './DisclosureMountsSection';
+import { MediaTranscribeDrawer } from './MediaTranscribeDrawer';
 import { InlineEvidencePdfPreview, PdfRedactionDrawer } from './PdfRedactionDrawer';
 
 function nextExhibitLabel(count: number): string {
@@ -93,6 +95,7 @@ export function EvidenceTab({
   const [screenBusyId, setScreenBusyId] = useState<string | null>(null);
   const [quarantineById, setQuarantineById] = useState<Record<string, EvidenceQuarantineReport>>({});
   const [redactOpenId, setRedactOpenId] = useState<string | null>(null);
+  const [transcribeOpenId, setTranscribeOpenId] = useState<string | null>(null);
   const [portalZipBusy, setPortalZipBusy] = useState(false);
   const [portalZipNotice, setPortalZipNotice] = useState<string | null>(null);
   const [batesOpen, setBatesOpen] = useState(false);
@@ -108,6 +111,7 @@ export function EvidenceTab({
     setUploadNotice(null);
     setSourceOrigin('client_provided');
     setRedactOpenId(null);
+    setTranscribeOpenId(null);
     setPortalZipNotice(null);
     setBatesOpen(false);
     setPreviewEvidenceId(null);
@@ -530,6 +534,10 @@ export function EvidenceTab({
               const isImageExhibit =
                 item.mimeType.startsWith('image/') ||
                 /\.(png|jpe?g|tiff?|webp)$/i.test(item.relPath);
+              const isMediaExhibit =
+                item.mimeType.startsWith('audio/') ||
+                item.mimeType.startsWith('video/') ||
+                /\.(mp3|wav|m4a|ogg|opus|flac|aac|webm|mp4|mov|mkv)$/i.test(item.relPath);
               const isOcrEligible = isPdfExhibit || isImageExhibit;
               const localOcr = ocrNotes[item.id];
               const isOcrSearchable = Boolean(
@@ -630,8 +638,25 @@ export function EvidenceTab({
                     </div>
                   </div>
 
-                  {(isOcrEligible || isRestrictedDiscovery || isPdfExhibit) && (
+                  {(isOcrEligible || isRestrictedDiscovery || isPdfExhibit || isMediaExhibit) && (
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {isMediaExhibit && (
+                        <button
+                          type="button"
+                          className={`wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] ${
+                            transcribeOpenId === item.id ? 'font-semibold border-[var(--wb-ink)]' : ''
+                          }`}
+                          onClick={() =>
+                            setTranscribeOpenId((cur) => (cur === item.id ? null : item.id))
+                          }
+                          data-testid={`transcribe-exhibit-btn-${item.id}`}
+                        >
+                          <Mic size={10} />
+                          <span>
+                            {transcribeOpenId === item.id ? 'Close Transcript' : 'Transcribe / Paste Transcript'}
+                          </span>
+                        </button>
+                      )}
                       {isOcrEligible && !isOcrSearchable && (
                         <button
                           type="button"
@@ -691,6 +716,18 @@ export function EvidenceTab({
                         </>
                       )}
                     </div>
+                  )}
+
+                  {transcribeOpenId === item.id && isMediaExhibit && (
+                    <MediaTranscribeDrawer
+                      matterId={matter.id}
+                      evidenceId={item.id}
+                      filename={name}
+                      onTranscribed={async () => {
+                        await onEvidenceChanged();
+                        onBumpGuide();
+                      }}
+                    />
                   )}
 
                   {redactOpenId === item.id && isPdfExhibit && (

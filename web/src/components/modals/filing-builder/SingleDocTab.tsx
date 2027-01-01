@@ -37,6 +37,9 @@ export interface SingleDocTabProps {
   juratMode: 'in_person' | 'remote';
   onJuratModeChange: (val: 'in_person' | 'remote') => void;
   paragraphs: ParagraphDraft[];
+  availableDrafts?: { name: string; relPath: string }[];
+  onImportDraft?: (filename: string) => void;
+  importingDraft?: boolean;
   onAddParagraph: () => void;
   onUpdateParagraph: (key: string, patch: Partial<ParagraphDraft>) => void;
   onMoveParagraph: (idx: number, dir: -1 | 1) => void;
@@ -83,6 +86,9 @@ export function SingleDocTab({
   juratMode,
   onJuratModeChange,
   paragraphs,
+  availableDrafts = [],
+  onImportDraft,
+  importingDraft = false,
   onAddParagraph,
   onUpdateParagraph,
   onMoveParagraph,
@@ -260,16 +266,36 @@ export function SingleDocTab({
 
         {/* Numbered Paragraphs Editor */}
         <section className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="cfg-section__label">2. Numbered Paragraphs ({paragraphs.length})</div>
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm text-xs"
-              onClick={onAddParagraph}
-            >
-              <Plus size={12} />
-              <span>Add Paragraph</span>
-            </button>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {onImportDraft && availableDrafts.length > 0 && (
+                <select
+                  aria-label="Import paragraphs from matter draft"
+                  className="text-input !py-1 !text-xs w-auto max-w-[200px]"
+                  disabled={importingDraft}
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) onImportDraft(e.target.value);
+                  }}
+                >
+                  <option value="">{importingDraft ? 'Importing…' : 'Import from drafts/*.md…'}</option>
+                  {availableDrafts.map((d) => (
+                    <option key={d.name} value={d.name}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm text-xs"
+                onClick={onAddParagraph}
+              >
+                <Plus size={12} />
+                <span>Add Paragraph</span>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-2.5">
@@ -301,7 +327,17 @@ export function SingleDocTab({
                       }
                     >
                       <option value="personal">Personal Knowledge</option>
-                      <option value="info_and_belief">Information &amp; Belief (R. 39.01(4))</option>
+                      <option value="info_and_belief">
+                        {activeJurisdiction.id === 'ca-fc'
+                          ? 'Information & Belief (FC R. 81(1) — Motions Only)'
+                          : activeJurisdiction.id === 'ca-bc-sc'
+                            ? 'Information & Belief (BC R. 22-2(13))'
+                            : activeJurisdiction.id === 'ca-ab-kb'
+                              ? 'Information & Belief (AB R. 13.18(3))'
+                              : activeJurisdiction.id.startsWith('ca-on')
+                                ? 'Information & Belief (ON R. 39.01(4))'
+                                : 'Information & Belief (Named Source Required)'}
+                      </option>
                       {!selectedForm?.isAffidavit && (
                         <option value="submission">Legal Submission / Argument</option>
                       )}

@@ -19,12 +19,14 @@ import { Icon } from '../Icon';
 import { filingCheckToCardBody, type FilingCheckCardBody } from '../legal/FilingCheckCard';
 import { Modal } from './Modal';
 import {
+  autoFillInspectedFormFields,
   buildBundleResultCard,
   buildFormChoices,
   buildOfficialFormDefaults,
   buildSingleDocumentSpec,
   extractExhibitLetter,
   nextKey,
+  parseMarkdownDraftToParagraphs,
   splitPartyLines,
   type BundleTabDraft,
   type ParagraphDraft,
@@ -66,7 +68,13 @@ export function FilingBuilderModal({
   const [evidence, setEvidence] = useState<MatterEvidence[]>([]);
   const [citations, setCitations] = useState<MatterCitation[]>([]);
   const [filingChecks, setFilingChecks] = useState<MatterFilingCheck[]>([]);
+  const [availableDrafts, setAvailableDrafts] = useState<{ name: string; relPath: string }[]>([]);
+  const [importingDraft, setImportingDraft] = useState(false);
+  const [uploadingFormTemplate, setUploadingFormTemplate] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [loadingContext, setLoadingContext] = useState(true);
+
+  const draftStorageKey = `bothq.fbDraft.${matter.id}`;
 
   // Single Document state
   const [selectedFormKey, setSelectedFormKey] = useState<string>('');
@@ -122,9 +130,26 @@ export function FilingBuilderModal({
       legalApi
         .listOfficialForms(matter.jurisdiction)
         .catch(() => ({ ok: true as const, forms: [] as OfficialFormTemplate[] })),
+      legalApi
+        .listMatterDrafts(matter.id)
+        .catch(() => ({ ok: true as const, drafts: [] as { name: string; relPath: string }[] })),
     ])
-      .then(([jurRes, partyRes, evRes, citRes, checkRes, formsRes]) => {
+      .then(([jurRes, partyRes, evRes, citRes, checkRes, formsRes, draftsRes]) => {
         if (!alive) return;
+        setAvailableDrafts(draftsRes.drafts ?? []);
+        try {
+          const saved = localStorage.getItem(draftStorageKey);
+          if (saved) {
+            const parsed = JSON.parse(saved) as { docTitle?: string; paragraphs?: ParagraphDraft[] };
+            if (Array.isArray(parsed.paragraphs) && parsed.paragraphs.some((p) => p.text?.trim())) {
+              setParagraphs(parsed.paragraphs);
+              if (parsed.docTitle) {
+                setDocTitle(parsed.docTitle);
+                setTitleEdited(true);
+              }
+            }
+          }
+        } catch { /* ignore */ }
         const jurs = jurRes.jurisdictions?.length ? jurRes.jurisdictions : DEFAULT_JURISDICTIONS;
         setJurisdictions(jurs);
         setParties(partyRes.parties ?? []);
@@ -409,6 +434,7 @@ export function FilingBuilderModal({
         jurisdictionName: activeJurisdiction.shortName,
       });
       setAssembledCard(card);
+      try { localStorage.removeItem(draftStorageKey); } catch { /* ignore */ }
       setPreviewVariant('filing_copy');
       setFilingChecks((prev) => [res.filingCheck, ...prev.filter((c) => c.id !== res.filingCheck.id)]);
       onAssembled?.(res.filingCheck);
@@ -509,11 +535,15 @@ export function FilingBuilderModal({
       const res = await legalApi.inspectFormTemplate(matter.id, evidenceId);
       if (inspectSeqRef.current !== seq) return;
       setInspectedTemplate(res);
-      const defaults: Record<string, unknown> = {};
-      for (const f of res.fields) {
-        defaults[f.id] = f.type === 'checkbox' ? f.currentValue === 'Yes' : f.currentValue || '';
-      }
-      setOfficialFormValues(defaults);
+      setOfficialFormValues(
+        autoFillInspectedFormFields(res.fields, {
+          courtName,
+          courtFileNumber,
+          applicantsText,
+          respondentsText,
+          deponentName,
+        }),
+      );
     } catch (err) {
       if (inspectSeqRef.current !== seq) return;
       setError((err as Error).message || 'Could not inspect uploaded court form fields.');
@@ -557,6 +587,7 @@ export function FilingBuilderModal({
         jurisdictionName: activeJurisdiction.shortName,
       });
       setAssembledCard(card);
+      try { localStorage.removeItem(draftStorageKey); } catch { /* ignore */ }
       setPreviewVariant('filing_copy');
       setFilingChecks((prev) => [res.filingCheck, ...prev.filter((c) => c.id !== res.filingCheck.id)]);
       onAssembled?.(res.filingCheck);
@@ -567,6 +598,67 @@ export function FilingBuilderModal({
     }
   };
 
+  // Autosave single-document draft in localStorage
+  useEffect(() => {
+    if (assembledCard) return;
+    if (!paragraphs.some((p) => p.text.trim().length > 0)) return;
+    try {
+      localStorage.setItem(draftStorageKey, JSON.stringify({ docTitle, paragraphs }));
+    } catch { /* quota */ }
+  }, [draftStorageKey, docTitle, paragraphs, assembledCard]);
+
+  const hasUnsavedDraft =
+    !assembledCard && tab === 'single' && paragraphs.some((p) => p.text.trim().length > 0);
+
+  const handleRequestClose = () => {
+    if (hasUnsavedDraft && !confirmDiscardOpen) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleImportDraft = async (filename: string) => {
+    if (importingDraft) return;
+    setImportingDraft(true);
+    setError(null);
+    try {
+      const res = await legalApi.readMatterDraft(matter.id, filename);
+      const parsed = parseMarkdownDraftToParagraphs(
+        res.content,
+        selectedForm?.isAffidavit ? 'personal' : 'submission',
+      );
+      if (!parsed.length) {
+        setError(`Draft "${filename}" had no importable paragraphs.`);
+      } else {
+        setParagraphs(parsed);
+      }
+    } catch (err) {
+      setError((err as Error).message || `Could not import draft "${filename}".`);
+    } finally {
+      setImportingDraft(false);
+    }
+  };
+
+  const handleUploadFormTemplate = async (file: File) => {
+    if (uploadingFormTemplate) return;
+    setUploadingFormTemplate(true);
+    setError(null);
+    try {
+      const uploaded = await legalApi.uploadEvidence(matter.id, {
+        file,
+        sourceOrigin: 'public_record',
+        exhibitLabel: `Form Template — ${file.name.slice(0, 50)}`,
+      });
+      setEvidence((prev) => [uploaded.evidence, ...prev]);
+      await handleInspectUploadedForm(uploaded.evidence.id);
+    } catch (err) {
+      setError((err as Error).message || 'Could not upload court form template.');
+    } finally {
+      setUploadingFormTemplate(false);
+    }
+  };
+
   const pdfEligibleFilings = useMemo(
     () => filingChecks.filter((fc) => Boolean(fc.filingPdfPath || fc.artifactPath)),
     [filingChecks],
@@ -574,11 +666,42 @@ export function FilingBuilderModal({
 
   return (
     <Modal
-      onClose={onClose}
+      onClose={handleRequestClose}
       className="w-[900px] max-w-[96vw]"
       label="Assemble Court Filing & Motion Record"
     >
       <div className="flex flex-col max-h-[90vh] min-h-0" data-testid="filing-builder-modal">
+        {confirmDiscardOpen && (
+          <div className="px-4 py-2 bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] text-xs flex items-center justify-between gap-2 border-b border-[var(--wb-border)]">
+            <span>You have draft paragraphs in progress (autosaved locally). Close builder now?</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm text-[11px]"
+                onClick={() => setConfirmDiscardOpen(false)}
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary btn--sm text-[11px]"
+                onClick={() => onClose()}
+              >
+                Close (Keep Autosave)
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger btn--sm text-[11px]"
+                onClick={() => {
+                  try { localStorage.removeItem(draftStorageKey); } catch { /* ignore */ }
+                  onClose();
+                }}
+              >
+                Discard Draft
+              </button>
+            </div>
+          </div>
+        )}
         {/* Header */}
         <div className="modal__header">
           <div className="flex items-center gap-2.5 pr-8 min-w-0">
@@ -599,7 +722,7 @@ export function FilingBuilderModal({
               </div>
             </div>
           </div>
-          <button type="button" className="modal__close" onClick={onClose} aria-label="Close">
+          <button type="button" className="modal__close" onClick={handleRequestClose} aria-label="Close">
             <Icon name="close" size={14} opacity={0.68} />
           </button>
         </div>
@@ -713,6 +836,9 @@ export function FilingBuilderModal({
                 juratMode={juratMode}
                 onJuratModeChange={setJuratMode}
                 paragraphs={paragraphs}
+                availableDrafts={availableDrafts}
+                onImportDraft={(name) => void handleImportDraft(name)}
+                importingDraft={importingDraft}
                 onAddParagraph={addParagraph}
                 onUpdateParagraph={updateParagraph}
                 onMoveParagraph={moveParagraph}
@@ -783,6 +909,8 @@ export function FilingBuilderModal({
                 evidence={evidence}
                 selectedUploadEvidenceId={selectedUploadEvidenceId}
                 onInspectUploadedForm={(id) => void handleInspectUploadedForm(id)}
+                onUploadFormTemplate={handleUploadFormTemplate}
+                uploadingFormTemplate={uploadingFormTemplate}
                 inspectBusy={inspectBusy}
                 inspectedTemplate={inspectedTemplate}
                 error={error}

@@ -4,6 +4,7 @@ import type { AuthVars } from '../lib/auth.js';
 import type { EvidenceSourceOrigin } from '../types.js';
 import {
   attachDisclosureMount,
+  browseSafeLocalFolders,
   detachDisclosureMount,
   DisclosureMountError,
   listDisclosureFiles,
@@ -44,6 +45,17 @@ function mountErrorStatus(err: unknown): 400 | 403 | 404 | 409 | 500 {
   }
   return 400;
 }
+
+disclosureRoutes.get('/local-folders', (c) => {
+  const user = c.get('user');
+  const dir = c.req.query('dir') || undefined;
+  try {
+    const res = browseSafeLocalFolders(user.id, dir);
+    return c.json({ ok: true, ...res });
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, mountErrorStatus(err));
+  }
+});
 
 disclosureRoutes.get('/matters/:id/disclosure-mounts', (c) => {
   const user = c.get('user');

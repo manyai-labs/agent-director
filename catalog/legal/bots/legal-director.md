@@ -18,6 +18,11 @@ privacy_default: strict_local
 skill_packs:
   - legal-case-coach
   - legal-intake-kyc-conflicts
+  - legal-disclosure-folder-intake
+  - legal-evidence-ocr-redaction-bates
+  - legal-contradictions-cross-exam
+  - legal-costs-trust-calculators
+  - legal-srl-hearing-settlement-prep
   - adversarial-legal-council
   - ca-on-civil-motion-factum
   - ca-on-family-motion

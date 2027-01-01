@@ -1,5 +1,5 @@
-import type { Dispatch, FormEvent, SetStateAction } from 'react';
-import { AlertTriangle, FileCheck2 } from 'lucide-react';
+import { useRef, type Dispatch, type FormEvent, type SetStateAction } from 'react';
+import { AlertTriangle, FileCheck2, Upload } from 'lucide-react';
 import type {
   InspectedFormTemplate,
   JurisdictionSummary,
@@ -19,6 +19,8 @@ export interface OfficialFormsTabProps {
   evidence: MatterEvidence[];
   selectedUploadEvidenceId: string;
   onInspectUploadedForm: (evidenceId: string) => void;
+  onUploadFormTemplate?: (file: File) => Promise<void> | void;
+  uploadingFormTemplate?: boolean;
   inspectBusy: boolean;
   inspectedTemplate: InspectedFormTemplate | null;
   error: string | null;
@@ -39,6 +41,8 @@ export function OfficialFormsTab({
   evidence,
   selectedUploadEvidenceId,
   onInspectUploadedForm,
+  onUploadFormTemplate,
+  uploadingFormTemplate = false,
   inspectBusy,
   inspectedTemplate,
   error,
@@ -46,6 +50,7 @@ export function OfficialFormsTab({
   onClose,
   onSubmit,
 }: OfficialFormsTabProps) {
+  const uploadRef = useRef<HTMLInputElement>(null);
   return (
     <form onSubmit={onSubmit} className="flex-1 min-h-0 flex flex-col">
       <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
@@ -197,9 +202,35 @@ export function OfficialFormsTab({
               them deterministically, and flatten to archival PDF/A-2b.
             </div>
             <div className="cfg-field">
-              <label className="cfg-field__label" htmlFor="uploaded-form-select">
-                Choose Uploaded Government Form Template
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="cfg-field__label" htmlFor="uploaded-form-select">
+                  Choose Uploaded Government Form Template
+                </label>
+                {onUploadFormTemplate && (
+                  <>
+                    <input
+                      ref={uploadRef}
+                      type="file"
+                      accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void onUploadFormTemplate(f);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="link-btn link-btn--small inline-flex items-center gap-1"
+                      disabled={uploadingFormTemplate}
+                      onClick={() => uploadRef.current?.click()}
+                    >
+                      <Upload size={11} />
+                      <span>{uploadingFormTemplate ? 'Uploading…' : 'Upload Form PDF/DOCX'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
               <select
                 id="uploaded-form-select"
                 className="text-input"

@@ -17,6 +17,7 @@ privacy_default: strict_local
 skill_packs:
   - affidavit-integrity-commissioning
   - canlii-research-noting-up
+  - legal-evidence-ocr-redaction-bates
   - ca-on-civil-motion-factum
   - ca-on-family-motion
   - ca-fc-motion-memo

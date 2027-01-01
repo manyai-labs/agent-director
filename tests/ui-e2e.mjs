@@ -1213,7 +1213,6 @@ routines:
     await page.locator('.details').getByText(/Firm Precedent Library/i).waitFor({ timeout: 3000 });
     await legalSections.getByRole('button', { name: /^Time Log/i }).click();
     await page.locator('.details').getByText('Log Time Entry').waitFor({ timeout: 3000 });
-    await page.locator('[data-testid="costs-outline-section"]').waitFor({ timeout: 3000 });
 
     const trustSec = page.locator('[data-testid="trust-billing-section"]');
     await trustSec.waitFor({ timeout: 3000 });
@@ -1232,7 +1231,7 @@ routines:
     assert.equal((await invRespP).status(), 201, 'Legal invoice issuance must succeed');
     await trustSec.getByText(/INV-/).first().waitFor({ timeout: 3000 });
 
-    // Phase 6: By-Law 9 3-Way Trust Reconciliation & Deterministic Legal Calculators
+    // Phase 6: By-Law 9 3-Way Trust Reconciliation
     const reconRespP = page.waitForResponse(
       (r) => r.url().endsWith('/trust-reconciliation') && r.request().method() === 'POST',
     );
@@ -1240,6 +1239,9 @@ routines:
     assert.equal((await reconRespP).status(), 200, '3-Way Trust Reconciliation must return 200');
     await trustSec.locator('[data-testid="trust-reconcile-result"]').getByText(/BALANCED/i).waitFor({ timeout: 3000 });
 
+    // Phase 1B: Shared Calculators & Costs Outline Tab (accessible in both Lawyer and SRL modes)
+    await legalSections.getByRole('button', { name: /^Calculators/i }).click();
+    await page.locator('[data-testid="costs-outline-section"]').waitFor({ timeout: 3000 });
     const calcSec = page.locator('[data-testid="legal-calculators-section"]');
     await calcSec.waitFor({ timeout: 3000 });
     const calcRespP = page.waitForResponse(
@@ -1248,6 +1250,7 @@ routines:
     await calcSec.locator('[data-testid="calc-interest-btn"]').click();
     assert.equal((await calcRespP).status(), 200, 'Statutory CJA interest calculator must return 200');
     await calcSec.locator('[data-testid="calc-interest-result"]').getByText(/Interest: \$/).waitFor({ timeout: 3000 });
+    await page.locator('[data-testid="edit-matter-btn"]').waitFor({ timeout: 3000 });
 
     await legalSections.getByRole('button', { name: /^Guide/i }).click();
     // Phase 6: Live Legal MCP Health Strip & Draft Redline Diff Engine

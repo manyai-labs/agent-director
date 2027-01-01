@@ -110,8 +110,8 @@ export function buildFormChoices(forms: JurisdictionFormSummary[] | undefined): 
   const raw = forms?.length ? forms : fallback;
   const filtered = raw.filter(
     (f) =>
-      !/^(4A|4B|4C|66)$/i.test(f.code.trim()) &&
-      !/general heading|backsheet/i.test(f.title),
+      !/^(4A|4B|4C|66|1|ENT[EÊ]TE-CS|ENDOS|FRCP-10)$/i.test(f.code.trim()) &&
+      !/general heading|backsheet|ent[eê]te|endos|caption/i.test(f.title),
   );
   const source = filtered.length ? filtered : fallback;
   const seen = new Set<string>();
@@ -286,4 +286,91 @@ export function buildBundleResultCard(args: {
     attestedByUserAt: null,
     summary,
   };
+}
+
+export function parseMarkdownDraftToParagraphs(
+  markdown: string,
+  defaultBasis: ParagraphDraft['knowledgeBasis'],
+): ParagraphDraft[] {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const out: ParagraphDraft[] = [];
+  let currentHeading = '';
+  let buf: string[] = [];
+
+  const flush = () => {
+    const text = buf.join(' ').replace(/\s+/g, ' ').trim();
+    buf = [];
+    if (!text) return;
+    out.push({
+      key: nextKey('p'),
+      heading: currentHeading,
+      text,
+      knowledgeBasis: defaultBasis,
+    });
+    currentHeading = '';
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    if (/^#{1,4}\s+/.test(line)) {
+      flush();
+      currentHeading = line.replace(/^#{1,4}\s+/, '').trim().slice(0, 120);
+      continue;
+    }
+    if (/^(---|\*\*\*|___)$/.test(line)) {
+      flush();
+      continue;
+    }
+    const cleaned = line.replace(/^\d+\.\s+/, '').replace(/^[-*]\s+/, '').trim();
+    if (cleaned) buf.push(cleaned);
+  }
+  flush();
+  return out;
+}
+
+export function autoFillInspectedFormFields(
+  fields: { id: string; label: string; type: string; currentValue?: string }[],
+  ctx: {
+    courtName: string;
+    courtFileNumber: string;
+    applicantsText: string;
+    respondentsText: string;
+    deponentName: string;
+  },
+): Record<string, unknown> {
+  const apps = splitPartyLines(ctx.applicantsText).join(', ');
+  const resps = splitPartyLines(ctx.respondentsText).join(', ');
+  const today = new Date().toISOString().slice(0, 10);
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (f.type === 'checkbox') {
+      out[f.id] = f.currentValue === 'Yes';
+      continue;
+    }
+    if (f.currentValue) {
+      out[f.id] = f.currentValue;
+      continue;
+    }
+    const hay = `${f.id} ${f.label}`.toLowerCase();
+    if (/file.?no|file.?num|docket|case.?no|court.?file/.test(hay) && ctx.courtFileNumber) {
+      out[f.id] = ctx.courtFileNumber;
+    } else if (/court.?name|tribunal/.test(hay) && ctx.courtName) {
+      out[f.id] = ctx.courtName;
+    } else if (/applicant|plaintiff|claimant|moving|appellant|petitioner|tenant/.test(hay) && apps) {
+      out[f.id] = apps;
+    } else if (/respondent|defendant|opposing|landlord|accused/.test(hay) && resps) {
+      out[f.id] = resps;
+    } else if (/deponent|affiant|declarant/.test(hay) && (ctx.deponentName || apps)) {
+      out[f.id] = ctx.deponentName || apps;
+    } else if (/date/.test(hay) && !/birth|dob|marriage|incident/.test(hay)) {
+      out[f.id] = today;
+    } else {
+      out[f.id] = '';
+    }
+  }
+  return out;
 }

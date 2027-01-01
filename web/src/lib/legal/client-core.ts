@@ -157,6 +157,46 @@ export const legalCoreApi = {
       body,
     ),
 
+  updateDeadline: (
+    matterId: string,
+    deadlineId: string,
+    patch: { title?: string; dueAt?: number; ruleRef?: string; status?: 'open' | 'completed' | 'missed'; notes?: string },
+  ) =>
+    apiJson<{ deadline: MatterDeadline }>(
+      'PATCH',
+      `/legal/matters/${encodeURIComponent(matterId)}/deadlines/${encodeURIComponent(deadlineId)}`,
+      patch,
+    ),
+
+  deleteDeadline: (matterId: string, deadlineId: string) =>
+    apiJson<{ ok: boolean }>(
+      'DELETE',
+      `/legal/matters/${encodeURIComponent(matterId)}/deadlines/${encodeURIComponent(deadlineId)}`,
+    ),
+
+  uploadAuthorityPdf: async (
+    matterId: string,
+    file: File,
+    citation: string,
+    canliiUrl?: string | null,
+  ) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('isAuthorityPdf', 'true');
+    fd.append('sourceOrigin', 'public_record');
+    fd.append('citation', citation.trim());
+    fd.append('exhibitLabel', `Authority — ${citation.trim().slice(0, 60)}`);
+    if (canliiUrl) fd.append('canliiUrl', canliiUrl);
+    const res = await fetch(`/api/legal/matters/${encodeURIComponent(matterId)}/evidence`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || `Authority PDF upload failed (HTTP ${res.status})`);
+    return data as { evidence: MatterEvidence; authorityCitation?: MatterCitation | null };
+  },
+
   computeDeadlines: (body: {
     jurisdiction: string;
     eventType: string;
@@ -164,7 +204,7 @@ export const legalCoreApi = {
     matterId?: string;
     save?: boolean;
   }) =>
-    apiJson<{ deadlines: ComputedDeadline[]; saved?: MatterDeadline[] }>(
+    apiJson<{ deadlines: ComputedDeadline[]; saved?: MatterDeadline[]; warnings?: string[] }>(
       'POST',
       '/legal/deadlines/compute',
       body,

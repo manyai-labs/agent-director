@@ -2,8 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { Clock, Download, FileText } from 'lucide-react';
 import { legalApi, type MatterTimeEntry } from '../../lib/legalApi';
 import { shortDate } from '../config/ui';
-import { CostsOutlineSection } from './CostsOutlineSection';
-import { LegalCalculatorsSection } from './LegalCalculatorsSection';
 import { TrustBillingSection } from './TrustBillingSection';
 
 const TIME_PRESETS_MIN = [6, 12, 18, 30, 60];
@@ -16,7 +14,7 @@ export interface TimeLogTabProps {
   onChanged: () => Promise<void> | void;
 }
 
-export function TimeLogTab({ matterId, jurisdiction, timeEntries, timeError, onChanged }: TimeLogTabProps) {
+export function TimeLogTab({ matterId, timeEntries, timeError, onChanged }: TimeLogTabProps) {
   const [durationMinutes, setDurationMinutes] = useState(18);
   const [timeDescription, setTimeDescription] = useState('');
   const [timeBillable, setTimeBillable] = useState(true);
@@ -205,9 +203,7 @@ export function TimeLogTab({ matterId, jurisdiction, timeEntries, timeError, onC
         </div>
       </section>
 
-      <CostsOutlineSection matterId={matterId} refreshTrigger={timeEntries?.length ?? 0} />
       <TrustBillingSection matterId={matterId} refreshTrigger={timeEntries?.length ?? 0} />
-      <LegalCalculatorsSection jurisdiction={jurisdiction || 'ca-on-scj-civil'} />
     </div>
   );
 }

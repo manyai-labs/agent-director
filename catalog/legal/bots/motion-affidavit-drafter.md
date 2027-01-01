@@ -16,6 +16,8 @@ workspace_modes:
 privacy_default: strict_local
 skill_packs:
   - affidavit-integrity-commissioning
+  - legal-contradictions-cross-exam
+  - legal-costs-trust-calculators
   - ca-on-civil-motion-factum
   - ca-on-family-motion
   - ca-fc-motion-memo

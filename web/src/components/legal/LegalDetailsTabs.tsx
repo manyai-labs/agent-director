@@ -18,12 +18,21 @@ import { FilingBuilderModal } from '../modals/FilingBuilderModal';
 import { CaseCoachPanel } from './CaseCoachPanel';
 import { CitationsTab } from './CitationsTab';
 import { ClientPortalView } from './ClientPortalView';
+import { CostsOutlineSection } from './CostsOutlineSection';
 import { DeadlinesTab } from './DeadlinesTab';
 import { EvidenceTab } from './EvidenceTab';
+import { LegalCalculatorsSection } from './LegalCalculatorsSection';
 import { TimeLogTab } from './TimeLogTab';
 import { TimelineAndPrecedentsPanel } from './TimelineAndPrecedentsPanel';
 
-export type LegalTabKey = 'guide' | 'evidence' | 'citations' | 'deadlines' | 'timeline' | 'time';
+export type LegalTabKey =
+  | 'guide'
+  | 'evidence'
+  | 'citations'
+  | 'deadlines'
+  | 'timeline'
+  | 'calculators'
+  | 'time';
 
 export interface LegalDetailsTabsProps {
   matter: Matter | null;
@@ -263,6 +272,9 @@ export function LegalDetailsTabs({
           <button type="button" aria-pressed={tab === 'timeline'} className={tab === 'timeline' ? 'is-active' : ''} onClick={() => setTab('timeline')}>
             Timeline
           </button>
+          <button type="button" aria-pressed={tab === 'calculators'} className={tab === 'calculators' ? 'is-active' : ''} onClick={() => setTab('calculators')}>
+            Calculators
+          </button>
           {workspaceMode === 'lawyer' && (
             <button type="button" aria-pressed={tab === 'time'} className={tab === 'time' ? 'is-active' : ''} onClick={() => setTab('time')}>
               Time Log
@@ -317,6 +329,13 @@ export function LegalDetailsTabs({
 
       {tab === 'timeline' && (
         <TimelineAndPrecedentsPanel matter={matter} evidence={evidence ?? []} />
+      )}
+
+      {tab === 'calculators' && (
+        <div className="details__sections space-y-3" data-testid="legal-calculators-tab">
+          <LegalCalculatorsSection jurisdiction={matter.jurisdiction || 'ca-on-scj-civil'} />
+          <CostsOutlineSection matterId={matter.id} refreshTrigger={timeEntries?.length ?? 0} />
+        </div>
       )}
 
       {tab === 'time' && workspaceMode === 'lawyer' && (

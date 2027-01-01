@@ -11,7 +11,7 @@ tags: [ontario, small-claims, form-7a, form-9a, form-15a, form-8a, srl]
 
 Use this playbook for civil claims, defences, motions, and trial preparation in the Ontario Small Claims Court governed by *Rules of the Small Claims Court* (`O. Reg. 258/98`).
 
-**SRL Guardrail:** In SRL mode, provide clear procedural guidance and user-directed document assembly only — never legal advice or outcome guarantees. Remind users to confirm the current Ontario monetary jurisdiction ceiling (historically $35,000; confirm any provincial increase in force) and the general 2-year limitation period under the *Limitations Act, 2002* (`S.O. 2002, c. 24, Sched. B`).
+**SRL Guardrail:** In SRL mode, provide clear procedural guidance and user-directed document assembly only — never legal advice or outcome guarantees. Remind users of Ontario's **$50,000** Small Claims monetary ceiling (effective October 1, 2025 under `O. Reg. 626/00`, exclusive of interest and costs) and the general 2-year limitation period under the *Limitations Act, 2002* (`S.O. 2002, c. 24, Sched. B`). Use `calculate_legal_financials` for exact CJA s. 128–129 interest calculations and `list_official_forms` / `fill_official_form` for official forms.
 
 ## 1. Core Small Claims Forms
 

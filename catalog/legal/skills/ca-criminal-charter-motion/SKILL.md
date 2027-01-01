@@ -20,7 +20,7 @@ Use this playbook for criminal pre-trial motions, *Charter* applications (ss. 7,
 
 ## 2. Core Charter Application Frameworks & Deadlines
 
-- **Notice Timing:** Under Ontario `CPR Rule 27.04` / `Rule 30.05`, serve and file the Notice of Application, Application Record, and Factum (max **30 pages**) at least **30 days** before the scheduled hearing (or per judicial pre-trial order).
+- **Notice Timing & Forms:** Under Ontario `CPR Rule 27.04(1)` / `Rule 30.05`, serve and file the Notice of Application (**Form 5**), Application Record, and Factum (max **30 pages**) at least **30 days** before the scheduled hearing (or per judicial pre-trial order); Respondent's materials due at least **10 days** before hearing (`Rule 27.05(2)`). Notice dual-copy publication-ban redaction is automatically enabled for `ca-criminal`.
 - **Constitutional Validity (`CJA s. 109`):** If challenging the constitutional validity or applicability of any statute/regulation, serve a **Notice of Constitutional Question** on the Attorneys General of Canada and Ontario at least **15 days** before argument.
 - **Section 11(b) (*R. v. Jordan*, 2016 SCC 27):** Calculate net delay = Total delay (information sworn → anticipated end of trial) minus defence delay; compare against ceilings (**18 months** provincial court, **30 months** superior court / preliminary inquiry) and address discrete exceptional events.
 - **Section 24(2) (*R. v. Grant*, 2009 SCC 32):** Structure submissions rigorously across all three lines of inquiry: (1) seriousness of the *Charter*-infringing state conduct, (2) impact on the *Charter*-protected interests of the accused, and (3) society's interest in adjudication on the merits.

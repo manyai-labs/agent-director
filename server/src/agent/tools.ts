@@ -1402,6 +1402,15 @@ export const GATED_OWN_TOOLS: ReadonlySet<string> = new Set([
   'create_event_routine',
   'link_disclosure_folder',
   'populate_matter_from_intake',
+  'fill_official_form',
+  'promote_to_precedent',
+  'redact_exhibit_pdf',
+  'bates_stamp_exhibits',
+  'draft_matter_invoice',
+  'apply_srl_guided_intake',
+  'crm_convert_lead_to_matter',
+  'save_matter_deadline',
+  'update_matter_record',
 ]);
 
 export function policyFor(userId: string, toolName: string, args: any, botId?: string | null): Policy {

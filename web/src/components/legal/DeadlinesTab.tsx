@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Download, Plus } from 'lucide-react';
+import { AlertTriangle, Calendar, Check, Download, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   formatJurisdictionLabel,
   legalApi,
@@ -13,6 +13,7 @@ const DEADLINE_EVENT_TYPES = [
   { value: 'motion_hearing', label: 'Motion / Application Hearing Date' },
   { value: 'family_motion', label: 'Family Motion Hearing Date' },
   { value: 'statement_of_claim', label: 'Originating Process / Claim Served' },
+  { value: 'response_service_date', label: 'Opposing Response Served (Reply)' },
   { value: 'summary_judgment', label: 'Summary Judgment Motion Date' },
   { value: 'judicial_review', label: 'Decision Received (Judicial Review)' },
 ];
@@ -23,6 +24,15 @@ function formatDueRelative(dueAt: number): { label: string; pill: string } {
   if (diffDays === 0) return { label: 'Due today', pill: 'wb-pill--danger' };
   if (diffDays <= 5) return { label: `In ${diffDays}d`, pill: 'wb-pill--warn' };
   return { label: `In ${diffDays}d`, pill: '' };
+}
+
+function formatDueDateAndTime(dueAt: number, cutoffTime?: string | null): string {
+  const d = shortDate(dueAt);
+  if (cutoffTime) return `${d} · ${cutoffTime}`;
+  const dt = new Date(dueAt);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return hh === '00' && mm === '00' ? d : `${d} · ${hh}:${mm}`;
 }
 
 export interface DeadlinesTabProps {
@@ -42,17 +52,26 @@ export function DeadlinesTab({
   const [calcTriggerDate, setCalcTriggerDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [calcBusy, setCalcBusy] = useState(false);
   const [computedDeadlines, setComputedDeadlines] = useState<ComputedDeadline[]>([]);
+  const [computedWarnings, setComputedWarnings] = useState<string[]>([]);
+  const [addingAll, setAddingAll] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
   const [customDueDate, setCustomDueDate] = useState('');
   const [customRuleRef, setCustomRuleRef] = useState('');
   const [savingDeadline, setSavingDeadline] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editRuleRef, setEditRuleRef] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
     setComputedDeadlines([]);
+    setComputedWarnings([]);
     setCustomTitle('');
     setCustomDueDate('');
     setCustomRuleRef('');
+    setEditingId(null);
     setLocalError(null);
   }, [matter.id]);
 
@@ -70,6 +89,7 @@ export function DeadlinesTab({
         save: false,
       });
       setComputedDeadlines(res.deadlines);
+      setComputedWarnings(res.warnings ?? []);
     } catch (err) {
       setLocalError((err as Error).message || 'Could not calculate court deadlines.');
     } finally {
@@ -93,6 +113,28 @@ export function DeadlinesTab({
     }
   };
 
+  const handleSaveAllComputed = async () => {
+    if (!computedDeadlines.length || addingAll) return;
+    setAddingAll(true);
+    setLocalError(null);
+    try {
+      for (const d of computedDeadlines) {
+        await legalApi.createDeadline(matter.id, {
+          title: d.title,
+          dueAt: d.dueAt,
+          ruleRef: d.ruleRef,
+          notes: d.notes,
+        });
+      }
+      setComputedDeadlines([]);
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not save all computed deadlines.');
+    } finally {
+      setAddingAll(false);
+    }
+  };
+
   const handleCreateCustomDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customTitle.trim() || !customDueDate || savingDeadline) return;
@@ -113,6 +155,63 @@ export function DeadlinesTab({
       setLocalError((err as Error).message || 'Could not add deadline.');
     } finally {
       setSavingDeadline(false);
+    }
+  };
+
+  const handleToggleStatus = async (d: MatterDeadline) => {
+    if (busyId) return;
+    setBusyId(d.id);
+    setLocalError(null);
+    try {
+      await legalApi.updateDeadline(matter.id, d.id, {
+        status: d.status === 'completed' ? 'open' : 'completed',
+      });
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not update deadline status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const startEdit = (d: MatterDeadline) => {
+    setEditingId(d.id);
+    setEditTitle(d.title);
+    setEditDueDate(new Date(d.dueAt).toISOString().slice(0, 10));
+    setEditRuleRef(d.ruleRef || '');
+  };
+
+  const handleSaveEdit = async (d: MatterDeadline) => {
+    if (!editTitle.trim() || !editDueDate || busyId) return;
+    setBusyId(d.id);
+    setLocalError(null);
+    try {
+      await legalApi.updateDeadline(matter.id, d.id, {
+        title: editTitle.trim(),
+        dueAt: new Date(`${editDueDate}T14:00:00`).getTime(),
+        ruleRef: editRuleRef.trim(),
+      });
+      setEditingId(null);
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not update deadline.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (d: MatterDeadline) => {
+    if (busyId) return;
+    setBusyId(d.id);
+    setLocalError(null);
+    try {
+      await legalApi.deleteDeadline(matter.id, d.id);
+      if (editingId === d.id) setEditingId(null);
+      await onChanged();
+    } catch (err) {
+      setLocalError((err as Error).message || 'Could not delete deadline.');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -175,10 +274,32 @@ export function DeadlinesTab({
             </div>
           </div>
 
+          {computedWarnings.length > 0 && (
+            <div className="rounded-lg bg-[var(--wb-warn-bg)] text-[var(--wb-warn-ink)] px-2.5 py-1.5 text-[11px] space-y-0.5">
+              {computedWarnings.map((w, idx) => (
+                <div key={idx} className="flex items-start gap-1.5">
+                  <AlertTriangle size={11} className="shrink-0 mt-0.5" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {computedDeadlines.length > 0 && (
             <div className="border-t border-[var(--wb-border)] pt-2 space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--wb-ink-subtle)]">
-                Computed Statutory / Rule Deadlines
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--wb-ink-subtle)]">
+                  Computed Statutory / Rule Deadlines ({computedDeadlines.length})
+                </span>
+                <button
+                  type="button"
+                  className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)] font-medium"
+                  disabled={addingAll}
+                  onClick={() => void handleSaveAllComputed()}
+                >
+                  <Plus size={10} />
+                  <span>{addingAll ? 'Adding…' : 'Add All Computed'}</span>
+                </button>
               </div>
               {computedDeadlines.map((cd, i) => (
                 <div
@@ -188,7 +309,8 @@ export function DeadlinesTab({
                   <div className="min-w-0">
                     <div className="font-medium text-[var(--wb-ink)]">{cd.title}</div>
                     <div className="text-[11px] text-[var(--wb-ink-subtle)]">
-                      {shortDate(cd.dueAt)} · <span className="font-mono">{cd.ruleRef}</span>
+                      {formatDueDateAndTime(cd.dueAt, (cd as { cutoffTime?: string | null }).cutoffTime)} ·{' '}
+                      <span className="font-mono">{cd.ruleRef}</span>
                     </div>
                   </div>
                   <button
@@ -255,24 +377,112 @@ export function DeadlinesTab({
               .sort((a, b) => a.dueAt - b.dueAt)
               .map((d) => {
                 const rel = formatDueRelative(d.dueAt);
+                const isEditing = editingId === d.id;
+                const isBusy = busyId === d.id;
                 return (
-                  <div key={d.id} className="p-2.5 text-xs space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-medium text-[var(--wb-ink)]">{d.title}</span>
-                      <span className={`wb-pill shrink-0 ${d.status === 'completed' ? 'wb-pill--ok' : rel.pill}`}>
-                        {d.status === 'completed' ? 'Done' : rel.label}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[var(--wb-ink-subtle)] flex items-center gap-1.5 flex-wrap">
-                      <span>{shortDate(d.dueAt)}</span>
-                      {d.ruleRef && (
-                        <>
-                          <span>·</span>
-                          <span className="font-mono">{d.ruleRef}</span>
-                        </>
-                      )}
-                    </div>
-                    {d.notes && <div className="text-[11px] text-[var(--wb-ink-muted)]">{d.notes}</div>}
+                  <div key={d.id} className="p-2.5 text-xs space-y-1.5">
+                    {isEditing ? (
+                      <div className="space-y-1.5">
+                        <input
+                          className="text-input text-xs"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                        />
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="date"
+                            className="text-input text-xs"
+                            value={editDueDate}
+                            onChange={(e) => setEditDueDate(e.target.value)}
+                          />
+                          <input
+                            className="text-input text-xs font-mono"
+                            placeholder="Rule ref"
+                            value={editRuleRef}
+                            onChange={(e) => setEditRuleRef(e.target.value)}
+                          />
+                        </div>
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--sm text-[11px]"
+                            onClick={() => setEditingId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--primary btn--sm text-[11px]"
+                            disabled={isBusy}
+                            onClick={() => void handleSaveEdit(d)}
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <span
+                            className={`font-medium ${
+                              d.status === 'completed'
+                                ? 'line-through text-[var(--wb-ink-subtle)]'
+                                : 'text-[var(--wb-ink)]'
+                            }`}
+                          >
+                            {d.title}
+                          </span>
+                          <span
+                            className={`wb-pill shrink-0 ${
+                              d.status === 'completed' ? 'wb-pill--ok' : rel.pill
+                            }`}
+                          >
+                            {d.status === 'completed' ? 'Done' : rel.label}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--wb-ink-subtle)] flex items-center gap-1.5 flex-wrap">
+                          <span>{formatDueDateAndTime(d.dueAt)}</span>
+                          {d.ruleRef && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono">{d.ruleRef}</span>
+                            </>
+                          )}
+                        </div>
+                        {d.notes && (
+                          <div className="text-[11px] text-[var(--wb-ink-muted)]">{d.notes}</div>
+                        )}
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                            disabled={isBusy}
+                            onClick={() => void handleToggleStatus(d)}
+                          >
+                            {d.status === 'completed' ? <RotateCcw size={10} /> : <Check size={10} />}
+                            <span>{d.status === 'completed' ? 'Reopen' : 'Mark Done'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink-muted)]"
+                            disabled={isBusy}
+                            onClick={() => startEdit(d)}
+                          >
+                            <Pencil size={10} />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wb-pill cursor-pointer hover:border-[var(--wb-danger-ink)] text-[var(--wb-danger-ink)]"
+                            disabled={isBusy}
+                            onClick={() => void handleDelete(d)}
+                          >
+                            <Trash2 size={10} />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               })

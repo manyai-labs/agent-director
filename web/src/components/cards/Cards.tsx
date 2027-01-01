@@ -553,7 +553,29 @@ export function CardRow({ row }: { row: Row }) {
     case 'recovery': return <RecoveryCard row={row} body={b} />;
     case 'memory': return <MemoryCard row={row} body={b} />;
     case 'dry_run': return <DryRunCard row={row} body={b} />;
-    case 'filing_check': return <FilingCheckCard body={b} />;
+    case 'filing_check':
+      return (
+        <FilingCheckCard
+          body={b}
+          onUploadAuthorityPdf={() => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'application/pdf,.pdf';
+            input.onchange = async () => {
+              const file = input.files?.[0];
+              if (!file || !b.matterId) return;
+              const cite = file.name.replace(/\.pdf$/i, '');
+              try {
+                const { legalApi } = await import('../../lib/legalApi');
+                await legalApi.uploadAuthorityPdf(b.matterId, file, cite);
+              } catch {
+                /* handled inline */
+              }
+            };
+            input.click();
+          }}
+        />
+      );
     default: return null;
   }
 }

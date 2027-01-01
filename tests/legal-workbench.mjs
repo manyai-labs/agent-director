@@ -979,9 +979,9 @@ try {
   // ---------------------------------------------------------------------------
   // 8. 1-CLICK LEGAL TEAM + AUTO-ATTACHED SKILLS + LOCAL OLLAMA
   // ---------------------------------------------------------------------------
-  await test('8. deployLegalTeam() idempotently deploys 5 bots, attaches all 15 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
+  await test('8. deployLegalTeam() idempotently deploys 6 bots, attaches all 20 SKILL.md packs (0 duplicates), creates War Room & supports Local Ollama', async () => {
     const allPacks = legalSkills.listAllLegalSkillPacks();
-    assert.equal(allPacks.length, 15, `Expected all 15 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
+    assert.equal(allPacks.length, 20, `Expected all 20 catalog/legal/skills/*/SKILL.md packs, got ${allPacks.length}`);
 
     // Non-loopback Ollama URL MUST be rejected unconditionally
     const remoteProbe = await localOllama.probeLocalOllama(['https://remote-ollama.example.test:11434']);
@@ -5082,6 +5082,184 @@ with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
       false,
       'Cloud voice standup MUST exclude legal matter approvals',
     );
+  });
+
+  // ---------------------------------------------------------------------------
+  // 46. PHASE 1A/1B: 25 EXTENDED LEGAL TOOLS, LOCAL FOLDER PICKER SECURITY, DRAFTS, CLIENT UPLOAD & ALERTS
+  // ---------------------------------------------------------------------------
+  await test('46. Phase 1A/1B: 25 extended LEGAL_TOOLS, PolicyBroker gating, safe local folder picker, drafts import, client-upload inbox & global alerts', async () => {
+    const { toolMap } = await import('../server/dist/agent/tools.js');
+    const expectedNewTools = [
+      'calculate_legal_financials',
+      'list_official_forms',
+      'inspect_official_form',
+      'fill_official_form',
+      'get_case_guide',
+      'update_case_guide_step',
+      'search_firm_precedents',
+      'promote_to_precedent',
+      'build_evidence_timeline',
+      'find_contradictions',
+      'generate_hearing_prep',
+      'generate_costs_outline',
+      'diff_document_versions',
+      'redact_exhibit_pdf',
+      'bates_stamp_exhibits',
+      'ocr_evidence',
+      'transcribe_media_evidence',
+      'get_trust_and_billing_summary',
+      'draft_matter_invoice',
+      'apply_srl_guided_intake',
+      'crm_get_engagement_kyc_status',
+      'crm_convert_lead_to_matter',
+      'save_matter_deadline',
+      'update_matter_record',
+      'preview_portal_package',
+    ];
+    for (const name of expectedNewTools) {
+      assert.ok(toolMap.has(name), `Missing extended legal tool: ${name}`);
+    }
+
+    // PolicyBroker: read-only calculators allow immediately; mutating fill_official_form / save_matter_deadline ask
+    assert.equal(broker.evaluatePolicy({ userId, toolName: 'calculate_legal_financials', args: {} }).decision, 'allow');
+    assert.equal(broker.evaluatePolicy({ userId, toolName: 'fill_official_form', args: {} }).decision, 'ask');
+    assert.equal(broker.evaluatePolicy({ userId, toolName: 'redact_exhibit_pdf', args: {} }).decision, 'ask');
+    assert.equal(broker.evaluatePolicy({ userId, toolName: 'save_matter_deadline', args: {} }).decision, 'ask');
+
+    const mP1 = matters.createMatter(userId, {
+      title: 'Phase 1 Tools Verification Matter',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    const fakeCtx = { userId, botId: director.id, matterId: mP1.id, depth: 0, enqueueBotMessage: () => {} };
+
+    // 1. Deterministic calculators via native tool
+    const intRes = JSON.parse(
+      (
+        await toolMap.get('calculate_legal_financials').impl(
+          { kind: 'interest', principal_cad: 10000, start_date: '2025-01-15', end_date: '2026-01-15', mode: 'prejudgment' },
+          fakeCtx,
+        )
+      ).output,
+    );
+    assert.equal(intRes.ok, true);
+    assert.equal(intRes.result.daysElapsed, 365);
+    assert.equal(intRes.result.interestAccruedCad, 400);
+
+    // 2. Official forms listing + Case Coach guide + Save deadline + Matter update + Portal preview
+    const formsRes = JSON.parse((await toolMap.get('list_official_forms').impl({}, fakeCtx)).output);
+    assert.equal(formsRes.ok, true);
+    assert.ok(formsRes.count >= 1);
+
+    const dlRes = JSON.parse(
+      (
+        await toolMap.get('save_matter_deadline').impl(
+          { title: 'Phase 1 Motion Filing', due_date: '2027-01-05', rule_ref: 'ON R. 37.10(1)' },
+          fakeCtx,
+        )
+      ).output,
+    );
+    assert.equal(dlRes.ok, true);
+    assert.equal(dlRes.action, 'created');
+
+    const updRes = JSON.parse(
+      (
+        await toolMap.get('update_matter_record').impl(
+          {
+            add_party: { fullName: 'Synthetic Party One', role: 'plaintiff' },
+            metadata_patch: { courtFileNumber: 'CV-27-00112233-0000' },
+          },
+          fakeCtx,
+        )
+      ).output,
+    );
+    assert.equal(updRes.ok, true);
+    assert.equal(updRes.matter.courtFileNumber, 'CV-27-00112233-0000');
+
+    const guideRes = JSON.parse((await toolMap.get('get_case_guide').impl({}, fakeCtx)).output);
+    assert.equal(guideRes.ok, true);
+    assert.ok(Array.isArray(guideRes.guide.steps));
+
+    const diffRes = JSON.parse(
+      (
+        await toolMap.get('diff_document_versions').impl(
+          { original_text: 'Line 1\nOld clause', revised_text: 'Line 1\nNew clause' },
+          fakeCtx,
+        )
+      ).output,
+    );
+    assert.equal(diffRes.ok, true);
+    assert.equal(diffRes.stats.modifiedLines, 1);
+
+    const portalRes = JSON.parse((await toolMap.get('preview_portal_package').impl({}, fakeCtx)).output);
+    assert.equal(portalRes.ok, true);
+
+    // 3. Safe local folder picker blocks /etc (403) and lists a synthetic directory cleanly
+    const etcRes = await legalApi.fetch(
+      new Request(`http://local/local-folders?dir=${encodeURIComponent('/etc')}`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(etcRes.status, 403, 'Local folder picker MUST block /etc');
+    const tmpBrowse = fs.mkdtempSync(path.join(os.tmpdir(), 'bothq-browse-'));
+    fs.mkdirSync(path.join(tmpBrowse, 'CaseSubdir'));
+    try {
+      const okBrowse = await legalApi.fetch(
+        new Request(`http://local/local-folders?dir=${encodeURIComponent(tmpBrowse)}`, {
+          headers: { Cookie: AUTH_COOKIE },
+        }),
+      );
+      assert.equal(okBrowse.status, 200);
+      const bJson = await okBrowse.json();
+      assert.ok(bJson.folders.some((f) => f.name === 'CaseSubdir'));
+    } finally {
+      fs.rmSync(tmpBrowse, { recursive: true, force: true });
+    }
+
+    // 4. Matter drafts listing & read for FilingBuilder import
+    const draftPath = matters.resolveMatterFilePath(mP1.id, 'drafts/factum-v1.md');
+    fs.writeFileSync(draftPath, '# Overview\n\n1. Synthetic first paragraph.\n\n2. Synthetic second paragraph.\n');
+    const dListRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP1.id)}/drafts`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(dListRes.status, 200);
+    const dList = await dListRes.json();
+    assert.ok(dList.drafts.some((d) => d.name === 'factum-v1.md'));
+    const dReadRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP1.id)}/drafts/factum-v1.md`, {
+        headers: { Cookie: AUTH_COOKIE },
+      }),
+    );
+    assert.equal(dReadRes.status, 200);
+    const dRead = await dReadRes.json();
+    assert.match(dRead.content, /Synthetic first paragraph/);
+
+    // 5. Client Portal safe document upload inbox + Global Alerts summary
+    const cUpRes = await legalApi.fetch(
+      new Request(`http://local/matters/${encodeURIComponent(mP1.id)}/client-upload`, {
+        method: 'POST',
+        headers: {
+          Cookie: AUTH_COOKIE,
+          'Content-Type': 'text/plain',
+          'X-Legal-Filename': 'client-receipt.txt',
+          'X-Legal-Exhibit-Label': 'Client Receipt',
+        },
+        body: 'Synthetic receipt body $250.00',
+      }),
+    );
+    assert.equal(cUpRes.status, 201);
+    const cUpJson = await cUpRes.json();
+    assert.equal(cUpJson.evidence.sourceOrigin, 'client_provided');
+
+    const alertsRes = await legalApi.fetch(
+      new Request('http://local/alerts-summary', { headers: { Cookie: AUTH_COOKIE } }),
+    );
+    assert.equal(alertsRes.status, 200);
+    const alertsJson = await alertsRes.json();
+    assert.equal(alertsJson.ok, true);
+    assert.ok(Array.isArray(alertsJson.deadlines));
   });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }

@@ -163,6 +163,115 @@ function assertSafeHostDirectory(rawPath: string): string {
   return real;
 }
 
+function isBlockedBrowsePath(realPath: string): boolean {
+  const home = os.homedir();
+  const dataDirReal = fsSync.existsSync(env.dataDir) ? fsSync.realpathSync(env.dataDir) : path.resolve(env.dataDir);
+  const blockedRoots = [
+    '/etc',
+    '/proc',
+    '/sys',
+    '/dev',
+    '/boot',
+    '/root',
+    '/var/run',
+    '/run',
+    path.join(home, '.ssh'),
+    path.join(home, '.aws'),
+    path.join(home, '.gnupg'),
+    path.join(home, '.config'),
+    dataDirReal,
+  ];
+  return blockedRoots.some((b) => realPath === b || realPath.startsWith(`${b}${path.sep}`));
+}
+
+/**
+ * Safe owner-local directory browser for the UI local folder picker.
+ * Enforces the exact same owner-local + sensitive-root + symlink-containment checks
+ * as `attachDisclosureMount`, returning subdirectories only (never file contents).
+ */
+export function browseSafeLocalFolders(
+  userId: string,
+  rawDir?: string,
+): {
+  currentDir: string;
+  parentDir: string | null;
+  canMountCurrent: boolean;
+  quickRoots: { label: string; path: string }[];
+  folders: { name: string; path: string; canMount: boolean }[];
+} {
+  assertOwnerLocalMode(userId);
+  const home = fsSync.realpathSync(os.homedir());
+  const requested = (rawDir || '').trim() || home;
+  if (!path.isAbsolute(requested)) {
+    throw new DisclosureMountError('Directory path must be absolute.', 400);
+  }
+  if (!fsSync.existsSync(requested)) {
+    throw new DisclosureMountError(`Directory not found: ${requested}`, 404);
+  }
+  const real = fsSync.realpathSync(requested);
+  if (!fsSync.statSync(real).isDirectory()) {
+    throw new DisclosureMountError('Requested path is not a directory.', 400);
+  }
+  if (real === '/' || isBlockedBrowsePath(real)) {
+    throw new DisclosureMountError('Refusing to browse sensitive system or app directory.', 403);
+  }
+
+  const quickCandidates: { label: string; p: string }[] = [
+    { label: 'Downloads', p: path.join(home, 'Downloads') },
+    { label: 'Documents', p: path.join(home, 'Documents') },
+    { label: 'Desktop', p: path.join(home, 'Desktop') },
+    { label: 'Home', p: home },
+  ];
+  const quickRoots = quickCandidates
+    .filter((q) => {
+      try {
+        return fsSync.existsSync(q.p) && fsSync.statSync(q.p).isDirectory();
+      } catch {
+        return false;
+      }
+    })
+    .map((q) => ({ label: q.label, path: fsSync.realpathSync(q.p) }));
+
+  const folders: { name: string; path: string; canMount: boolean }[] = [];
+  let entries: fsSync.Dirent[] = [];
+  try {
+    entries = fsSync.readdirSync(real, { withFileTypes: true });
+  } catch {
+    entries = [];
+  }
+  for (const ent of entries) {
+    if (ent.name.startsWith('.') || SKIP_DIR_NAMES.has(ent.name)) continue;
+    const childFull = path.join(real, ent.name);
+    try {
+      const childReal = fsSync.realpathSync(childFull);
+      if (!fsSync.statSync(childReal).isDirectory()) continue;
+      if (isBlockedBrowsePath(childReal)) continue;
+      folders.push({
+        name: ent.name,
+        path: childReal,
+        canMount: childReal !== home && childReal !== '/',
+      });
+    } catch {
+      continue;
+    }
+  }
+  folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+  const parentCandidate = path.dirname(real);
+  const parentDir =
+    parentCandidate !== real && parentCandidate !== '/' && !isBlockedBrowsePath(parentCandidate)
+      ? parentCandidate
+      : null;
+
+  return {
+    currentDir: real,
+    parentDir,
+    canMountCurrent: real !== home && real !== '/' && !isBlockedBrowsePath(real),
+    quickRoots,
+    folders: folders.slice(0, 200),
+  };
+}
+
 /** Quick bounded inventory walk (caps at 25,000 files so linking 6.4 GB finishes in <1s). */
 function scanMountStats(rootDir: string): { fileCount: number; totalBytes: number } {
   let fileCount = 0;
