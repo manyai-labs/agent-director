@@ -1,6 +1,21 @@
 import { apiJson } from '../http';
-import type { Matter } from './types-core';
+import type { Matter, MatterEvidence, SourceOrigin } from './types-core';
 import type { MatterMemberRole } from './types-litigation';
+
+export interface MatterDisclosureMount {
+  id: string;
+  matterId: string;
+  userId: string;
+  label: string;
+  hostPath: string;
+  sourceOrigin: SourceOrigin;
+  publicationBan: { active?: boolean; note?: string } | null;
+  fileCount: number;
+  totalBytes: number;
+  available: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type MatterPermission =
   | 'read'
@@ -300,5 +315,40 @@ export const legalPhase6Api = {
     };
   }): Promise<{ ok: true; result: EqualizationResult }> {
     return apiJson('POST', '/legal/calculators/equalization', payload);
+  },
+
+  listDisclosureMounts(matterId: string): Promise<{ mounts: MatterDisclosureMount[] }> {
+    return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts`);
+  },
+
+  attachDisclosureMount(
+    matterId: string,
+    payload: {
+      hostPath: string;
+      label?: string;
+      sourceOrigin?: SourceOrigin;
+      publicationBanNote?: string;
+    },
+  ): Promise<{ ok: true; mount: MatterDisclosureMount }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts`, payload);
+  },
+
+  detachDisclosureMount(matterId: string, mountId: string): Promise<{ ok: true }> {
+    return apiJson(
+      'DELETE',
+      `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts/${encodeURIComponent(mountId)}`,
+    );
+  },
+
+  promoteDisclosureFile(
+    matterId: string,
+    mountId: string,
+    payload: { relPath: string; exhibitLabel?: string },
+  ): Promise<{ ok: true; evidence: MatterEvidence }> {
+    return apiJson(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts/${encodeURIComponent(mountId)}/promote`,
+      payload,
+    );
   },
 };

@@ -33,6 +33,7 @@ import {
 import { checkMatterAccess, listPermissionsForRole, resolveMatterRole } from './matter-rbac.js';
 import { computeCourtDeadlines, listJurisdictionRulepacks } from './rulepacks.js';
 import { analysisRoutes } from './routes-analysis.js';
+import { disclosureRoutes } from './routes-disclosure.js';
 import { enrichEvidenceForApi, evidenceRoutes } from './routes-evidence.js';
 import { filingsRoutes } from './routes-filings.js';
 import { firmRoutes } from './routes-firm.js';
@@ -385,6 +386,7 @@ legalApi.route('/', litigationRoutes);
 legalApi.route('/', firmRoutes);
 legalApi.route('/', phase6Routes);
 legalApi.route('/', evidenceRoutes);
+legalApi.route('/', disclosureRoutes);
 legalApi.route('/', analysisRoutes);
 
 // ---------- 5. Matters CRUD ----------

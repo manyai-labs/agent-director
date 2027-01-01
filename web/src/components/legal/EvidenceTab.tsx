@@ -24,6 +24,7 @@ import {
 } from '../../lib/legalApi';
 import { formatBytes } from '../config/ui';
 import { BatesStampDrawer } from './BatesStampDrawer';
+import { DisclosureMountsSection } from './DisclosureMountsSection';
 import { InlineEvidencePdfPreview, PdfRedactionDrawer } from './PdfRedactionDrawer';
 
 function nextExhibitLabel(count: number): string {
@@ -294,6 +295,12 @@ export function EvidenceTab({
 
   return (
     <div className="details__sections space-y-3">
+      <DisclosureMountsSection
+        matterId={matter.id}
+        jurisdiction={matter.jurisdiction}
+        onChanged={onBumpGuide}
+      />
+
       <section className="space-y-2">
         <div className="section-label section-label--row">
           <span>Evidence &amp; Exhibits (≤500 MB)</span>

@@ -57,6 +57,7 @@ import {
   type PreFilingValidationResult,
 } from './validator.js';
 import { LEGAL_CRM_TOOLS } from './crm-tools.js';
+import { LEGAL_DISCLOSURE_TOOLS } from './disclosure-tools.js';
 
 export interface LegalToolDef {
   name: string;
@@ -1525,4 +1526,5 @@ export const LEGAL_TOOLS: LegalToolDef[] = [
     },
   },
   ...LEGAL_CRM_TOOLS,
+  ...LEGAL_DISCLOSURE_TOOLS,
 ];

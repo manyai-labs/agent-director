@@ -78,6 +78,9 @@ export const SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'screen_hostile_evidence',
   'crm_search_contacts_leads',
   'crm_run_blind_conflict_check',
+  'list_disclosure_files',
+  'search_disclosure',
+  'read_disclosure_file',
 ]);
 
 /** Tools that always have side effects / persistence and escalate to `ask` under taint level 3. */
@@ -91,6 +94,7 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'crm_log_touchpoint',
   'crm_draft_client_update',
   'crm_prepare_legal_letter',
+  'promote_disclosure_exhibit',
   'send_to_bot',
   'post_to_group',
   'delegate_task',
@@ -115,7 +119,14 @@ export function outputTaintForTool(toolName: string): TaintLevel {
   if (lower.startsWith('mcp__')) {
     return TAINT_EXTERNAL_UNTRUSTED;
   }
-  if (lower === 'x_search' || lower.startsWith('browser_') || lower === 'sandbox_exec' || lower === 'memory_search') {
+  if (
+    lower === 'x_search' ||
+    lower.startsWith('browser_') ||
+    lower === 'sandbox_exec' ||
+    lower === 'memory_search' ||
+    lower === 'search_disclosure' ||
+    lower === 'read_disclosure_file'
+  ) {
     return TAINT_EXTERNAL_UNTRUSTED;
   }
   if (lower === 'send_to_bot' || lower === 'post_to_group' || lower === 'delegate_task') {
@@ -378,6 +389,7 @@ export function defaultModeForTool(toolKey: string): PolicyMode {
     lower === 'save_file' ||
     lower === 'assemble_court_document' ||
     lower === 'record_time_entry' ||
+    lower === 'promote_disclosure_exhibit' ||
     lower === 'send_to_bot' ||
     lower === 'post_to_group' ||
     lower === 'delegate_task' ||
@@ -473,6 +485,7 @@ export function evaluatePolicy(opts: {
       save_file: 'save a file to its workspace',
       assemble_court_document: 'assemble a court document draft and run pre-filing validation',
       record_time_entry: 'record a time entry on the active legal matter',
+      promote_disclosure_exhibit: 'copy a selected disclosure document into immutable matter Evidence (0444 SHA-256)',
       crm_upsert_contact_or_lead: 'create or update a Legal CRM contact or Conflict-First lead',
       crm_schedule_recheck: 'schedule a future Legal CRM follow-up recheck',
       crm_log_touchpoint: 'log an internal Legal CRM touchpoint',

@@ -1521,6 +1521,23 @@ export function matterHasRestrictedDiscoveryEvidence(matterId: string): {
         hasPublicationBan = true;
       }
     }
+    try {
+      const mountRows = db
+        .prepare('SELECT source_origin, publication_ban_json FROM matter_disclosure_mounts WHERE matter_id=?')
+        .all(matterId) as { source_origin: string; publication_ban_json: string | null }[];
+      for (const m of mountRows) {
+        if (m.source_origin === 'opposing_discovery_r30_1') {
+          hasOpposingDiscovery = true;
+          restrictedCount++;
+        } else if (m.source_origin === 'crown_disclosure') {
+          hasCrownDisclosure = true;
+          restrictedCount++;
+        }
+        if (m.publication_ban_json && m.publication_ban_json.trim() && m.publication_ban_json !== 'null') {
+          hasPublicationBan = true;
+        }
+      }
+    } catch { /* pre-012 DBs */ }
     return { hasOpposingDiscovery, hasCrownDisclosure, hasPublicationBan, restrictedCount };
   } catch {
     return { hasOpposingDiscovery: false, hasCrownDisclosure: false, hasPublicationBan: false, restrictedCount: 0 };
