@@ -514,6 +514,15 @@ export type ServerEvent =
   | { type: 'skills'; botId: string }
   | { type: 'connections' }
   | { type: 'run_update'; botId: string; runId: string; status: string; summary?: string }
+  | {
+      type: 'legal_job';
+      matterId: string;
+      jobId: string;
+      jobKind: string;
+      status: string;
+      progressPct: number;
+      progressMessage: string;
+    }
   | { type: 'ping' };
 
 // ---------- Legal AI Workbench ----------

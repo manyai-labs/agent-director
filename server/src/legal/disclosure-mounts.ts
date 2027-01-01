@@ -25,6 +25,7 @@ import { newId } from '../lib/ids.js';
 import { isInstanceOwner } from '../runtime-settings.js';
 import type { EvidenceSourceOrigin, MatterEvidence } from '../types.js';
 import { detectPromptInjectionInEvidence, screenHostileEvidence } from './hostile-defense.js';
+import { clearMountIndex, searchDisclosureFts } from './disclosure-index.js';
 import { checkMatterAccess } from './matter-rbac.js';
 import { getMatter, getMatterEvidence, isRestrictedDiscoveryOrigin, recordLegalAudit, resolveMatterFilePath, storeOriginalEvidenceFromStream } from './matters.js';
 import { runExhibitOcrPipeline } from './ocr-pipeline.js';
@@ -405,6 +406,7 @@ export function attachDisclosureMount(
 export function detachDisclosureMount(userId: string, matterId: string, mountId: string): boolean {
   const access = checkMatterAccess(userId, matterId, 'write_evidence');
   if (!access.ok) throw new DisclosureMountError(access.error, access.status);
+  clearMountIndex(matterId, mountId);
   const changes = db
     .prepare('DELETE FROM matter_disclosure_mounts WHERE id=? AND matter_id=?')
     .run(mountId, matterId).changes;
@@ -512,8 +514,9 @@ export function listDisclosureFiles(
 
 export interface DisclosureSearchHit {
   relPath: string;
+  pageNumber?: number;
   lineNumber?: number;
-  matchKind: 'filename' | 'content';
+  matchKind: 'filename' | 'fts_indexed' | 'content';
   excerpt: string;
   hostileRiskLevel?: string;
 }
@@ -551,6 +554,32 @@ export async function searchDisclosureFiles(
       matchKind: 'filename',
       excerpt: `${e.kind === 'dir' ? '[DIR]' : '[FILE]'} ${e.relPath}${e.sizeBytes ? ` (${e.sizeBytes} bytes)` : ''}`,
     });
+  }
+
+  // 1b. Per-matter SQLite FTS5 full-text search across indexed PDFs, DOCX, XLSX, CSV, TXT, and EML
+  const ftsBudget = Math.max(0, maxResults - hits.length);
+  const ftsSeen = new Set<string>();
+  if (ftsBudget > 0) {
+    const ftsHits = searchDisclosureFts(userId, matterId, {
+      query,
+      mountId: mount.id,
+      subPath: opts.subPath,
+      limit: Math.min(ftsBudget, 40),
+    });
+    for (const fh of ftsHits) {
+      if (hits.length >= maxResults) break;
+      const key = `${fh.relPath}#p${fh.pageNum}`;
+      if (ftsSeen.has(key)) continue;
+      ftsSeen.add(key);
+      if (fh.hostileRiskLevel !== 'clean') hostileWarnings++;
+      hits.push({
+        relPath: fh.relPath,
+        pageNumber: fh.pageNum,
+        matchKind: 'fts_indexed',
+        excerpt: `[p. ${fh.pageNum}] ${fh.snippet}`,
+        ...(fh.hostileRiskLevel !== 'clean' ? { hostileRiskLevel: fh.hostileRiskLevel } : {}),
+      });
+    }
   }
 
   // 2. Fast ripgrep content search across text/CSV/MD/JSON/extracted_text files

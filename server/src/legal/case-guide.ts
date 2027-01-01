@@ -1,4 +1,5 @@
 import { listMatterCitations } from './citation-gate.js';
+import { listMatterDisclosureMounts } from './disclosure-mounts.js';
 import { loadEvidenceQuarantineReport } from './hostile-defense.js';
 import {
   getMatter,
@@ -349,6 +350,7 @@ export function buildMatterCaseGuide(
 
   const parties = listMatterParties(userId, matter.id);
   const evidence = listMatterEvidence(userId, matter.id);
+  const mounts = listMatterDisclosureMounts(userId, matter.id);
   const deadlines = listMatterDeadlines(userId, matter.id);
   const citations = listMatterCitations(matter.id);
   const filings = listMatterFilingChecks(userId, matter.id);
@@ -407,11 +409,17 @@ export function buildMatterCaseGuide(
 
   // Step 2: Upload, OCR & Screen Evidence
   const step2Notes: string[] = [];
-  let step2Status: CaseGuideStepStatus = evidence.length > 0 ? 'done' : 'todo';
-  if (evidence.length === 0) {
-    step2Notes.push('No documents uploaded yet. Upload your court filings, orders, correspondence, or exhibits (up to 500 MB each).');
+  let step2Status: CaseGuideStepStatus = evidence.length > 0 || mounts.length > 0 ? 'done' : 'todo';
+  if (evidence.length === 0 && mounts.length === 0) {
+    step2Notes.push('No documents uploaded or linked yet. Upload exhibits (up to 500 MB) or link a read-only local disclosure folder.');
   } else {
-    step2Notes.push(`${evidence.length} immutable exhibit${evidence.length === 1 ? '' : 's'} locked (0444 + SHA-256).`);
+    if (evidence.length > 0) {
+      step2Notes.push(`${evidence.length} immutable exhibit${evidence.length === 1 ? '' : 's'} locked (0444 + SHA-256).`);
+    }
+    if (mounts.length > 0) {
+      const mountFiles = mounts.reduce((acc, m) => acc + m.fileCount, 0);
+      step2Notes.push(`${mounts.length} read-only disclosure folder${mounts.length === 1 ? '' : 's'} linked (${mountFiles.toLocaleString()} files).`);
+    }
   }
   if (unOcrPdfs.length > 0) {
     step2Status = 'attention';

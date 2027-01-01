@@ -24,7 +24,8 @@ const execFileAsync = promisify(execFile);
 
 const SAFE_EVIDENCE_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
 const TEXT_LAYER_MIN_CHARS = 40;
-const MAX_OCR_PAGES = 50;
+const MAX_OCR_PAGES = 500;
+const OCR_CHUNK_SIZE = 10;
 const DEFAULT_OCR_DPI = 300;
 
 const PDFINFO_TIMEOUT_MS = 15_000;
@@ -49,9 +50,9 @@ export interface OcrPipelineOptions {
   evidenceId: string;
   originalAbsPath: string;
   mimeType: string;
-  /** Tesseract language code (default: 'eng'). */
+  /** Tesseract language code (default: auto-detects 'eng+fra' on bilingual/Quebec matters if 'fra' installed, else 'eng'). */
   lang?: string;
-  /** Maximum pages to rasterize & OCR for scanned PDFs (default: 50, capped at 50). */
+  /** Maximum pages to rasterize & OCR for scanned PDFs (default: 500, capped at 500; chunked 10 pages at a time). */
   maxPages?: number;
   /** DPI for rasterization and Tesseract (default: 300, clamped to 150..600). */
   dpi?: number;
@@ -59,6 +60,8 @@ export interface OcrPipelineOptions {
   forceOcr?: boolean;
   /** When true (used for >25 MB PDFs during HTTP upload), extract fast selectable text but defer slow Tesseract raster OCR. */
   deferTesseractIfScanned?: boolean;
+  /** Optional progress callback for background legal jobs. */
+  onProgress?: (pct: number, message: string) => void;
 }
 
 export interface OcrPipelineResult {
@@ -227,6 +230,42 @@ function sanitizeTesseractLang(lang?: string): string {
   return 'eng';
 }
 
+let cachedTesseractLangs: Set<string> | null = null;
+
+async function resolveEffectiveTesseractLang(
+  tesseractBin: string,
+  requestedLang?: string,
+  matterId?: string,
+): Promise<string> {
+  if (cachedTesseractLangs === null) {
+    try {
+      const { stdout } = await execLocalBinary(tesseractBin, ['--list-langs'], 5_000, 512 * 1024);
+      const langs = new Set(
+        stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => /^[a-zA-Z0-9_-]{2,20}$/.test(l)),
+      );
+      cachedTesseractLangs = langs;
+    } catch {
+      cachedTesseractLangs = new Set(['eng']);
+    }
+  }
+  let desired = sanitizeTesseractLang(requestedLang);
+  if (!requestedLang && matterId && cachedTesseractLangs.has('fra')) {
+    try {
+      const row = db.prepare('SELECT jurisdiction FROM matters WHERE id=?').get(matterId) as
+        | { jurisdiction?: string }
+        | undefined;
+      if (row?.jurisdiction && /(ca-qc|ca-fc|ca-nb)/i.test(row.jurisdiction)) {
+        desired = 'eng+fra';
+      }
+    } catch { /* ignore */ }
+  }
+  const parts = desired.split('+').filter((p) => cachedTesseractLangs!.has(p));
+  return parts.length > 0 ? parts.join('+') : 'eng';
+}
+
 function isPdfInput(mimeType: string, absPath: string): boolean {
   const mt = String(mimeType ?? '').trim().toLowerCase();
   return mt === 'application/pdf' || path.extname(absPath).toLowerCase() === '.pdf';
@@ -296,7 +335,6 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
 
   const dpi = Math.min(600, Math.max(150, Math.round(Number(opts.dpi) || DEFAULT_OCR_DPI)));
   const maxPages = Math.min(MAX_OCR_PAGES, Math.max(1, Math.round(Number(opts.maxPages) || MAX_OCR_PAGES)));
-  const lang = sanitizeTesseractLang(opts.lang);
 
   const pdfinfoBin = resolveBinary('/usr/bin/pdfinfo', 'pdfinfo');
   const pdftotextBin = resolveBinary('/usr/bin/pdftotext', 'pdftotext');
@@ -415,23 +453,59 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
 
     const pagesToRender = pageCount !== null ? Math.min(pageCount, maxPages) : maxPages;
     const truncatedPages = pageCount !== null && pageCount > maxPages;
+    const effectiveLang = await resolveEffectiveTesseractLang(tesseractBin, opts.lang, opts.matterId);
 
     const tmpDir = await fs.mkdtemp(path.join(ocrRealDir, '.tmp-ocr-'));
     try {
-      const pagePrefix = path.join(tmpDir, 'page');
-      await execLocalBinary(
-        pdftoppmBin,
-        ['-png', '-r', String(dpi), '-f', '1', '-l', String(pagesToRender), realOriginal, pagePrefix],
-        PDFTOPPM_TIMEOUT_MS,
-        4 * 1024 * 1024,
-      );
+      const pagePdfs: string[] = [];
+      const pageTexts: string[] = [];
+      let processedPages = 0;
 
-      const entries = await fs.readdir(tmpDir);
-      const pngFiles = entries
-        .filter((f) => /^page-\d+\.png$/i.test(f))
-        .sort((a, b) => parsePageNumberFromPng(a) - parsePageNumberFromPng(b));
+      // Chunked rasterization (10 pages per chunk) removes the old 50-page ceiling without
+      // blowing up temp disk or timeouts on 200–500 page scanned productions.
+      for (let chunkStart = 1; chunkStart <= pagesToRender; chunkStart += OCR_CHUNK_SIZE) {
+        const chunkEnd = Math.min(pagesToRender, chunkStart + OCR_CHUNK_SIZE - 1);
+        const pagePrefix = path.join(tmpDir, `chunk_${chunkStart}_page`);
+        await execLocalBinary(
+          pdftoppmBin,
+          ['-png', '-r', String(dpi), '-f', String(chunkStart), '-l', String(chunkEnd), realOriginal, pagePrefix],
+          PDFTOPPM_TIMEOUT_MS,
+          4 * 1024 * 1024,
+        );
 
-      if (!pngFiles.length) {
+        const entries = await fs.readdir(tmpDir);
+        const pngRe = new RegExp(`^chunk_${chunkStart}_page-\\d+\\.png$`, 'i');
+        const pngFiles = entries
+          .filter((f) => pngRe.test(f))
+          .sort((a, b) => parsePageNumberFromPng(a) - parsePageNumberFromPng(b));
+
+        if (!pngFiles.length) break;
+
+        for (let i = 0; i < pngFiles.length; i++) {
+          processedPages++;
+          const pct = Math.min(92, Math.max(8, Math.round((processedPages / pagesToRender) * 88)));
+          opts.onProgress?.(pct, `OCR page ${processedPages}/${pagesToRender} (${effectiveLang})…`);
+
+          const pngAbs = path.join(tmpDir, pngFiles[i]);
+          const outBase = path.join(tmpDir, `ocr_${String(processedPages).padStart(4, '0')}`);
+          await execLocalBinary(
+            tesseractBin,
+            [pngAbs, outBase, '--dpi', String(dpi), '-l', effectiveLang, 'pdf', 'txt'],
+            TESSERACT_PAGE_TIMEOUT_MS,
+            4 * 1024 * 1024,
+          );
+
+          const pageTxtAbs = `${outBase}.txt`;
+          const pagePdfAbs = `${outBase}.pdf`;
+          const pageText = await fs.readFile(pageTxtAbs, 'utf8').catch(() => '');
+          pageTexts.push(pageText.trimEnd());
+          pagePdfs.push(pagePdfAbs);
+
+          await fs.rm(pngAbs, { force: true }).catch(() => {});
+        }
+      }
+
+      if (!pagePdfs.length) {
         return {
           ocrPerformed: false,
           hasTextLayer: false,
@@ -443,29 +517,7 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
         };
       }
 
-      const pagePdfs: string[] = [];
-      const pageTexts: string[] = [];
-
-      for (let i = 0; i < pngFiles.length; i++) {
-        const pngAbs = path.join(tmpDir, pngFiles[i]);
-        const outBase = path.join(tmpDir, `ocr_${String(i + 1).padStart(4, '0')}`);
-        await execLocalBinary(
-          tesseractBin,
-          [pngAbs, outBase, '--dpi', String(dpi), '-l', lang, 'pdf', 'txt'],
-          TESSERACT_PAGE_TIMEOUT_MS,
-          4 * 1024 * 1024,
-        );
-
-        const pageTxtAbs = `${outBase}.txt`;
-        const pagePdfAbs = `${outBase}.pdf`;
-        const pageText = await fs.readFile(pageTxtAbs, 'utf8').catch(() => '');
-        pageTexts.push(pageText.trimEnd());
-        pagePdfs.push(pagePdfAbs);
-
-        // Immediately remove temp PNG to keep disk usage bounded on multi-page 300 DPI scans.
-        await fs.rm(pngAbs, { force: true }).catch(() => {});
-      }
-
+      opts.onProgress?.(95, `Merging ${pagePdfs.length} searchable OCR page(s)…`);
       const mergedTmpPdf = path.join(tmpDir, 'merged.pdf');
       await execLocalBinary(
         gsBin,
@@ -486,8 +538,9 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
       await moveFileAtomicIntoOcrDir(ocrRealDir, mergedTmpPdf, ocrPdfAbs);
       await writeTextAtomicInOcrDir(ocrRealDir, ocrTxtAbs, combinedText);
 
-      const finalPageCount = pageCount ?? pngFiles.length;
+      const finalPageCount = pageCount ?? processedPages;
       updateMatterEvidenceOcrRecord(opts.matterId, evidenceId, ocrTxtRel, finalPageCount);
+      opts.onProgress?.(100, `OCR complete (${processedPages} pages)`);
 
       return {
         ocrPerformed: true,
@@ -523,12 +576,13 @@ export async function runExhibitOcrPipeline(opts: OcrPipelineOptions): Promise<O
       };
     }
 
+    const effectiveImgLang = await resolveEffectiveTesseractLang(tesseractBin, opts.lang, opts.matterId);
     const tmpDir = await fs.mkdtemp(path.join(ocrRealDir, '.tmp-ocr-'));
     try {
       const outBase = path.join(tmpDir, 'image_ocr');
       await execLocalBinary(
         tesseractBin,
-        [realOriginal, outBase, '--dpi', String(dpi), '-l', lang, 'pdf', 'txt'],
+        [realOriginal, outBase, '--dpi', String(dpi), '-l', effectiveImgLang, 'pdf', 'txt'],
         TESSERACT_PAGE_TIMEOUT_MS,
         4 * 1024 * 1024,
       );

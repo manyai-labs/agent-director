@@ -442,11 +442,12 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
         raise RuntimeError("Poppler `pdftoppm` is required for destructive PDF redaction.")
 
     dpi = max(150, min(300, int(config.get("dpi", 200))))
-    max_pages = max(1, min(150, int(config.get("maxPages", 100))))
+    max_pages = max(1, min(1000, int(config.get("maxPages", 1000))))
     auto_detect = [str(x).strip().lower() for x in (config.get("autoDetect") or []) if str(x).strip()]
     custom_terms = [str(x).strip() for x in (config.get("customTerms") or []) if str(x).strip()]
     manual_boxes = config.get("manualBoxes") or []
     make_searchable = bool(config.get("makeSearchable", True))
+    selective_raster = bool(config.get("selectiveRaster", True))
 
     page_count = _pdf_page_count(input_pdf)
     if page_count <= 0:
@@ -461,29 +462,14 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
 
     try:
         pdf_word_map = _extract_pdftotext_bboxes(input_pdf)
-
-        ppm_prefix = os.path.join(work_dir, "page")
-        r_res = subprocess.run(
-            [pdftoppm, "-r", str(dpi), "--", input_pdf, ppm_prefix],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            env=CLEAN_ENV,
-        )
-        if r_res.returncode != 0:
-            raise RuntimeError(f"pdftoppm rasterization failed: {(r_res.stderr or '')[:240]}")
-
-        ppm_files = sorted(
-            [os.path.join(work_dir, fn) for fn in os.listdir(work_dir) if fn.startswith("page-") and fn.endswith(".ppm")]
-        )
-        if not ppm_files:
-            raise RuntimeError("pdftoppm produced no page images.")
-
         tess = _find_bin("tesseract")
+        pdfseparate = _find_bin("pdfseparate")
         pad_px = max(3, int(round(dpi * 0.02)))
         total_boxes = 0
         total_redactions = 0
         pages_redacted: list[int] = []
+        pages_kept_vector = 0
+        pages_rasterized = 0
         agg_categories: dict[str, int] = {}
         all_sensitive_tokens: set[str] = set()
         page_pdfs: list[str] = []
@@ -498,9 +484,61 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
             except (TypeError, ValueError):
                 continue
 
-        for idx, ppm_path in enumerate(ppm_files, start=1):
-            w, h, pixels = _read_p6_ppm(ppm_path)
+        # Pre-split clean single-page vector PDFs once if selective rasterization is enabled
+        can_preserve_vector = selective_raster and bool(pdfseparate) and bool(pdf_word_map)
+        split_vector_pages: dict[int, str] = {}
+        if can_preserve_vector:
+            vec_pattern = os.path.join(work_dir, "vec-%06d.pdf")
+            s_res = subprocess.run(
+                [pdfseparate, "--", input_pdf, vec_pattern],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=CLEAN_ENV,
+            )
+            if s_res.returncode == 0:
+                for p in range(1, page_count + 1):
+                    vp = os.path.join(work_dir, f"vec-{p:06d}.pdf")
+                    if os.path.isfile(vp):
+                        split_vector_pages[p] = vp
+            if len(split_vector_pages) != page_count:
+                split_vector_pages = {}
+
+        for idx in range(1, page_count + 1):
             pw, ph, words = pdf_word_map.get(idx, (0.0, 0.0, []))
+            page_manual = manual_by_page.get(idx, [])
+
+            # Fast path: if this page has selectable text (>= 3 words), ZERO PII/term matches,
+            # and ZERO manual boxes, keep its crisp original vector page (metadata/annots stripped during merge)!
+            if split_vector_pages and len(words) >= 3 and not page_manual:
+                pre_matched, _, _ = _match_words_on_page(words, auto_detect, custom_terms)
+                if not pre_matched:
+                    page_pdfs.append(split_vector_pages[idx])
+                    pages_kept_vector += 1
+                    continue
+
+            # Rasterize ONLY this single page via pdftoppm -f idx -l idx (keeps peak disk tiny even on 500-page PDFs)
+            ppm_prefix = os.path.join(work_dir, f"pg-{idx:06d}")
+            r_res = subprocess.run(
+                [pdftoppm, "-r", str(dpi), "-f", str(idx), "-l", str(idx), "--", input_pdf, ppm_prefix],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=CLEAN_ENV,
+            )
+            if r_res.returncode != 0:
+                raise RuntimeError(f"pdftoppm rasterization failed on page {idx}: {(r_res.stderr or '')[:240]}")
+            cand_ppms = sorted(
+                os.path.join(work_dir, fn)
+                for fn in os.listdir(work_dir)
+                if fn.startswith(f"pg-{idx:06d}-") and fn.endswith(".ppm")
+            )
+            if not cand_ppms:
+                raise RuntimeError(f"pdftoppm produced no image for page {idx}.")
+            ppm_path = cand_ppms[0]
+            pages_rasterized += 1
+
+            w, h, pixels = _read_p6_ppm(ppm_path)
             coords_are_pixels = False
 
             if len(words) < 3 and (auto_detect or custom_terms) and tess:
@@ -525,7 +563,7 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
                 if _paint_black_rect(pixels, w, h, x0, y0, x1, y1):
                     page_boxes_painted += 1
 
-            for mb in manual_by_page.get(idx, []):
+            for mb in page_manual:
                 mx = float(mb.get("x", 0.0))
                 my = float(mb.get("y", 0.0))
                 mw = float(mb.get("width", 0.0))
@@ -544,13 +582,17 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
                 total_boxes += page_boxes_painted
                 pages_redacted.append(idx)
 
-            redacted_ppm = os.path.join(work_dir, f"redacted-{idx:04d}.ppm")
+            redacted_ppm = os.path.join(work_dir, f"redacted-{idx:06d}.ppm")
             _write_p6_ppm(redacted_ppm, w, h, pixels)
+            try:
+                os.remove(ppm_path)
+            except OSError:
+                pass
 
-            page_pdf = os.path.join(work_dir, f"out-{idx:04d}.pdf")
+            page_pdf = os.path.join(work_dir, f"out-{idx:06d}.pdf")
             built_with_tess = False
             if make_searchable and tess:
-                out_base = os.path.join(work_dir, f"out-{idx:04d}")
+                out_base = os.path.join(work_dir, f"out-{idx:06d}")
                 t_res = subprocess.run(
                     [tess, redacted_ppm, out_base, "--dpi", str(dpi), "-l", "eng", "pdf"],
                     capture_output=True,
@@ -565,18 +607,23 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
             if not built_with_tess:
                 _ppm_to_single_page_pdf(redacted_ppm, page_pdf, dpi)
 
+            try:
+                os.remove(redacted_ppm)
+            except OSError:
+                pass
+
             page_pdfs.append(page_pdf)
 
         is_pdfa, warning = _merge_to_pdfa(page_pdfs, output_pdf)
 
         out_pages = _pdf_page_count(output_pdf)
-        if out_pages > 0 and out_pages != len(ppm_files):
+        if out_pages > 0 and out_pages != page_count:
             try:
                 os.remove(output_pdf)
             except OSError:
                 pass
             raise RuntimeError(
-                f"Redacted PDF page count mismatch: expected {len(ppm_files)}, got {out_pages}."
+                f"Redacted PDF page count mismatch: expected {page_count}, got {out_pages}."
             )
 
         verified_zero_leak, leak_count = _verify_zero_leak(output_pdf, all_sensitive_tokens, auto_detect)
@@ -591,8 +638,10 @@ def redact_pdf(input_pdf: str, output_pdf: str, config: dict) -> dict:
 
         return {
             "ok": True,
-            "pageCount": len(ppm_files),
+            "pageCount": page_count,
             "pagesRedacted": pages_redacted,
+            "pagesKeptVector": pages_kept_vector,
+            "pagesRasterized": pages_rasterized,
             "redactionCount": total_redactions,
             "boxesApplied": total_boxes,
             "categories": agg_categories,

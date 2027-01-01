@@ -1423,56 +1423,55 @@ def bundle_court_record(manifest: dict) -> dict:
             split_counter=split_counter,
         )
 
-        # Render & verify actual rendered byte sizes and page counts against caps (bounded refinement)
-        rendered_vols: list[dict] = []
-        created_paths: list[str] = []
+        # Phase 2 Incremental Volume Bisection:
+        # Step A: Size-test each candidate group independently in temp scratch (caching by unit
+        # signature so sibling volumes are NEVER re-merged while bisecting an oversized volume).
+        probe_cache: dict[tuple[str, ...], dict] = {}
+        probe_warnings: list[str] = []
+
+        def group_sig(vol_units: list[dict]) -> tuple[str, ...]:
+            return tuple(
+                f"{u['colTab']}|{u['bodyPath']}|{u['pageCount']}"
+                for u in vol_units
+            )
 
         for attempt in range(8):
-            # Clean up any prior attempt outputs before re-numbering
-            for prev_p in created_paths:
-                if os.path.exists(prev_p):
-                    try:
-                        os.remove(prev_p)
-                    except OSError:
-                        pass
-            created_paths = []
-            rendered_vols = []
-            attempt_warnings: list[str] = []
-
-            total_vols = len(groups)
             oversized_idx: int | None = None
+            for idx, vol_units in enumerate(groups):
+                sig = group_sig(vol_units)
+                probe = probe_cache.get(sig)
+                if probe is None:
+                    probe_pdf = os.path.join(work_dir, f"probe_{attempt}_{idx}.pdf")
+                    res = render_volume_group(
+                        vol_units,
+                        manifest=manifest,
+                        volume_num=idx + 1,
+                        total_volumes=len(groups),
+                        backsheet_cfg=backsheet_cfg,
+                        watermark=watermark,
+                        output_pdf=probe_pdf,
+                        work_dir=os.path.join(work_dir, f"probe_w_{attempt}_{idx}"),
+                    )
+                    probe_warnings.extend(res.pop("warnings", []))
+                    probe = {
+                        "pageCount": res["pageCount"],
+                        "byteSize": res["byteSize"],
+                        "pdfPath": probe_pdf,
+                        "totalVolumesAtRender": len(groups),
+                        "volNumAtRender": idx + 1,
+                        "meta": res,
+                    }
+                    probe_cache[sig] = probe
 
-            for idx, vol_units in enumerate(groups, 1):
-                if total_vols == 1:
-                    fname = f"{base_prefix or sanitize_filename(title)}.pdf"
-                else:
-                    fname = f"{base_prefix + '_' if base_prefix else ''}Volume_{idx}_of_{total_vols}.pdf"
-                out_pdf = os.path.join(output_dir, fname)
-                created_paths.append(out_pdf)
+                over_pages = cap_pages is not None and probe["pageCount"] > cap_pages
+                over_bytes = cap_bytes is not None and probe["byteSize"] > cap_bytes
+                if over_pages or over_bytes:
+                    oversized_idx = idx
+                    break
 
-                res = render_volume_group(
-                    vol_units,
-                    manifest=manifest,
-                    volume_num=idx,
-                    total_volumes=total_vols,
-                    backsheet_cfg=backsheet_cfg,
-                    watermark=watermark,
-                    output_pdf=out_pdf,
-                    work_dir=os.path.join(work_dir, f"attempt_{attempt}"),
-                )
-                attempt_warnings.extend(res.pop("warnings", []))
-                rendered_vols.append(res)
-
-                over_pages = cap_pages is not None and res["pageCount"] > cap_pages
-                over_bytes = cap_bytes is not None and res["byteSize"] > cap_bytes
-                if (over_pages or over_bytes) and oversized_idx is None:
-                    oversized_idx = idx - 1
-
-            all_warnings = attempt_warnings
             if oversized_idx is None:
                 break
 
-            # Bisect the oversized volume group and re-render with updated Volume_X_of_N numbering
             bad_group = groups[oversized_idx]
             if len(bad_group) > 1:
                 mid = max(1, len(bad_group) // 2)
@@ -1483,15 +1482,56 @@ def bundle_court_record(manifest: dict) -> dict:
                 if len(sub_units) > 1:
                     groups = groups[:oversized_idx] + [[su] for su in sub_units] + groups[oversized_idx + 1 :]
                 else:
-                    all_warnings.append(
+                    probe_warnings.append(
                         f"Volume {oversized_idx + 1} could not be split further under cap (single page exceeds cap)."
                     )
                     break
             else:
-                all_warnings.append(
+                probe_warnings.append(
                     f"Volume {oversized_idx + 1} contains a single indivisible page exceeding the configured cap."
                 )
                 break
+
+        # Step B: Finalize exact Volume_X_of_N outputs — reuse cached probe PDF directly whenever
+        # volume_num & total_volumes already match, avoiding duplicate Ghostscript passes!
+        rendered_vols: list[dict] = []
+        total_vols = len(groups)
+        final_warnings: list[str] = list(dict.fromkeys(probe_warnings))
+
+        for idx, vol_units in enumerate(groups, 1):
+            if total_vols == 1:
+                fname = f"{base_prefix or sanitize_filename(title)}.pdf"
+            else:
+                fname = f"{base_prefix + '_' if base_prefix else ''}Volume_{idx}_of_{total_vols}.pdf"
+            out_pdf = os.path.join(output_dir, fname)
+
+            sig = group_sig(vol_units)
+            cached = probe_cache.get(sig)
+            if (
+                cached is not None
+                and cached["totalVolumesAtRender"] == total_vols
+                and cached["volNumAtRender"] == idx
+                and os.path.isfile(cached["pdfPath"])
+            ):
+                shutil.move(cached["pdfPath"], out_pdf)
+                meta = dict(cached["meta"])
+                meta["path"] = out_pdf
+                rendered_vols.append(meta)
+            else:
+                res = render_volume_group(
+                    vol_units,
+                    manifest=manifest,
+                    volume_num=idx,
+                    total_volumes=total_vols,
+                    backsheet_cfg=backsheet_cfg,
+                    watermark=watermark,
+                    output_pdf=out_pdf,
+                    work_dir=os.path.join(work_dir, f"final_{idx}"),
+                )
+                final_warnings.extend(res.pop("warnings", []))
+                rendered_vols.append(res)
+
+        all_warnings = list(dict.fromkeys(final_warnings))
 
         total_pages = sum(v["pageCount"] for v in rendered_vols)
         flat_bookmarks: list[dict] = []

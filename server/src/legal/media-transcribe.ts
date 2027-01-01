@@ -75,6 +75,27 @@ export interface TranscribeMediaResult {
   warning?: string;
 }
 
+function srtToTimestampedLines(srt: string): string {
+  const blocks = srt.split(/\r?\n\r?\n+/);
+  const out: string[] = [];
+  for (const block of blocks) {
+    const lines = block
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) continue;
+    const tsIdx = lines.findIndex((l) => /^\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->/.test(l));
+    if (tsIdx === -1) continue;
+    const m = /^(\d{2}):(\d{2}):(\d{2})/.exec(lines[tsIdx]);
+    const text = lines.slice(tsIdx + 1).join(' ').replace(/\s+/g, ' ').trim();
+    if (!m || !text) continue;
+    const totalMins = Number(m[1]) * 60 + Number(m[2]);
+    const secs = m[3];
+    out.push(`[${String(totalMins).padStart(2, '0')}:${secs}] ${text}`);
+  }
+  return out.join('\n');
+}
+
 function formatTranscriptDocument(opts: {
   filename: string;
   exhibitLabel?: string | null;
@@ -136,8 +157,14 @@ export async function transcribeOrAttachMediaExhibit(opts: {
       };
     }
 
-    const tmpOut = await fs.mkdtemp(path.join(os.tmpdir(), 'bothq-whisper-'));
+    // Matter-private scratch dir (mode 0700) — never writes privileged audio transcripts into shared /tmp!
+    const ocrDir = resolveMatterFilePath(matter.id, 'evidence/ocr');
+    await fs.mkdir(ocrDir, { recursive: true, mode: 0o700 });
+    const tmpOut = await fs.mkdtemp(path.join(ocrDir, '.tmp-whisper-'));
     try {
+      try {
+        await fs.chmod(tmpOut, 0o700);
+      } catch { /* ignore */ }
       const model = (opts.model || 'base').replace(/[^a-zA-Z0-9._-]/g, '');
       const lang = opts.language ? opts.language.replace(/[^a-zA-Z-]/g, '') : undefined;
       if (whisper.kind === 'whisper') {
@@ -146,20 +173,32 @@ export async function transcribeOrAttachMediaExhibit(opts: {
           '--model',
           model,
           '--output_format',
-          'txt',
+          'srt',
           '--output_dir',
           tmpOut,
           ...(lang ? ['--language', lang] : []),
         ];
         await execFileAsync(whisper.binary, cliArgs, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
-        const files = fsSync.readdirSync(tmpOut).filter((f) => f.endsWith('.txt'));
-        if (files.length === 0) throw new Error('Local Whisper produced no transcript output.');
-        rawTranscript = await fs.readFile(path.join(tmpOut, files[0]), 'utf8');
+        const srtFiles = fsSync.readdirSync(tmpOut).filter((f) => f.endsWith('.srt'));
+        const txtFiles = fsSync.readdirSync(tmpOut).filter((f) => f.endsWith('.txt'));
+        if (srtFiles.length > 0) {
+          const srtRaw = await fs.readFile(path.join(tmpOut, srtFiles[0]), 'utf8');
+          rawTranscript = srtToTimestampedLines(srtRaw) || srtRaw;
+        } else if (txtFiles.length > 0) {
+          rawTranscript = await fs.readFile(path.join(tmpOut, txtFiles[0]), 'utf8');
+        } else {
+          throw new Error('Local Whisper produced no transcript output.');
+        }
       } else {
         const outBase = path.join(tmpOut, 'out');
-        const cliArgs = ['-f', absOriginal, '-otxt', '-of', outBase, ...(lang ? ['-l', lang] : [])];
+        const cliArgs = ['-f', absOriginal, '-osrt', '-of', outBase, ...(lang ? ['-l', lang] : [])];
         await execFileAsync(whisper.binary, cliArgs, { timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
-        rawTranscript = await fs.readFile(`${outBase}.txt`, 'utf8');
+        if (fsSync.existsSync(`${outBase}.srt`)) {
+          const srtRaw = await fs.readFile(`${outBase}.srt`, 'utf8');
+          rawTranscript = srtToTimestampedLines(srtRaw) || srtRaw;
+        } else {
+          rawTranscript = await fs.readFile(`${outBase}.txt`, 'utf8');
+        }
       }
       engine = 'local_whisper';
     } finally {

@@ -110,6 +110,7 @@ export const SIDE_EFFECT_OWN_TOOLS: ReadonlySet<string> = new Set([
   'link_disclosure_folder',
   'populate_matter_from_intake',
   'promote_disclosure_exhibit',
+  'index_disclosure_folder',
   'update_case_guide_step',
   'ocr_evidence',
   'transcribe_media_evidence',

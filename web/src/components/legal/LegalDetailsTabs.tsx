@@ -22,6 +22,7 @@ import { CostsOutlineSection } from './CostsOutlineSection';
 import { DeadlinesTab } from './DeadlinesTab';
 import { EvidenceTab } from './EvidenceTab';
 import { LegalCalculatorsSection } from './LegalCalculatorsSection';
+import { LegalJobsBanner } from './LegalJobsBanner';
 import { TimeLogTab } from './TimeLogTab';
 import { TimelineAndPrecedentsPanel } from './TimelineAndPrecedentsPanel';
 
@@ -254,6 +255,14 @@ export function LegalDetailsTabs({
           <span>+ Assemble Filing / Motion Record</span>
         </button>
       </div>
+
+      <LegalJobsBanner
+        matterId={matter.id}
+        onJobCompleted={() => {
+          void loadEvidence();
+          bumpGuide();
+        }}
+      />
 
       <div className="px-4 flex justify-center">
         <div className="segmented flex-wrap justify-center" role="group" aria-label="Matter legal sections">

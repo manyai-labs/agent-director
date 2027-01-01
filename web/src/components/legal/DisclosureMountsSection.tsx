@@ -3,6 +3,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  Database,
   FileText,
   Folder,
   FolderLock,
@@ -18,6 +19,7 @@ import { api } from '../../lib/api';
 import {
   SOURCE_ORIGIN_META,
   legalApi,
+  type DisclosureIndexStats,
   type MatterDisclosureMount,
   type SourceOrigin,
 } from '../../lib/legalApi';
@@ -64,13 +66,27 @@ export function DisclosureMountsSection({
   const [mountFilesBusy, setMountFilesBusy] = useState(false);
   const [promotingRelPath, setPromotingRelPath] = useState<string | null>(null);
   const [autoFillingMountId, setAutoFillingMountId] = useState<string | null>(null);
+  const [indexStatsByMount, setIndexStatsByMount] = useState<Record<string, DisclosureIndexStats | null>>({});
+  const [indexingMountId, setIndexingMountId] = useState<string | null>(null);
 
   const loadMounts = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await legalApi.listDisclosureMounts(matterId);
-      setMounts(res.mounts ?? []);
+      const list = res.mounts ?? [];
+      setMounts(list);
+      const statsEntries = await Promise.all(
+        list.map(async (m) => {
+          try {
+            const st = await legalApi.getDisclosureIndexStats(matterId, m.id);
+            return [m.id, st.stats] as const;
+          } catch {
+            return [m.id, null] as const;
+          }
+        }),
+      );
+      setIndexStatsByMount(Object.fromEntries(statsEntries));
     } catch (err) {
       setError((err as Error).message || 'Could not load linked disclosure folders.');
     } finally {
@@ -132,6 +148,21 @@ export function DisclosureMountsSection({
       setError((err as Error).message || 'Could not promote file to evidence.');
     } finally {
       setPromotingRelPath(null);
+    }
+  };
+
+  const handleIndexMount = async (mount: MatterDisclosureMount) => {
+    if (indexingMountId) return;
+    setIndexingMountId(mount.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await legalApi.startDisclosureIndex(matterId, mount.id);
+      setNotice(`Queued full-text PDF/DOCX/XLSX indexing for "${mount.label}" — live progress appears above.`);
+    } catch (err) {
+      setError((err as Error).message || 'Could not start disclosure indexing.');
+    } finally {
+      setIndexingMountId(null);
     }
   };
 
@@ -463,6 +494,11 @@ export function DisclosureMountsSection({
                     </div>
                     <div className="mt-0.5 text-[11px] text-[var(--wb-ink-subtle)]">
                       {m.fileCount.toLocaleString()} files · {formatBytes(m.totalBytes)}
+                      {(() => {
+                        const st = indexStatsByMount[m.id];
+                        if (!st || st.indexedFiles === 0) return null;
+                        return ` · FTS5 indexed: ${st.indexedFiles} file${st.indexedFiles === 1 ? '' : 's'} (${st.indexedPages} pp)`;
+                      })()}
                     </div>
                   </div>
                   <button
@@ -492,6 +528,17 @@ export function DisclosureMountsSection({
                   >
                     {isExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
                     <span>{isExpanded ? 'Hide Files' : 'Browse Files'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wb-pill cursor-pointer hover:border-[var(--wb-ink)] text-[var(--wb-ink)]"
+                    disabled={!m.available || indexingMountId === m.id}
+                    onClick={() => void handleIndexMount(m)}
+                    data-testid={`disclosure-mount-index-btn-${m.id}`}
+                    title="Build per-matter SQLite FTS5 full-text index across PDFs, DOCX, XLSX & text files for instant search"
+                  >
+                    <Database size={10} />
+                    <span>{indexingMountId === m.id ? 'Queueing…' : 'Index PDFs/DOCX'}</span>
                   </button>
                   <button
                     type="button"

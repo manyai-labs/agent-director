@@ -11,6 +11,8 @@ import {
   listMatterDisclosureMounts,
   promoteDisclosureFileToEvidence,
 } from './disclosure-mounts.js';
+import { getMountIndexStats, indexDisclosureMount } from './disclosure-index.js';
+import { cancelLegalJob, enqueueLegalJob, getLegalJob, listMatterLegalJobs, type LegalJobKind } from './legal-jobs.js';
 import { checkMatterAccess } from './matter-rbac.js';
 import { getMatter } from './matters.js';
 import { enrichEvidenceForApi } from './routes-evidence.js';
@@ -141,4 +143,100 @@ disclosureRoutes.post('/matters/:id/disclosure-mounts/:mountId/promote', async (
   } catch (err: any) {
     return c.json({ ok: false, error: String(err?.message ?? err) }, mountErrorStatus(err));
   }
+});
+
+disclosureRoutes.get('/matters/:id/disclosure-mounts/:mountId/index-stats', (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const stats = getMountIndexStats(user.id, matter.id, c.req.param('mountId'));
+  return c.json({ ok: true, stats });
+});
+
+disclosureRoutes.post('/matters/:id/disclosure-mounts/:mountId/index', async (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const mountId = c.req.param('mountId');
+  const mounts = listMatterDisclosureMounts(user.id, matter.id);
+  const mount = mounts.find((m) => m.id === mountId);
+  if (!mount) return c.json({ error: 'Disclosure mount not found' }, 404);
+
+  const body = await c.req.json().catch(() => ({}));
+  const maxFiles = typeof body?.maxFiles === 'number' ? Math.min(Math.max(1, Math.round(body.maxFiles)), 25_000) : 5000;
+  const syncMode = c.req.query('sync') === '1' || body?.sync === true;
+
+  if (syncMode) {
+    try {
+      const result = await indexDisclosureMount(user.id, matter.id, mount, { maxFiles });
+      const stats = getMountIndexStats(user.id, matter.id, mount.id);
+      return c.json({ ok: true, result, stats });
+    } catch (err: any) {
+      return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+    }
+  }
+
+  const job = enqueueLegalJob({
+    userId: user.id,
+    matterId: matter.id,
+    jobKind: 'index_disclosure',
+    payload: { mountId: mount.id, maxFiles },
+    progressMessage: `Queued FTS5 index for "${mount.label}"`,
+  });
+  return c.json({ ok: true, job }, 202);
+});
+
+const enqueueJobSchema = z.object({
+  jobKind: z.enum(['index_disclosure', 'ocr_exhibit', 'bates_stamp', 'transcribe_media']),
+  payload: z.record(z.string(), z.unknown()).default({}),
+});
+
+disclosureRoutes.get('/matters/:id/jobs', (c) => {
+  const user = c.get('user');
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const jobs = listMatterLegalJobs(user.id, matter.id);
+  return c.json({ ok: true, jobs });
+});
+
+disclosureRoutes.post('/matters/:id/jobs', async (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const matter = getMatter(user.id, c.req.param('id'));
+  if (!matter) return c.json({ error: 'Matter not found' }, 404);
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = enqueueJobSchema.safeParse(raw);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid legal job payload.' }, 400);
+  }
+  try {
+    const job = enqueueLegalJob({
+      userId: user.id,
+      matterId: matter.id,
+      jobKind: parsed.data.jobKind as LegalJobKind,
+      payload: parsed.data.payload,
+    });
+    return c.json({ ok: true, job }, 202);
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message ?? err) }, 400);
+  }
+});
+
+disclosureRoutes.get('/matters/:id/jobs/:jobId', (c) => {
+  const user = c.get('user');
+  const job = getLegalJob(user.id, c.req.param('id'), c.req.param('jobId'));
+  if (!job) return c.json({ error: 'Job not found' }, 404);
+  return c.json({ ok: true, job });
+});
+
+disclosureRoutes.post('/matters/:id/jobs/:jobId/cancel', (c) => {
+  const user = c.get('user');
+  const access = checkMatterAccess(user.id, c.req.param('id'), 'write_evidence');
+  if (!access.ok) return c.json({ error: access.error }, access.status);
+  const job = cancelLegalJob(user.id, c.req.param('id'), c.req.param('jobId'));
+  if (!job) return c.json({ error: 'Job not found' }, 404);
+  return c.json({ ok: true, job });
 });

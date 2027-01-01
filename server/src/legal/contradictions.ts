@@ -7,6 +7,7 @@ import {
   recordLegalAudit,
   resolveMatterFilePath,
 } from './matters.js';
+import { listIndexedDisclosureTexts } from './disclosure-index.js';
 import { buildSimpleDocxBuffer } from './precedents-timeline.js';
 
 /**
@@ -269,9 +270,12 @@ export function buildMatterContradictions(userId: string, matterId: string): Mat
   if (!matter) throw new Error('Matter not found');
 
   const evidence = listMatterEvidence(userId, matter.id);
-  const hasRestrictedDiscovery = evidence.some(
-    (ev) => ev.sourceOrigin === 'opposing_discovery_r30_1' || ev.sourceOrigin === 'crown_disclosure',
-  );
+  const indexedChunks = listIndexedDisclosureTexts(matter.id, { maxChunks: 60, maxCharsPerChunk: 10_000 });
+  const hasRestrictedDiscovery =
+    evidence.some((ev) => ev.sourceOrigin === 'opposing_discovery_r30_1' || ev.sourceOrigin === 'crown_disclosure') ||
+    indexedChunks.some(
+      (c) => c.sourceOrigin === 'opposing_discovery_r30_1' || c.sourceOrigin === 'crown_disclosure',
+    );
 
   const allSentences: IndexedSentence[] = [];
   const uploadedExhibitKeys = new Set<string>();
@@ -280,6 +284,37 @@ export function buildMatterContradictions(userId: string, matterId: string): Mat
     const key = normalizeExhibitKey(ev.exhibitLabel);
     if (key) uploadedExhibitKeys.add(key);
     allSentences.push(...splitEvidenceIntoSentences(matter.id, ev));
+  }
+
+  // Merge indexed read-only linked disclosure pages strictly scoped to this matter
+  for (const chunk of indexedChunks) {
+    const pseudoId = `mount:${chunk.mountId}:${chunk.relPath}`;
+    const side: 'opposing' | 'own' =
+      chunk.sourceOrigin === 'opposing_discovery_r30_1' || chunk.sourceOrigin === 'crown_disclosure'
+        ? 'opposing'
+        : 'own';
+    const lines = chunk.text.split(/\r?\n/);
+    for (const line of lines) {
+      const clean = line.replace(/\s+/g, ' ').trim();
+      if (clean.length < 18) continue;
+      const parts = clean.split(/(?<=[.!?])\s+(?=[A-Z0-9"“])/).filter((s) => s.length >= 18);
+      for (const part of parts) {
+        const clipped = part.slice(0, 320);
+        allSentences.push({
+          evidenceId: pseudoId,
+          filename: chunk.relPath,
+          exhibitLabel: `${chunk.mountLabel} (linked)`,
+          sourceOrigin: chunk.sourceOrigin,
+          side,
+          page: chunk.pageNum,
+          text: clipped,
+          tokens: extractAnchorTokens(clipped),
+        });
+        if (allSentences.length >= 4_500) break;
+      }
+      if (allSentences.length >= 4_500) break;
+    }
+    if (allSentences.length >= 4_500) break;
   }
 
   const findings: ContradictionFinding[] = [];

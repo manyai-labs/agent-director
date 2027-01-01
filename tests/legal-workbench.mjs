@@ -5261,6 +5261,187 @@ with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
     assert.equal(alertsJson.ok, true);
     assert.ok(Array.isArray(alertsJson.deadlines));
   });
+
+  // ---------------------------------------------------------------------------
+  // 47. PHASE 2: PER-MATTER FTS5 DISCLOSURE INDEX, ETHICAL WALL, LEGAL JOBS & SELECTIVE REDACTION
+  // ---------------------------------------------------------------------------
+  await test('47. Phase 2: Per-matter FTS5 PDF/DOCX disclosure index, strict ethical wall, legal_jobs queue, timeline/contradiction integration & selective vector-preserving redaction', async () => {
+    const discIdx = await import('../server/dist/legal/disclosure-index.js');
+    const discMounts = await import('../server/dist/legal/disclosure-mounts.js');
+    const { buildSimpleDocxBuffer } = await import('../server/dist/legal/precedents-timeline.js');
+    const { buildMatterEvidenceTimeline } = await import('../server/dist/legal/precedents-timeline.js');
+    const { buildMatterContradictions } = await import('../server/dist/legal/contradictions.js');
+    const { execFileSync } = await import('node:child_process');
+
+    const mA = matters.createMatter(userId, {
+      title: 'Phase 2 Matter Alpha',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+    const mB = matters.createMatter(userId, {
+      title: 'Phase 2 Matter Beta',
+      jurisdiction: 'ca-on-scj-civil',
+      privacyTier: 'strict_local',
+    });
+
+    const tmpDiscA = fs.mkdtempSync(path.join(os.tmpdir(), 'bothq-p2-discA-'));
+    const tmpDiscB = fs.mkdtempSync(path.join(os.tmpdir(), 'bothq-p2-discB-'));
+    const tmpRedact = fs.mkdtempSync(path.join(os.tmpdir(), 'bothq-p2-redact-'));
+
+    try {
+      // Create synthetic PDF (via render_court_doc.py), DOCX, and TXT inside Matter A's linked folder
+      const docxBuf = buildSimpleDocxBuffer(
+        'Synthetic Disclosure Schedule',
+        'Phase 2 Indexing Verification',
+        ['Item', 'Detail'],
+        [['Invoice 9981', 'On March 15, 2025 the invoiced balance was $12,500.00 for contract alpha-secret-omega.']],
+      );
+      fs.writeFileSync(path.join(tmpDiscA, 'schedule-alpha.docx'), docxBuf);
+      fs.writeFileSync(
+        path.join(tmpDiscA, 'opposing-memo.txt'),
+        'On March 15, 2025 the respondent claimed the invoiced balance was $19,900.00 for contract alpha-secret-omega.\n',
+      );
+      fs.writeFileSync(path.join(tmpDiscB, 'beta-note.txt'), 'Completely unrelated Beta file content.\n');
+
+      // Attach mounts to Matter A and Matter B
+      const mountA = discMounts.attachDisclosureMount(userId, mA.id, {
+        hostPath: tmpDiscA,
+        label: 'Alpha Disclosure Set',
+        sourceOrigin: 'opposing_discovery_r30_1',
+      });
+      const mountB = discMounts.attachDisclosureMount(userId, mB.id, {
+        hostPath: tmpDiscB,
+        label: 'Beta Disclosure Set',
+        sourceOrigin: 'client_provided',
+      });
+
+      // Index Matter A synchronously via REST endpoint
+      const idxRes = await legalApi.fetch(
+        new Request(`http://local/matters/${encodeURIComponent(mA.id)}/disclosure-mounts/${encodeURIComponent(mountA.id)}/index?sync=1`, {
+          method: 'POST',
+          headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ maxFiles: 100 }),
+        }),
+      );
+      assert.equal(idxRes.status, 200);
+      const idxJson = await idxRes.json();
+      assert.equal(idxJson.ok, true);
+      assert.equal(idxJson.result.indexedFiles, 2);
+      assert.ok(idxJson.stats.indexedFiles >= 2);
+
+      // Re-index unchanged folder -> incremental skip
+      const idxRes2 = await legalApi.fetch(
+        new Request(`http://local/matters/${encodeURIComponent(mA.id)}/disclosure-mounts/${encodeURIComponent(mountA.id)}/index?sync=1`, {
+          method: 'POST',
+          headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }),
+      );
+      const idxJson2 = await idxRes2.json();
+      assert.equal(idxJson2.result.skippedUnchangedFiles, 2, 'Incremental indexer must skip unchanged files');
+
+      // Search inside Matter A hits DOCX via FTS5!
+      const hitsA = await discMounts.searchDisclosureFiles(userId, mA.id, { query: 'alpha-secret-omega' });
+      assert.ok(
+        hitsA.hits.some((h) => h.matchKind === 'fts_indexed' && h.relPath.endsWith('schedule-alpha.docx')),
+        'FTS5 search must find text inside DOCX files',
+      );
+
+      // Strict ethical wall: searching Matter B for Matter A's keyword returns ZERO hits!
+      await discIdx.indexDisclosureMount(userId, mB.id, mountB);
+      const ftsB = discIdx.searchDisclosureFts(userId, mB.id, { query: 'alpha-secret-omega' });
+      assert.equal(ftsB.length, 0, 'Cross-matter FTS5 search MUST return 0 hits');
+
+      // Timeline & Contradictions incorporate linked disclosure index automatically
+      const tl = buildMatterEvidenceTimeline(userId, mA.id);
+      assert.ok(tl && tl.events.some((e) => e.dateIso === '2025-03-15' && e.sha256Short === 'linked-ro'));
+      const ctr = buildMatterContradictions(userId, mA.id);
+      assert.ok(
+        ctr.findings.some((f) => f.kind === 'amount_conflict'),
+        'Contradictions engine must detect discrepancies across indexed disclosure files',
+      );
+
+      // Background legal_jobs queue lifecycle via REST
+      const bgRes = await legalApi.fetch(
+        new Request(`http://local/matters/${encodeURIComponent(mA.id)}/disclosure-mounts/${encodeURIComponent(mountA.id)}/index`, {
+          method: 'POST',
+          headers: { Cookie: AUTH_COOKIE, 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }),
+      );
+      assert.equal(bgRes.status, 202);
+      const bgJson = await bgRes.json();
+      assert.ok(bgJson.job?.id);
+
+      let finalJob = bgJson.job;
+      for (let i = 0; i < 40 && (finalJob.status === 'queued' || finalJob.status === 'running'); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        const poll = await legalApi.fetch(
+          new Request(`http://local/matters/${encodeURIComponent(mA.id)}/jobs/${encodeURIComponent(bgJson.job.id)}`, {
+            headers: { Cookie: AUTH_COOKIE },
+          }),
+        );
+        finalJob = (await poll.json()).job;
+      }
+      assert.equal(finalJob.status, 'completed', `Background index job should complete (got ${finalJob.status})`);
+
+      // Selective per-page vector-preserving PDF redaction test (2-page synthetic PDF: p1 clean, p2 has SIN)
+      const redactPy = path.resolve(process.cwd(), 'server/dist/legal/redact_pdf.py');
+      const redactedOut = path.join(tmpRedact, 'two-page-redacted.pdf');
+      const redactCfgPath = path.join(tmpRedact, 'redact-cfg.json');
+
+      const fillerParas = Array.from({ length: 34 }, (_, idx) => ({
+        text: `Paragraph ${idx + 1}: Routine non-sensitive procedural narrative for page layout testing in synthetic civil litigation record.`,
+      }));
+      fillerParas.push({
+        text: 'Final sensitive disclosure paragraph containing synthetic SIN 123-456-789 which must be destructively burned out.',
+      });
+      const assembledTwoPage = await assembler.assembleCourtDocument({
+        outputDir: tmpRedact,
+        baseFilename: 'two-page-input',
+        skipRedaction: true,
+        spec: {
+          jurisdictionId: 'ca-on-scj-civil',
+          documentType: 'affidavit',
+          formCode: '4D',
+          title: 'Synthetic Two-Page Redaction Test',
+          caption: {
+            courtName: 'ONTARIO SUPERIOR COURT OF JUSTICE',
+            courtFileNumber: 'CV-27-00009999',
+            applicantsOrPlaintiffs: ['Synthetic Alpha'],
+            respondentsOrDefendants: ['Synthetic Beta'],
+          },
+          sections: [{ heading: 'Facts', paragraphs: fillerParas }],
+        },
+      });
+      const twoPagePdf = assembledTwoPage.filing.pdfPath;
+      fs.writeFileSync(
+        redactCfgPath,
+        JSON.stringify({ autoDetect: ['sin'], customTerms: [], manualBoxes: [], dpi: 150, selectiveRaster: true }),
+      );
+      const redOutRaw = execFileSync(
+        'python3',
+        [redactPy, '--input', twoPagePdf, '--output', redactedOut, '--config', redactCfgPath],
+        { encoding: 'utf8', timeout: 60_000 },
+      );
+      const redRes = JSON.parse(redOutRaw.trim());
+      assert.equal(redRes.ok, true);
+      assert.equal(redRes.verifiedZeroLeak, true);
+      assert.ok(redRes.pageCount >= 2, `Expected >=2 pages, got ${redRes.pageCount}`);
+      assert.ok(redRes.pagesKeptVector >= 1, 'Clean pages must remain vector PDFs under selective raster redaction');
+      assert.ok(redRes.pagesRasterized >= 1, 'Dirty page with SIN must be destructively rasterized');
+      const extractedAfter = execFileSync('pdftotext', [redactedOut, '-'], { encoding: 'utf8' });
+      assert.equal(extractedAfter.includes('123-456-789'), false, 'Redacted SIN MUST NOT appear in output text');
+
+      // Verify media-transcribe.ts no longer uses shared os.tmpdir() for Whisper temp files
+      const mediaSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/src/legal/media-transcribe.ts'), 'utf8');
+      assert.equal(mediaSrc.includes('os.tmpdir()'), false, 'Whisper scratch must stay in matter-private evidence/ocr/');
+    } finally {
+      fs.rmSync(tmpDiscA, { recursive: true, force: true });
+      fs.rmSync(tmpDiscB, { recursive: true, force: true });
+      fs.rmSync(tmpRedact, { recursive: true, force: true });
+    }
+  });
 } finally {
   try { await mcpClient.closeStdioMcpServers(); } catch { /* ignore */ }
   try { db.close(); } catch { /* ignore */ }

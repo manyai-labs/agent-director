@@ -15,6 +15,7 @@ import {
   recordLegalAudit,
   resolveMatterFilePath,
 } from './matters.js';
+import { listIndexedDisclosureTexts } from './disclosure-index.js';
 import type { EvidenceSourceOrigin, Matter, MatterParty } from '../types.js';
 
 /**
@@ -452,6 +453,24 @@ export function buildMatterEvidenceTimeline(userId: string, matterId: string): M
           evidenceId: ev.id,
         });
       }
+    }
+  }
+
+  // Also scan per-matter FTS5-indexed linked disclosure pages (zero file duplication)
+  const indexedChunks = listIndexedDisclosureTexts(matter.id, { maxChunks: 60, maxCharsPerChunk: 12_000 });
+  for (const chunk of indexedChunks) {
+    const hits = extractDatedEventsFromText(`${path.basename(chunk.relPath)}\n${chunk.text}`);
+    for (const h of hits.slice(0, 6)) {
+      events.push({
+        dateIso: h.dateIso,
+        dateDisplay: h.dateDisplay,
+        kind: 'evidence',
+        exhibitLabel: `${chunk.mountLabel} (p. ${chunk.pageNum})`,
+        documentName: chunk.relPath,
+        sourceOrigin: chunk.sourceOrigin,
+        sha256Short: 'linked-ro',
+        summary: h.snippet,
+      });
     }
   }
 

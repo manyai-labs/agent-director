@@ -26,6 +26,32 @@ export type MatterPermission =
   | 'manage_members'
   | 'delete_matter';
 
+export interface DisclosureIndexStats {
+  mountId: string;
+  matterId: string;
+  indexedFiles: number;
+  indexedPages: number;
+  totalChars: number;
+  hostileFlaggedPages: number;
+  lastIndexedAt: number | null;
+}
+
+export interface LegalJobRecord {
+  id: string;
+  matterId: string;
+  userId: string;
+  jobKind: 'index_disclosure' | 'ocr_exhibit' | 'bundle_motion_record' | 'bates_stamp' | 'transcribe_media';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progressPct: number;
+  progressMessage: string;
+  payload: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
 export interface MatterDetailResponse {
   matter: Matter;
   myRole: MatterMemberRole | null;
@@ -484,5 +510,46 @@ export const legalPhase6Api = {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error || `Upload failed (HTTP ${res.status})`);
     return data;
+  },
+
+  getDisclosureIndexStats(
+    matterId: string,
+    mountId: string,
+  ): Promise<{ ok: true; stats: DisclosureIndexStats | null }> {
+    return apiJson(
+      'GET',
+      `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts/${encodeURIComponent(mountId)}/index-stats`,
+    );
+  },
+
+  startDisclosureIndex(
+    matterId: string,
+    mountId: string,
+    payload: { maxFiles?: number } = {},
+  ): Promise<{ ok: true; job: LegalJobRecord }> {
+    return apiJson(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/disclosure-mounts/${encodeURIComponent(mountId)}/index`,
+      payload,
+    );
+  },
+
+  listLegalJobs(matterId: string): Promise<{ ok: true; jobs: LegalJobRecord[] }> {
+    return apiJson('GET', `/legal/matters/${encodeURIComponent(matterId)}/jobs`);
+  },
+
+  enqueueLegalJob(
+    matterId: string,
+    payload: { jobKind: LegalJobRecord['jobKind']; payload: Record<string, unknown> },
+  ): Promise<{ ok: true; job: LegalJobRecord }> {
+    return apiJson('POST', `/legal/matters/${encodeURIComponent(matterId)}/jobs`, payload);
+  },
+
+  cancelLegalJob(matterId: string, jobId: string): Promise<{ ok: true; job: LegalJobRecord }> {
+    return apiJson(
+      'POST',
+      `/legal/matters/${encodeURIComponent(matterId)}/jobs/${encodeURIComponent(jobId)}/cancel`,
+      {},
+    );
   },
 };

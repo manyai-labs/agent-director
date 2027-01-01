@@ -17,7 +17,9 @@ import {
   readDisclosureFile,
   searchDisclosureFiles,
 } from './disclosure-mounts.js';
+import { getMountIndexStats } from './disclosure-index.js';
 import { applyMatterFolderIntake } from './folder-intake.js';
+import { enqueueLegalJob } from './legal-jobs.js';
 
 function requireMatter(ctx: ToolCtx): string {
   const mid = ctx.matterId?.trim();
@@ -415,6 +417,63 @@ export const LEGAL_DISCLOSURE_TOOLS: LegalToolDef[] = [
             sourceOrigin: ev.sourceOrigin,
           }),
           summary: `Promoted ${ev.relPath} into immutable 0444 Evidence (SHA-256 ${ev.sha256.slice(0, 10)}…)`,
+        };
+      } catch (err: any) {
+        return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
+      }
+    },
+  },
+  {
+    name: 'index_disclosure_folder',
+    description:
+      'Queue an incremental offline SQLite FTS5 full-text index across all PDFs, DOCX, XLSX, CSV, TXT, and EML files inside a linked read-only disclosure folder (strictly scoped to this matter). Enables instant page-cited search_disclosure across thousands of PDFs and feeds Timeline/Contradictions without duplicating GBs on disk.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mount_id: { type: 'string', description: 'Optional disclosure mount ID or label (defaults to first linked folder).' },
+        max_files: { type: 'number', description: 'Max indexable files to scan in this pass (default 5000).' },
+      },
+    },
+    activity: 'working',
+    label: 'Index Disclosure Folder',
+    impl: async (a, ctx: ToolCtx): Promise<ToolResult> => {
+      try {
+        const matterId = requireMatter(ctx);
+        const mounts = listMatterDisclosureMounts(ctx.userId, matterId);
+        if (!mounts.length) {
+          return {
+            output: JSON.stringify({
+              ok: false,
+              error: 'No read-only disclosure folder is linked to this matter yet.',
+            }),
+          };
+        }
+        const targetId = typeof a?.mount_id === 'string' && a.mount_id.trim() ? a.mount_id.trim() : '';
+        const mount = targetId
+          ? mounts.find((m) => m.id === targetId || m.label.toLowerCase() === targetId.toLowerCase())
+          : mounts[0];
+        if (!mount) {
+          return { output: JSON.stringify({ ok: false, error: `Disclosure mount "${targetId}" not found.` }) };
+        }
+        const maxFiles = typeof a?.max_files === 'number' ? Math.min(Math.max(1, Math.round(a.max_files)), 25_000) : 5000;
+        const job = enqueueLegalJob({
+          userId: ctx.userId,
+          matterId,
+          jobKind: 'index_disclosure',
+          payload: { mountId: mount.id, maxFiles },
+          progressMessage: `Queued FTS5 index for "${mount.label}"`,
+        });
+        const currentStats = getMountIndexStats(ctx.userId, matterId, mount.id);
+        return {
+          output: JSON.stringify({
+            ok: true,
+            jobId: job.id,
+            status: job.status,
+            mountId: mount.id,
+            mountLabel: mount.label,
+            existingStats: currentStats,
+          }),
+          summary: `Queued FTS5 full-text indexing for "${mount.label}" (job ${job.id})`,
         };
       } catch (err: any) {
         return { output: JSON.stringify({ ok: false, error: String(err?.message ?? err) }) };
